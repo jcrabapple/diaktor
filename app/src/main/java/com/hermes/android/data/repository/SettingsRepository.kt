@@ -37,6 +37,9 @@ class SettingsRepository(
         private val ALLOW_INSECURE_LAN = booleanPreferencesKey("allow_insecure_lan")
         private val SOFT_WRAP_DIFFS = booleanPreferencesKey("soft_wrap_diffs")
         private val PREVIEW_SKIN_NAME = stringPreferencesKey("preview_skin_name")
+        private val VOICE_ENGINE_PREF = stringPreferencesKey("voice_engine_pref")
+        private val VOICE_INPUT_MODE = stringPreferencesKey("voice_input_mode")
+        private val VOICE_VAD_SPEED = stringPreferencesKey("voice_vad_speed")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -65,6 +68,9 @@ class SettingsRepository(
             allowInsecureLan = prefs[ALLOW_INSECURE_LAN] ?: false,
             softWrapDiffs = prefs[SOFT_WRAP_DIFFS] ?: true,
             previewSkinName = prefs[PREVIEW_SKIN_NAME],
+            voiceEnginePreference = prefs[VOICE_ENGINE_PREF] ?: "auto",
+            voiceInputMode = prefs[VOICE_INPUT_MODE] ?: "HANDS_FREE",
+            voiceVadSpeed = prefs[VOICE_VAD_SPEED] ?: "BALANCED",
         )
     }
 
@@ -113,6 +119,18 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setVoiceEnginePreference(engine: String) {
+        dataStore.edit { prefs -> prefs[VOICE_ENGINE_PREF] = engine }
+    }
+
+    suspend fun setVoiceInputMode(mode: String) {
+        dataStore.edit { prefs -> prefs[VOICE_INPUT_MODE] = mode }
+    }
+
+    suspend fun setVoiceVadSpeed(speed: String) {
+        dataStore.edit { prefs -> prefs[VOICE_VAD_SPEED] = speed }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -130,5 +148,8 @@ class SettingsRepository(
         val allowInsecureLan: Boolean = false,
         val softWrapDiffs: Boolean = true,
         val previewSkinName: String? = null,
+        val voiceEnginePreference: String = "auto",
+        val voiceInputMode: String = "HANDS_FREE",
+        val voiceVadSpeed: String = "BALANCED",
     )
 }

@@ -11,6 +11,7 @@ import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.ui.controlplane.ControlPlaneUiState
+import com.hermes.android.ui.controlplane.VoiceSetupUiState
 import com.hermes.android.ui.dock.ComposerAttachmentChip
 import com.hermes.android.ui.dock.ComposerTriggerDetector
 import com.hermes.android.ui.theme.BuiltinSkins
@@ -150,6 +151,7 @@ data class HermesShellUiState(
     val activeArtifact: ArtifactItem? = null,
     val terminalStreams: List<TerminalStreamEntry> = emptyList(),
     val controlPlane: ControlPlaneUiState = ControlPlaneUiState(),
+    val voiceSetup: VoiceSetupUiState = VoiceSetupUiState(),
     val softWrapDiffs: Boolean = true,
     val showPairingScreen: Boolean = false,
     val launchedFromVoiceShortcut: Boolean = false,

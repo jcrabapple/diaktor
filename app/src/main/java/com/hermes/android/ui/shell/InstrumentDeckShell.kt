@@ -79,6 +79,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hermes.android.audio.chained.VadSpeedPreset
+import com.hermes.android.audio.chained.VoiceInputMode
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.model.CompletionItem
@@ -93,6 +95,8 @@ import com.hermes.android.ui.controlplane.MemoryScreen
 import com.hermes.android.ui.controlplane.SearchableSettingsScreen
 import com.hermes.android.ui.controlplane.SkillsMcpPluginsScreen
 import com.hermes.android.ui.controlplane.StarmapScreen
+import com.hermes.android.ui.controlplane.VoiceProfileWizardConfig
+import com.hermes.android.ui.controlplane.VoiceProfileWizardSheet
 import com.hermes.android.ui.dock.BottomLiveDockBar
 import com.hermes.android.ui.dock.FullScreenVoiceStage
 import com.hermes.android.ui.dock.ModelPickerBottomSheet
@@ -219,6 +223,17 @@ fun InstrumentDeckShell(
     onRefreshHome: () -> Unit = {},
     onSelectProfileOnHome: (ProfileEntity) -> Unit = {},
     onCallBot: (ProfileEntity) -> Unit = { onStartVoice() },
+    onOpenVoiceWizard: () -> Unit = {},
+    onDismissVoiceWizard: () -> Unit = {},
+    onSelectVoiceEngine: (String) -> Unit = {},
+    onRefreshVoiceDiagnostics: () -> Unit = {},
+    onCreateVoiceProfile: (VoiceProfileWizardConfig) -> Unit = {},
+    onStartVoiceWithProfileName: (String) -> Unit = { onStartVoice() },
+    onInterruptSpeaking: () -> Unit = {},
+    onBeginPushToTalk: () -> Unit = {},
+    onEndPushToTalk: () -> Unit = {},
+    onSelectVoiceInputMode: (VoiceInputMode) -> Unit = {},
+    onSelectVoiceVadSpeed: (VadSpeedPreset) -> Unit = {},
     onRefreshKanban: () -> Unit = {},
     onSelectKanbanBoard: (String) -> Unit = {},
     onToggleKanbanArchived: () -> Unit = {},
@@ -477,6 +492,7 @@ fun InstrumentDeckShell(
                                 onExpandVoiceStage = onExpandVoiceStage,
                                 onSelectProfile = onSelectProfileOnHome,
                                 onCallBot = onCallBot,
+                                onOpenVoiceWizard = onOpenVoiceWizard,
                                 showInternalHeader = false,
                                 modifier = contentModifier,
                             )
@@ -911,7 +927,28 @@ fun InstrumentDeckShell(
                     onCollapseVoiceStage()
                     if (!state.inlineVoiceKeyboardOpen) onToggleInlineVoiceKeyboard()
                 },
+                onInterruptSpeaking = onInterruptSpeaking,
+                onBeginPushToTalk = onBeginPushToTalk,
+                onEndPushToTalk = onEndPushToTalk,
+                onSelectInputMode = onSelectVoiceInputMode,
+                onSelectVadSpeed = onSelectVoiceVadSpeed,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (state.voiceSetup.sheetOpen) {
+            VoiceProfileWizardSheet(
+                setupState = state.voiceSetup,
+                availableModels = state.availableModelOptions,
+                onSelectEngine = onSelectVoiceEngine,
+                onRefreshDiagnostics = onRefreshVoiceDiagnostics,
+                onCopyTip = onCopyText,
+                onCreateVoiceProfile = onCreateVoiceProfile,
+                onStartVoiceWithCreatedProfile = { createdName ->
+                    onDismissVoiceWizard()
+                    onStartVoiceWithProfileName(createdName)
+                },
+                onDismiss = onDismissVoiceWizard,
             )
         }
 

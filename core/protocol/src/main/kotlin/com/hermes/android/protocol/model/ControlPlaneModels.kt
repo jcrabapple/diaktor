@@ -688,3 +688,100 @@ data class KanbanTaskMutationResponse(
     val task: KanbanTaskSummary? = null,
     val warning: String? = null,
 )
+
+// ── Voice Diagnostics, Leases & Profile Provisioning ────────────────────────
+
+@Serializable
+data class AudioLeaseRequest(
+    val lease: String,
+    val active: Boolean = true,
+)
+
+@Serializable
+data class AudioLeaseResponse(
+    val ok: Boolean = false,
+    val lease: String = "",
+    val active: Boolean = false,
+    val action: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class VoiceEndpointChannelConfig(
+    val mode: String = "relay",
+    val provider: String? = null,
+    val model: String? = null,
+    val voice: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
+data class VoiceConfigResponse(
+    val ok: Boolean = false,
+    val stt: VoiceEndpointChannelConfig = VoiceEndpointChannelConfig(),
+    val tts: VoiceEndpointChannelConfig = VoiceEndpointChannelConfig(),
+)
+
+@Serializable
+data class VoiceLiveStatusResponse(
+    val ok: Boolean = false,
+    val mode: String = "chained",
+    val enabled: Boolean = false,
+    val available: Boolean = false,
+    val model: String? = null,
+    val voice: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
+data class ToolsetSummary(
+    val name: String = "",
+    val label: String = "",
+    val description: String = "",
+    val platform: String = "cli",
+    val enabled: Boolean = false,
+    val available: Boolean = false,
+    val configured: Boolean = true,
+    val tools: List<String> = emptyList(),
+)
+
+@Serializable
+data class ToolsetToggleRequest(
+    val enabled: Boolean,
+    val profile: String? = null,
+)
+
+@Serializable
+data class ConfigUpdateRequest(
+    val config: kotlinx.serialization.json.JsonObject,
+    val profile: String? = null,
+)
+
+@Serializable
+data class ProfileCreateRequest(
+    val name: String,
+    val soul: String? = null,
+    @SerialName("clone_from") val cloneFrom: String? = "default",
+    @SerialName("clone_from_default") val cloneFromDefault: Boolean = false,
+    @SerialName("clone_all") val cloneAll: Boolean = false,
+    @SerialName("clone_channels") val cloneChannels: Boolean = false,
+    @SerialName("no_skills") val noSkills: Boolean = true,
+    val description: String? = null,
+    val provider: String? = null,
+    val model: String? = null,
+    @SerialName("keep_skills") val keepSkills: List<String> = emptyList(),
+    @SerialName("mirror_credentials") val mirrorCredentials: Boolean = true,
+    @SerialName("share_auth") val shareAuth: Boolean = true,
+)
+
+@Serializable
+data class ProfileCreateResponse(
+    val ok: Boolean = false,
+    val name: String = "",
+    val path: String = "",
+    @SerialName("model_set") val modelSet: Boolean = false,
+    @SerialName("model_error") val modelError: String? = null,
+    @SerialName("skills_disabled") val skillsDisabled: Int = 0,
+    @SerialName("soul_set") val soulSet: Boolean = false,
+    val warnings: List<String> = emptyList(),
+)

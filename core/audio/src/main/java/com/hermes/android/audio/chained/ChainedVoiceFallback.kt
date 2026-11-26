@@ -2,20 +2,54 @@ package com.hermes.android.audio.chained
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
+import com.hermes.android.audio.pcm.PcmLevelMeter
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+enum class VadSpeedPreset(val label: String, val silenceFrames: Int) {
+    FAST("Fast", 30),         // ~600ms
+    BALANCED("Balanced", 43), // ~860ms
+    THOUGHTFUL("Thoughtful", 65), // ~1.3s
+}
+
+enum class VoiceInputMode(val label: String) {
+    HANDS_FREE("Hands-Free"),
+    PUSH_TO_TALK("Hold to Talk"),
+}
+
 /**
- * Backend adapter for Stock Hermes Chained Voice mode (`/api/audio/transcribe` -> gateway prompt ->
- * `/api/audio/speak`), automatically used when `/api/audio/gemini-live/token` is not available on
- * the host (HTTP 404/405/503).
+ * Live streaming STT session (`/api/audio/transcribe-stream`) receiving 16kHz s16le mono PCM
+ * frames while the user speaks and surfacing real-time partial transcripts.
+ */
+interface StreamingSttSession {
+    fun sendPcm(pcmBytes: ByteArray)
+    suspend fun finishAndGetTranscript(): String
+    fun cancel()
+}
+
+/**
+ * Live streaming TTS session (`/api/audio/speak-stream`) receiving incremental LLM text deltas
+ * and emitting continuous raw int16 PCM audio directly to a low-latency `AudioTrack`.
+ */
+interface StreamingTtsSession {
+    fun sendTextDelta(delta: String)
+    suspend fun finishAndAwaitPlayback(): Boolean
+    fun interrupt()
+}
+
+/**
+ * Backend adapter for Stock Hermes Voice mode (preferring WebSocket streaming STT/TTS + warm
+ * model leases, with seamless fallback to HTTP `/api/audio/transcribe` & `/api/audio/speak`).
  */
 interface ChainedVoiceBackend {
     suspend fun transcribeWav(wavBytes: ByteArray): String
@@ -44,6 +78,126 @@ interface ChainedVoiceBackend {
     }
 
     suspend fun synthesizeSpeech(text: String): SynthesizedAudio?
+
+    /** Optional: acquire warm STT/TTS model leases on call start so first-turn latency is minimal. */
+    suspend fun acquireVoiceLeases() {}
+
+    /** Optional: release warm STT/TTS model leases on call end. */
+    suspend fun releaseVoiceLeases() {}
+
+    /** Optional: interrupt an in-flight Hermes agent turn during voice barge-in. */
+    suspend fun interruptAgentTurn() {}
+
+    /** Optional: open a live WebSocket STT stream (`/api/audio/transcribe-stream`). Returns null to fall back to WAV POST. */
+    suspend fun openStreamingStt(
+        sampleRateHz: Int = 16_000,
+        onPartialTranscript: (String) -> Unit,
+    ): StreamingSttSession? = null
+
+    /** Optional: open a live WebSocket PCM TTS stream (`/api/audio/speak-stream`). Returns null to fall back to per-sentence HTTP. */
+    suspend fun openStreamingTts(
+        onSpeakingStarted: () -> Unit,
+        onOutputRms: (Float) -> Unit,
+    ): StreamingTtsSession? = null
+}
+
+/**
+ * Continuous low-latency PCM player using `USAGE_MEDIA` + `CONTENT_TYPE_SPEECH` so streaming
+ * `/api/audio/speak-stream` audio plays at full stereo speaker / Bluetooth A2DP volume with
+ * zero temp files, zero inter-sentence gaps, and instant `<20ms` barge-in flush.
+ */
+class AndroidStreamingMediaPcmPlayer {
+    private val lock = Any()
+    private val generation = AtomicLong(0L)
+
+    @Volatile
+    private var track: AudioTrack? = null
+
+    @Volatile
+    private var currentSampleRate: Int = 0
+
+    @Volatile
+    private var currentChannels: Int = 1
+
+    fun beginSession(): Long = generation.incrementAndGet()
+
+    fun writePcm(
+        pcmBytes: ByteArray,
+        sampleRateHz: Int,
+        channels: Int = 1,
+        expectedGeneration: Long = generation.get(),
+        onRms: ((Float) -> Unit)? = null,
+    ): Boolean {
+        if (pcmBytes.isEmpty() || expectedGeneration != generation.get()) return false
+        synchronized(lock) {
+            if (expectedGeneration != generation.get()) return false
+            val active = ensureTrackLocked(sampleRateHz, channels) ?: return false
+            val written = active.write(pcmBytes, 0, pcmBytes.size, AudioTrack.WRITE_BLOCKING)
+            if (written > 0 && expectedGeneration == generation.get()) {
+                onRms?.invoke(PcmLevelMeter.computeNormalizedRms(pcmBytes, written))
+                return true
+            }
+            return false
+        }
+    }
+
+    fun flushAndStop() {
+        generation.incrementAndGet()
+        synchronized(lock) {
+            val active = track ?: return
+            track = null
+            currentSampleRate = 0
+            runCatching {
+                if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    active.pause()
+                }
+                active.flush()
+                active.stop()
+            }
+            runCatching { active.release() }
+        }
+    }
+
+    private fun ensureTrackLocked(sampleRateHz: Int, channels: Int): AudioTrack? {
+        val safeRate = sampleRateHz.coerceIn(8_000, 48_000)
+        val safeChannels = if (channels >= 2) 2 else 1
+        if (track != null && currentSampleRate == safeRate && currentChannels == safeChannels) {
+            return track
+        }
+        track?.let { old ->
+            runCatching {
+                old.pause()
+                old.flush()
+                old.stop()
+                old.release()
+            }
+        }
+        val channelMask = if (safeChannels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val minBuf = AudioTrack.getMinBufferSize(safeRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+            .coerceAtLeast(safeRate * safeChannels * 2 / 10)
+        val built = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(safeRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(channelMask)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        built.play()
+        track = built
+        currentSampleRate = safeRate
+        currentChannels = safeChannels
+        return built
+    }
 }
 
 data class SynthesizedAudio(
@@ -132,15 +286,17 @@ class AndroidMediaPlayerVoicePlayer(
 }
 
 /**
- * Simple energy-based VAD accumulator for 16kHz 16-bit mono PCM frames (20ms = 640 bytes).
- * Buffers a short pre-roll before speech onset and emits a complete WAV clip after silence.
+ * Adaptive energy-based VAD accumulator for 16kHz 16-bit mono PCM frames (20ms = 640 bytes).
+ * Continuously tracks the ambient noise floor so car/AC noise doesn't jam VAD open, buffers a
+ * 400ms pre-roll before speech onset, and emits a complete WAV clip (and optional live speech
+ * onset/frame hooks for streaming STT) after configurable silence.
  */
 class EnergyVadUtteranceDetector(
-    private val onsetRms: Float = 0.028f,
-    private val silenceRms: Float = 0.018f,
+    private val onsetRms: Float = 0.026f,
+    private val silenceRms: Float = 0.017f,
     private val onsetFramesRequired: Int = 3,
-    private val silenceFramesToFinish: Int = 55, // ~1.1s at 20ms/frame
-    private val maxUtteranceBytes: Int = 16_000 * 2 * 20, // 20s max
+    silenceFramesToFinish: Int = VadSpeedPreset.BALANCED.silenceFrames,
+    private val maxUtteranceBytes: Int = 16_000 * 2 * 25, // 25s max
     private val preRollFrames: Int = 20, // 400ms
 ) {
     private val preRoll = ArrayDeque<ByteArray>(preRollFrames + 1)
@@ -148,6 +304,17 @@ class EnergyVadUtteranceDetector(
     private var inSpeech = false
     private var consecutiveSpeechFrames = 0
     private var consecutiveSilenceFrames = 0
+    private var noiseFloorRms = 0.006f
+    @Volatile
+    private var targetSilenceFrames = silenceFramesToFinish
+
+    val isSpeakingNow: Boolean
+        @Synchronized get() = inSpeech
+
+    @Synchronized
+    fun setSpeedPreset(preset: VadSpeedPreset) {
+        targetSilenceFrames = preset.silenceFrames
+    }
 
     @Synchronized
     fun reset() {
@@ -161,15 +328,29 @@ class EnergyVadUtteranceDetector(
     /**
      * Feeds one 20ms PCM frame and returns a complete 16kHz mono WAV byte array once an utterance
      * finishes, or `null` while still listening/accumulating.
+     * Optional [onSpeechStarted] receives buffered pre-roll PCM at onset, and [onSpeechFrame]
+     * receives each live PCM frame during speech (used to feed `WS /api/audio/transcribe-stream`).
      */
     @Synchronized
-    fun onPcmFrame(pcmBytes: ByteArray, rms: Float): ByteArray? {
+    fun onPcmFrame(
+        pcmBytes: ByteArray,
+        rms: Float,
+        onSpeechStarted: ((preRollPcm: ByteArray) -> Unit)? = null,
+        onSpeechFrame: ((pcm: ByteArray) -> Unit)? = null,
+    ): ByteArray? {
         if (pcmBytes.isEmpty()) return null
+        val effectiveOnset = maxOf(onsetRms, (noiseFloorRms * 2.6f).coerceAtMost(0.085f))
+        val effectiveSilence = maxOf(silenceRms, (noiseFloorRms * 1.75f).coerceAtMost(effectiveOnset * 0.8f))
+
         if (!inSpeech) {
+            // Smoothly track ambient noise floor while idle so steady fans/road noise don't trigger VAD.
+            if (rms < effectiveOnset) {
+                noiseFloorRms = (noiseFloorRms * 0.94f) + (rms * 0.06f)
+            }
             preRoll.addLast(pcmBytes.copyOf())
             while (preRoll.size > preRollFrames) preRoll.removeFirst()
 
-            if (rms >= onsetRms) {
+            if (rms >= effectiveOnset) {
                 consecutiveSpeechFrames++
                 if (consecutiveSpeechFrames >= onsetFramesRequired) {
                     inSpeech = true
@@ -178,7 +359,9 @@ class EnergyVadUtteranceDetector(
                     for (chunk in preRoll) {
                         speechBuffer.write(chunk)
                     }
+                    val initialBytes = speechBuffer.toByteArray()
                     preRoll.clear()
+                    onSpeechStarted?.invoke(initialBytes)
                 }
             } else {
                 consecutiveSpeechFrames = 0
@@ -187,21 +370,46 @@ class EnergyVadUtteranceDetector(
         }
 
         speechBuffer.write(pcmBytes)
-        if (rms < silenceRms) {
+        onSpeechFrame?.invoke(pcmBytes)
+        if (rms < effectiveSilence) {
             consecutiveSilenceFrames++
         } else {
             consecutiveSilenceFrames = 0
         }
 
-        val reachedEnd = consecutiveSilenceFrames >= silenceFramesToFinish ||
+        val reachedEnd = consecutiveSilenceFrames >= targetSilenceFrames ||
             speechBuffer.size() >= maxUtteranceBytes
         if (!reachedEnd) return null
 
         val pcm = speechBuffer.toByteArray()
         reset()
-        // Ignore ultra-short clicks (< 350ms)
-        if (pcm.size < 16_000 * 2 * 35 / 100) return null
+        // Ignore ultra-short clicks (< 320ms)
+        if (pcm.size < 16_000 * 2 * 32 / 100) return null
         return pcm16kMonoToWav(pcm)
+    }
+
+    /** Manually forces utterance completion (used when releasing Push-to-Talk). */
+    @Synchronized
+    fun forceFinish(): ByteArray? {
+        val pcm = speechBuffer.toByteArray()
+        reset()
+        if (pcm.size < 16_000 * 2 * 25 / 100) return null
+        return pcm16kMonoToWav(pcm)
+    }
+
+    /** Accumulates raw PCM frames unconditionally while the user holds the Push-to-Talk orb. */
+    @Synchronized
+    fun appendPushToTalkFrame(pcmBytes: ByteArray): Boolean {
+        if (pcmBytes.isEmpty()) return false
+        if (!inSpeech) {
+            inSpeech = true
+            speechBuffer.reset()
+        }
+        if (speechBuffer.size() < maxUtteranceBytes) {
+            speechBuffer.write(pcmBytes)
+            return true
+        }
+        return false
     }
 }
 

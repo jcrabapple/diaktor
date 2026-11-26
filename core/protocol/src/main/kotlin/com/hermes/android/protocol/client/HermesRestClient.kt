@@ -3,11 +3,14 @@ package com.hermes.android.protocol.client
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.auth.AuthException
 import com.hermes.android.protocol.auth.DeviceCredentialStore
+import com.hermes.android.protocol.model.AudioLeaseRequest
+import com.hermes.android.protocol.model.AudioLeaseResponse
 import com.hermes.android.protocol.model.AudioSpeakRequest
 import com.hermes.android.protocol.model.AudioSpeakResponse
 import com.hermes.android.protocol.model.AudioTranscribeRequest
 import com.hermes.android.protocol.model.AudioTranscribeResponse
 import com.hermes.android.protocol.model.AuthProvidersResponse
+import com.hermes.android.protocol.model.ConfigUpdateRequest
 import com.hermes.android.protocol.model.CronActionResponse
 import com.hermes.android.protocol.model.CronJobSummary
 import com.hermes.android.protocol.model.DashboardPasswordLoginRequest
@@ -35,8 +38,14 @@ import com.hermes.android.protocol.model.ModelOptionsResponse
 import com.hermes.android.protocol.model.NativeTokenExchangeRequest
 import com.hermes.android.protocol.model.NativeTokenExchangeResponse
 import com.hermes.android.protocol.model.PluginHubResponse
+import com.hermes.android.protocol.model.ProfileCreateRequest
+import com.hermes.android.protocol.model.ProfileCreateResponse
 import com.hermes.android.protocol.model.SkillLockRequest
 import com.hermes.android.protocol.model.SkillSummary
+import com.hermes.android.protocol.model.ToolsetSummary
+import com.hermes.android.protocol.model.ToolsetToggleRequest
+import com.hermes.android.protocol.model.VoiceConfigResponse
+import com.hermes.android.protocol.model.VoiceLiveStatusResponse
 import com.hermes.android.protocol.model.KanbanBoardResponse
 import com.hermes.android.protocol.model.KanbanBoardsResponse
 import com.hermes.android.protocol.model.KanbanCommentRequest
@@ -473,6 +482,209 @@ class HermesRestClient(
             jsonBody = payload,
             allowInsecureLan = allowInsecureLan,
         ) { HermesJson.decodeFromString(AudioSpeakResponse.serializer(), it) }
+    }
+
+    suspend fun mintSocketTicket(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        socket: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): WsTicketResponse = authenticatedPost(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/webapp/socket-ticket",
+        query = buildList {
+            add("socket" to socket)
+            profile?.takeIf { it.isNotBlank() }?.let { add("profile" to it) }
+        },
+        jsonBody = null,
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(WsTicketResponse.serializer(), it) }
+
+    /**
+     * Prepares a pinned [okhttp3.OkHttpClient] and [okhttp3.Request] for Hermes streaming audio
+     * WebSockets (`/api/audio/speak-stream` or `/api/audio/transcribe-stream`) authenticating via
+     * a one-use ticket in `Sec-WebSocket-Protocol` (never exposing credentials in URLs).
+     */
+    suspend fun prepareAudioStreamSocket(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        socketName: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): Pair<okhttp3.OkHttpClient, okhttp3.Request> {
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        val ticketResp = mintSocketTicket(
+            serverId = serverId,
+            endpoint = endpoint,
+            socket = socketName,
+            profile = profile,
+            allowInsecureLan = allowInsecureLan,
+        )
+        val wsOrigin = cleanOrigin(endpoint.url)
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://")
+        val querySuffix = profile?.takeIf { it.isNotBlank() }?.let {
+            "?profile=${java.net.URLEncoder.encode(it, "UTF-8")}"
+        }.orEmpty()
+        val request = okhttp3.Request.Builder()
+            .url("$wsOrigin$path$querySuffix")
+            .header("Sec-WebSocket-Protocol", "hermes-gateway-v1, hermes-gateway-ticket.${ticketResp.ticket}")
+            .build()
+        val client = HermesOkHttpFactory.create(
+            endpoint = endpoint,
+            allowInsecureLan = allowInsecureLan,
+            allowLoopbackCleartext = allowLoopbackCleartext,
+            connectTimeoutMs = 10_000L,
+            readTimeoutMs = 0L,
+            writeTimeoutMs = 15_000L,
+        )
+        return client to request
+    }
+
+    suspend fun getVoiceConfig(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): VoiceConfigResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/audio/voice-config",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(VoiceConfigResponse.serializer(), it) }
+
+    suspend fun getVoiceLiveStatus(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): VoiceLiveStatusResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/audio/voice-live/status",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(VoiceLiveStatusResponse.serializer(), it) }
+
+    suspend fun setTtsLease(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        lease: String,
+        active: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): AudioLeaseResponse {
+        val payload = HermesJson.encodeToString(
+            AudioLeaseRequest.serializer(),
+            AudioLeaseRequest(lease = lease, active = active),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/audio/tts-lease",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(AudioLeaseResponse.serializer(), it) }
+    }
+
+    suspend fun setSttLease(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        lease: String,
+        active: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): AudioLeaseResponse {
+        val payload = HermesJson.encodeToString(
+            AudioLeaseRequest.serializer(),
+            AudioLeaseRequest(lease = lease, active = active),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/audio/stt-lease",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(AudioLeaseResponse.serializer(), it) }
+    }
+
+    suspend fun getToolsets(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): List<ToolsetSummary> = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/tools/toolsets",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(ListSerializer(ToolsetSummary.serializer()), it) }
+
+    suspend fun toggleToolset(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        toolsetName: String,
+        enabled: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = java.net.URLEncoder.encode(toolsetName, "UTF-8")
+        val payload = HermesJson.encodeToString(
+            ToolsetToggleRequest.serializer(),
+            ToolsetToggleRequest(enabled = enabled, profile = profile),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/tools/toolsets/$encoded",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { Unit }
+    }
+
+    suspend fun updateProfileConfig(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        configPatch: kotlinx.serialization.json.JsonObject,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            ConfigUpdateRequest.serializer(),
+            ConfigUpdateRequest(config = configPatch, profile = profile),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/config",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { Unit }
+    }
+
+    suspend fun createProfile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        request: ProfileCreateRequest,
+        allowInsecureLan: Boolean = false,
+    ): ProfileCreateResponse {
+        val payload = HermesJson.encodeToString(ProfileCreateRequest.serializer(), request)
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/profiles",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(ProfileCreateResponse.serializer(), it) }
     }
 
     suspend fun registerPush(

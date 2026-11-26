@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,6 +96,7 @@ fun ConsoleHomeScreen(
     onExpandVoiceStage: () -> Unit = {},
     onSelectProfile: (ProfileEntity) -> Unit = {},
     onCallBot: ((ProfileEntity) -> Unit)? = null,
+    onOpenVoiceWizard: (() -> Unit)? = null,
     showInternalHeader: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -364,27 +366,63 @@ fun ConsoleHomeScreen(
                                     )
                                 }
 
-                                OutlinedButton(
-                                    onClick = onNewChat,
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, cs.outlineVariant),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .testTag("console_home_new_chat_button"),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Edit,
-                                        contentDescription = null,
-                                        tint = cs.onSurface,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "New text chat",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = cs.onSurface,
-                                    )
+                                    OutlinedButton(
+                                        onClick = onNewChat,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, cs.outlineVariant),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("console_home_new_chat_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = null,
+                                            tint = cs.onSurface,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Text chat",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    if (onOpenVoiceWizard != null) {
+                                        OutlinedButton(
+                                            onClick = onOpenVoiceWizard,
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.55f)),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(44.dp)
+                                                .testTag("console_home_voice_setup_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Tune,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "Voice setup",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = cs.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

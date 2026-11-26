@@ -21,6 +21,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.chained.VadSpeedPreset
+import com.hermes.android.audio.chained.VoiceInputMode
 import com.hermes.android.audio.service.HermesVoiceService
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.push.FlavorPushTransport
@@ -105,6 +107,20 @@ class MainActivity : ComponentActivity() {
                 app.activeVoiceSessionId = uiState.activeSessionId ?: "live"
             }
 
+            LaunchedEffect(settings.voiceEnginePreference, settings.voiceInputMode, settings.voiceVadSpeed) {
+                app.voiceSessionController.preferChainedDirectly = (settings.voiceEnginePreference == "chained_stream")
+                runCatching { VoiceInputMode.valueOf(settings.voiceInputMode) }.getOrNull()?.let { mode ->
+                    if (app.voiceSessionController.state.value.inputMode != mode) {
+                        app.voiceSessionController.setInputMode(mode)
+                    }
+                }
+                runCatching { VadSpeedPreset.valueOf(settings.voiceVadSpeed) }.getOrNull()?.let { speed ->
+                    if (app.voiceSessionController.state.value.vadSpeed != speed) {
+                        app.voiceSessionController.setVadSpeed(speed)
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 app.voiceSessionController.state.collect { voiceState ->
                     shellViewModel.updateVoiceState(voiceState)
@@ -147,6 +163,28 @@ class MainActivity : ComponentActivity() {
                             profileName = profile.name,
                             displayName = profile.displayName.ifBlank { profile.name },
                         )
+                    },
+                    onOpenVoiceWizard = shellViewModel::openVoiceProfileWizard,
+                    onDismissVoiceWizard = shellViewModel::dismissVoiceProfileWizard,
+                    onSelectVoiceEngine = shellViewModel::selectVoiceEngine,
+                    onRefreshVoiceDiagnostics = shellViewModel::refreshVoiceSetupDiagnostics,
+                    onCreateVoiceProfile = shellViewModel::createRecommendedVoiceProfile,
+                    onStartVoiceWithProfileName = { createdName ->
+                        requestAndStartVoice(
+                            profileName = createdName,
+                            displayName = createdName.replaceFirstChar { it.uppercase() },
+                        )
+                    },
+                    onInterruptSpeaking = { app.voiceSessionController.interruptSpeaking() },
+                    onBeginPushToTalk = { app.voiceSessionController.beginPushToTalk() },
+                    onEndPushToTalk = { app.voiceSessionController.endPushToTalk() },
+                    onSelectVoiceInputMode = { mode ->
+                        app.voiceSessionController.setInputMode(mode)
+                        scope.launch { app.settingsRepository.setVoiceInputMode(mode.name) }
+                    },
+                    onSelectVoiceVadSpeed = { speed ->
+                        app.voiceSessionController.setVadSpeed(speed)
+                        scope.launch { app.settingsRepository.setVoiceVadSpeed(speed.name) }
                     },
                     onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
                     onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },

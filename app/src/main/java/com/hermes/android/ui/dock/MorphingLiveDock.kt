@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +66,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +76,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.chained.VadSpeedPreset
+import com.hermes.android.audio.chained.VoiceInputMode
 import com.hermes.android.audio.routing.AudioRouteType
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.ui.state.LiveDockState
@@ -768,6 +772,11 @@ fun FullScreenVoiceStage(
     onToggleMute: () -> Unit,
     onEndVoice: () -> Unit,
     onSwitchToType: () -> Unit,
+    onInterruptSpeaking: () -> Unit = {},
+    onBeginPushToTalk: () -> Unit = {},
+    onEndPushToTalk: () -> Unit = {},
+    onSelectInputMode: (VoiceInputMode) -> Unit = {},
+    onSelectVadSpeed: (VadSpeedPreset) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val hermesColors = LocalHermesColors.current
@@ -840,7 +849,14 @@ fun FullScreenVoiceStage(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = profileName,
+                        text = buildString {
+                            append(profileName)
+                            if (voiceState.streamingAudioActive) {
+                                append(" · Streaming")
+                            } else if (voiceState.chainedMode) {
+                                append(" · Hermes Voice")
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = stageMuted,
                         maxLines = 1,
@@ -935,19 +951,90 @@ fun FullScreenVoiceStage(
                     voiceState.phase == VoicePhase.SPEAKING -> voiceState.outputRms
                     else -> voiceState.inputRms
                 }
+                val isPttMode = voiceState.chainedMode && voiceState.inputMode == VoiceInputMode.PUSH_TO_TALK
+                val canTapInterrupt = voiceState.phase == VoicePhase.SPEAKING ||
+                    (voiceState.chainedMode && voiceState.phase == VoicePhase.THINKING)
                 val ringAccent = when {
                     voiceState.isMuted -> stageMuted
+                    voiceState.isPushToTalkPressed -> hermesColors.voiceStagePrimary
                     voiceState.phase == VoicePhase.SPEAKING -> hermesColors.ok
                     else -> hermesColors.voiceStagePrimary
                 }
-                SpatialVoiceRing(
-                    amplitude = if (reducedMotion) 0f else activeAmplitude,
-                    isActive = !voiceState.isMuted && voiceState.phase != VoicePhase.IDLE,
-                    ringColor = ringAccent,
-                    modifier = Modifier
-                        .size(180.dp)
-                        .semantics { contentDescription = "Voice activity indicator: ${voiceState.phase.name}" },
-                )
+                val ringInteractionModifier = when {
+                    isPttMode -> Modifier.pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                onBeginPushToTalk()
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    onEndPushToTalk()
+                                }
+                            }
+                        )
+                    }
+                    canTapInterrupt -> Modifier.clickable(onClick = onInterruptSpeaking)
+                    else -> Modifier
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(188.dp)
+                            .clip(CircleShape)
+                            .then(ringInteractionModifier)
+                            .testTag("voice_stage_interactive_ring"),
+                    ) {
+                        SpatialVoiceRing(
+                            amplitude = if (reducedMotion) 0f else activeAmplitude,
+                            isActive = !voiceState.isMuted && voiceState.phase != VoicePhase.IDLE,
+                            ringColor = ringAccent,
+                            modifier = Modifier
+                                .size(180.dp)
+                                .semantics {
+                                    contentDescription = when {
+                                        isPttMode -> "Hold to talk"
+                                        canTapInterrupt -> "Tap to interrupt Hermes"
+                                        else -> "Voice activity indicator: ${voiceState.phase.name}"
+                                    }
+                                },
+                        )
+                    }
+                    val ringHint = when {
+                        isPttMode && voiceState.isPushToTalkPressed -> "Speaking… release to send"
+                        isPttMode -> "Hold orb to speak"
+                        canTapInterrupt -> "Tap orb to interrupt"
+                        else -> null
+                    }
+                    if (ringHint != null) {
+                        Surface(
+                            color = if (canTapInterrupt && !isPttMode) {
+                                hermesColors.ok.copy(alpha = 0.16f)
+                            } else {
+                                hermesColors.voiceStageSurface
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canTapInterrupt && !isPttMode) hermesColors.ok.copy(alpha = 0.5f) else stageMuted.copy(alpha = 0.35f),
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .then(if (canTapInterrupt && !isPttMode) Modifier.clickable(onClick = onInterruptSpeaking) else Modifier)
+                                .testTag("voice_stage_ring_hint"),
+                        ) {
+                            Text(
+                                text = ringHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = stageInk,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -995,6 +1082,63 @@ fun FullScreenVoiceStage(
 
             // 5. Optional Lane A Interlock Slot
             laneASlot?.invoke()
+
+            // 5b. Compact Input Mode & Turn-Taking Speed Controls (for Hermes Chained Voice)
+            if (voiceState.chainedMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val nextInputMode = if (voiceState.inputMode == VoiceInputMode.HANDS_FREE) {
+                        VoiceInputMode.PUSH_TO_TALK
+                    } else {
+                        VoiceInputMode.HANDS_FREE
+                    }
+                    Surface(
+                        color = hermesColors.voiceStageSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, hermesColors.voiceStagePrimary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onSelectInputMode(nextInputMode) }
+                            .testTag("voice_stage_input_mode_toggle"),
+                    ) {
+                        Text(
+                            text = voiceState.inputMode.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = stageInk,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+
+                    if (voiceState.inputMode == VoiceInputMode.HANDS_FREE) {
+                        val nextSpeed = when (voiceState.vadSpeed) {
+                            VadSpeedPreset.FAST -> VadSpeedPreset.BALANCED
+                            VadSpeedPreset.BALANCED -> VadSpeedPreset.THOUGHTFUL
+                            VadSpeedPreset.THOUGHTFUL -> VadSpeedPreset.FAST
+                        }
+                        Surface(
+                            color = hermesColors.voiceStageSurface,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, stageMuted.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onSelectVadSpeed(nextSpeed) }
+                                .testTag("voice_stage_vad_speed_toggle"),
+                        ) {
+                            Text(
+                                text = "Pace: ${voiceState.vadSpeed.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = stageMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
 
             // 6. Bottom Transport Bar (56dp Type, 72dp Mute, 56dp End)
             Row(

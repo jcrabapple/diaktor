@@ -32,6 +32,12 @@ interface AudioCaptureSource {
     val isMuted: Boolean
     val isRunning: Boolean
     fun setMuted(muted: Boolean)
+    /**
+     * Switches between `VOICE_COMMUNICATION` (full-duplex WebRTC/Gemini Live with hardware AEC)
+     * and `VOICE_RECOGNITION` (half-duplex streaming chained mode that preserves full stereo
+     * `USAGE_MEDIA` speaker volume on Samsung / Android devices).
+     */
+    fun setUseCommunicationSource(useCommunication: Boolean) {}
     fun start(
         scope: CoroutineScope,
         onPcmFrame: (pcmBytes: ByteArray, rms: Float) -> Unit,
@@ -69,6 +75,7 @@ class AndroidAudioRecordCapture(
 ) : AudioCaptureSource {
     private val muted = AtomicBoolean(false)
     private val running = AtomicBoolean(false)
+    private val useCommunicationSource = AtomicBoolean(true)
 
     @Volatile
     private var captureJob: Job? = null
@@ -89,6 +96,10 @@ class AndroidAudioRecordCapture(
         this.muted.set(muted)
     }
 
+    override fun setUseCommunicationSource(useCommunication: Boolean) {
+        this.useCommunicationSource.set(useCommunication)
+    }
+
     @SuppressLint("MissingPermission")
     override fun start(
         scope: CoroutineScope,
@@ -103,8 +114,13 @@ class AndroidAudioRecordCapture(
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(frameBytes * 2)
 
+        val audioSource = if (useCommunicationSource.get()) {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        } else {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
         val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            audioSource,
             SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -118,7 +134,7 @@ class AndroidAudioRecordCapture(
         audioRecord = record
 
         val sessionId = record.audioSessionId
-        if (AcousticEchoCanceler.isAvailable()) {
+        if (useCommunicationSource.get() && AcousticEchoCanceler.isAvailable()) {
             aec = runCatching {
                 AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
             }.getOrNull()

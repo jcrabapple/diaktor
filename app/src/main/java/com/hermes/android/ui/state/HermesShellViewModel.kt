@@ -28,14 +28,20 @@ import com.hermes.android.protocol.model.EndpointKind
 import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
+import com.hermes.android.protocol.model.ProfileCreateRequest
 import com.hermes.android.protocol.model.PromptSubmitParams
 import com.hermes.android.protocol.model.SessionMutateParams
 import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkinPayload
+import com.hermes.android.protocol.model.ToolsetSummary
 import com.hermes.android.protocol.model.ValueResult
+import com.hermes.android.protocol.model.VoiceConfigResponse
+import com.hermes.android.protocol.model.VoiceLiveStatusResponse
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.protocol.ws.IncomingServerRequest
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
+import com.hermes.android.ui.controlplane.VoiceProfileWizardConfig
+import com.hermes.android.ui.controlplane.VoiceRecommendationItem
 import com.hermes.android.ui.dock.ActiveComposerTrigger
 import com.hermes.android.ui.dock.ComposerAttachmentChip
 import com.hermes.android.ui.dock.ComposerTriggerDetector
@@ -118,8 +124,13 @@ class HermesShellViewModel(
                 val resolvedSkin = com.hermes.android.ui.theme.BuiltinSkins.findByName(settings.previewSkinName)
                     ?: com.hermes.android.ui.theme.BuiltinSkins.tokyoNight
                 _uiState.update { current ->
-                    if (current.activeSkin.name == resolvedSkin.name) current
-                    else current.copy(activeSkin = resolvedSkin)
+                    val skinChanged = current.activeSkin.name != resolvedSkin.name
+                    val engineChanged = current.voiceSetup.selectedEngine != settings.voiceEnginePreference
+                    if (!skinChanged && !engineChanged) current
+                    else current.copy(
+                        activeSkin = resolvedSkin,
+                        voiceSetup = current.voiceSetup.copy(selectedEngine = settings.voiceEnginePreference),
+                    )
                 }
             }
         }
@@ -1634,6 +1645,362 @@ class HermesShellViewModel(
 
     fun dismissModelPicker() {
         _uiState.update { it.copy(modelPickerOpen = false) }
+    }
+
+    fun openVoiceProfileWizard() {
+        _uiState.update { cur ->
+            cur.copy(
+                voiceSetup = cur.voiceSetup.copy(
+                    sheetOpen = true,
+                    errorMessage = null,
+                    createErrorMessage = null,
+                    createSuccessMessage = null,
+                    createdProfileName = null,
+                    suggestedProfileName = suggestVoiceProfileName(cur.profiles),
+                )
+            )
+        }
+        refreshVoiceSetupDiagnostics()
+    }
+
+    fun dismissVoiceProfileWizard() {
+        _uiState.update { cur ->
+            cur.copy(voiceSetup = cur.voiceSetup.copy(sheetOpen = false))
+        }
+    }
+
+    fun selectVoiceEngine(engineId: String) {
+        _uiState.update { cur ->
+            cur.copy(voiceSetup = cur.voiceSetup.copy(selectedEngine = engineId))
+        }
+        viewModelScope.launch {
+            runCatching { settingsRepository.setVoiceEnginePreference(engineId) }
+        }
+    }
+
+    fun refreshVoiceSetupDiagnostics() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext()
+            if (ctx == null) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        voiceSetup = cur.voiceSetup.copy(
+                            isLoading = false,
+                            errorMessage = "Pair or connect to a Hermes host to inspect voice configuration.",
+                        )
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    voiceSetup = cur.voiceSetup.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                    )
+                )
+            }
+
+            if (_uiState.value.availableModelOptions.isEmpty()) {
+                refreshModelOptionsCatalog()
+            }
+
+            val voiceCfg = runCatching {
+                restClient.getVoiceConfig(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.getOrNull()
+            val liveStatus = runCatching {
+                restClient.getVoiceLiveStatus(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.getOrNull()
+            val toolsets = runCatching {
+                restClient.getToolsets(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.getOrElse { emptyList() }
+
+            val models = _uiState.value.availableModelOptions
+            val recommendedModel = pickRecommendedFastVoiceModel(models)
+            val profiles = _uiState.value.profiles
+            val recommendations = buildVoiceRecommendations(
+                voiceConfig = voiceCfg,
+                liveStatus = liveStatus,
+                profiles = profiles,
+                recommendedModel = recommendedModel,
+            )
+
+            _uiState.update { cur ->
+                cur.copy(
+                    voiceSetup = cur.voiceSetup.copy(
+                        isLoading = false,
+                        voiceConfig = voiceCfg,
+                        voiceLiveStatus = liveStatus,
+                        availableToolsets = toolsets,
+                        recommendations = recommendations,
+                        suggestedProfileName = suggestVoiceProfileName(cur.profiles),
+                        recommendedModel = recommendedModel ?: pickRecommendedFastVoiceModel(cur.availableModelOptions),
+                        errorMessage = if (voiceCfg == null && liveStatus == null && toolsets.isEmpty()) {
+                            "Could not read voice diagnostics from Hermes. Ensure your host is online."
+                        } else {
+                            null
+                        },
+                    )
+                )
+            }
+        }
+    }
+
+    fun createRecommendedVoiceProfile(config: VoiceProfileWizardConfig) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext()
+            if (ctx == null) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        voiceSetup = cur.voiceSetup.copy(
+                            createErrorMessage = "No active Hermes host connection.",
+                        )
+                    )
+                }
+                return@launch
+            }
+            val cleanName = config.name.trim().lowercase()
+                .filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+                .ifBlank { "voice" }
+
+            _uiState.update { cur ->
+                cur.copy(
+                    voiceSetup = cur.voiceSetup.copy(
+                        isCreatingProfile = true,
+                        createErrorMessage = null,
+                        createSuccessMessage = null,
+                        createdProfileName = null,
+                    )
+                )
+            }
+
+            try {
+                val created = restClient.createProfile(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    request = ProfileCreateRequest(
+                        name = cleanName,
+                        soul = config.soulText.ifBlank { null },
+                        cloneFrom = "default",
+                        cloneChannels = false,
+                        noSkills = !config.copySkillsFromDefault,
+                        description = "Fast voice-optimized Hermes profile (low thinking, lean tools)",
+                        provider = config.providerId?.takeIf { it.isNotBlank() },
+                        model = config.modelId?.takeIf { it.isNotBlank() },
+                        mirrorCredentials = true,
+                        shareAuth = true,
+                    ),
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+                val finalName = created.name.ifBlank { cleanName }
+
+                // Apply low-latency reasoning effort on both general turns and voice turns.
+                val effortPatch = buildJsonObject {
+                    put(
+                        "agent",
+                        buildJsonObject {
+                            put("reasoning_effort", config.reasoningEffort)
+                        },
+                    )
+                    put(
+                        "auxiliary",
+                        buildJsonObject {
+                            put(
+                                "voice_chat",
+                                buildJsonObject {
+                                    put("reasoning_effort", config.reasoningEffort)
+                                },
+                            )
+                        },
+                    )
+                }
+                runCatching {
+                    restClient.updateProfileConfig(
+                        serverId = ctx.serverId,
+                        endpoint = ctx.endpoint,
+                        configPatch = effortPatch,
+                        profile = finalName,
+                        allowInsecureLan = ctx.allowInsecureLan,
+                    )
+                }
+
+                // Configure lean toolsets on the new voice profile.
+                val hostToolsets = _uiState.value.voiceSetup.availableToolsets
+                for (ts in hostToolsets) {
+                    val shouldEnable = ts.name in config.enabledToolsets
+                    runCatching {
+                        restClient.toggleToolset(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            toolsetName = ts.name,
+                            enabled = shouldEnable,
+                            profile = finalName,
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
+                    }
+                }
+
+                // Refresh profile list from host and select the newly created voice profile.
+                runCatching { refreshProfilesAndFlushOutbox(ctx.serverId) }
+                _uiState.update { cur ->
+                    val modelNote = config.modelId?.substringAfterLast('/')?.let { " · $it" }.orEmpty()
+                    cur.copy(
+                        activeProfileName = finalName,
+                        voiceSetup = cur.voiceSetup.copy(
+                            isCreatingProfile = false,
+                            createdProfileName = finalName,
+                            createSuccessMessage = "Created '$finalName'$modelNote (thinking: ${config.reasoningEffort}, ${config.enabledToolsets.size} tools). You can customize it anytime in Hermes.",
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        voiceSetup = cur.voiceSetup.copy(
+                            isCreatingProfile = false,
+                            createErrorMessage = t.message?.take(220) ?: "Failed to create voice profile",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun suggestVoiceProfileName(profiles: List<ProfileEntity>): String {
+        val existing = profiles.map { it.name.lowercase() }.toSet()
+        if ("voice" !in existing) return "voice"
+        if ("voice-fast" !in existing) return "voice-fast"
+        var n = 2
+        while ("voice-$n" in existing) n++
+        return "voice-$n"
+    }
+
+    private fun pickRecommendedFastVoiceModel(models: List<ModelChoiceItem>): ModelChoiceItem? {
+        if (models.isEmpty()) return null
+        fun score(item: ModelChoiceItem): Int {
+            val id = "${item.providerId}/${item.modelId}".lowercase()
+            var s = 0
+            if (id.contains("flash")) s += 45
+            if (id.contains("mini")) s += 40
+            if (id.contains("haiku")) s += 40
+            if (id.contains("nano")) s += 35
+            if (id.contains("fast") || id.contains("turbo") || id.contains("instant")) s += 25
+            if (id.contains("sonnet")) s += 18
+            if (id.contains("4o-mini") || id.contains("4.1-mini") || id.contains("2.5-flash") || id.contains("5-mini")) s += 20
+            if (id.contains("opus") || id.contains("o1") || id.contains("o3") || id.contains("r1") || id.contains("reasoner")) s -= 40
+            if (id.contains("pro") && !id.contains("flash")) s -= 12
+            if (id.contains("thinking") || id.contains("deep")) s -= 25
+            return s
+        }
+        return models.maxByOrNull { score(it) }
+    }
+
+    private fun buildVoiceRecommendations(
+        voiceConfig: VoiceConfigResponse?,
+        liveStatus: VoiceLiveStatusResponse?,
+        profiles: List<ProfileEntity>,
+        recommendedModel: ModelChoiceItem?,
+    ): List<VoiceRecommendationItem> = buildList {
+        val sttProv = voiceConfig?.stt?.provider?.trim().orEmpty()
+        val sttModel = voiceConfig?.stt?.model?.trim().orEmpty()
+        if (sttProv.isBlank() || sttProv.equals("none", ignoreCase = true)) {
+            add(
+                VoiceRecommendationItem(
+                    id = "stt_setup",
+                    title = "Speech-to-Text (STT) not configured",
+                    detail = "Configure fast local Whisper (faster-whisper / whisper.cpp) or Groq/OpenAI Whisper on your Hermes host for instant voice transcription.",
+                    badge = "Recommended",
+                    isConfigured = false,
+                    commandOrTip = "hermes config set stt.provider local",
+                )
+            )
+        } else {
+            add(
+                VoiceRecommendationItem(
+                    id = "stt_ok",
+                    title = "STT Ready: $sttProv",
+                    detail = buildString {
+                        append("Hermes is transcribing speech with $sttProv")
+                        if (sttModel.isNotBlank()) append(" ($sttModel)")
+                        append(". Streaming STT is used automatically when supported.")
+                    },
+                    badge = "Active",
+                    isConfigured = true,
+                )
+            )
+        }
+
+        val ttsProv = voiceConfig?.tts?.provider?.trim().orEmpty()
+        val ttsVoice = voiceConfig?.tts?.voice?.trim().orEmpty()
+        if (ttsProv.isBlank() || ttsProv.equals("none", ignoreCase = true)) {
+            add(
+                VoiceRecommendationItem(
+                    id = "tts_setup",
+                    title = "Add a Fast Streaming TTS Voice",
+                    detail = "Install local Kokoro/Piper (~150ms first audio, private & free), Edge TTS (free, zero API key), or OpenAI/ElevenLabs streaming TTS.",
+                    badge = "Recommended",
+                    isConfigured = false,
+                    commandOrTip = "hermes config set tts.provider edge",
+                )
+            )
+        } else {
+            val isEdgeOrLocal = ttsProv.lowercase() in setOf("kokoro", "piper", "local", "edge", "openai", "elevenlabs", "neu", "neutts")
+            add(
+                VoiceRecommendationItem(
+                    id = "tts_ok",
+                    title = "TTS Ready: $ttsProv",
+                    detail = buildString {
+                        append("Speaking via /api/audio/speak-stream using $ttsProv")
+                        if (ttsVoice.isNotBlank()) append(" ($ttsVoice)")
+                        if (!isEdgeOrLocal) append(". Tip: local Kokoro/Piper or OpenAI/ElevenLabs delivers the lowest first-word latency.")
+                    },
+                    badge = "Streaming",
+                    isConfigured = true,
+                    commandOrTip = if (!isEdgeOrLocal) "hermes voice setup" else null,
+                )
+            )
+        }
+
+        val liveReady = liveStatus?.available == true && liveStatus.enabled
+        if (liveReady) {
+            add(
+                VoiceRecommendationItem(
+                    id = "live_ok",
+                    title = "Realtime Live Voice Available",
+                    detail = "Your host supports native realtime voice (${liveStatus?.model ?: liveStatus?.mode}). Select Auto or Gemini Live above.",
+                    badge = "Available",
+                    isConfigured = true,
+                )
+            )
+        } else {
+            add(
+                VoiceRecommendationItem(
+                    id = "live_optional",
+                    title = "Optional: Native Full-Duplex Voice",
+                    detail = "Hermes Streaming Voice works great right now with any model. To also enable native speech-to-speech, add GEMINI_API_KEY (or OPENAI_API_KEY for GPT-Live) on your host.",
+                    badge = "Optional",
+                    isConfigured = false,
+                    commandOrTip = "hermes env set GEMINI_API_KEY <your-key>",
+                )
+            )
+        }
+
+        val hasVoiceProfile = profiles.any {
+            it.name.contains("voice", ignoreCase = true) ||
+                it.displayName.contains("voice", ignoreCase = true)
+        }
+        if (!hasVoiceProfile) {
+            val fastHint = recommendedModel?.displayName?.substringAfterLast('/') ?: "a fast model"
+            add(
+                VoiceRecommendationItem(
+                    id = "fast_profile",
+                    title = "Create a Dedicated Fast Voice Profile",
+                    detail = "Use the wizard below to create a lean profile with $fastHint, low thinking, and spoken SOUL.md for snappy calls.",
+                    badge = "1-Tap Below",
+                    isConfigured = false,
+                )
+            )
+        }
     }
 
     fun selectModelForChat(model: String, provider: String?) {

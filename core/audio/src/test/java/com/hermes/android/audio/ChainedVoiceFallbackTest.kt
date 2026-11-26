@@ -321,4 +321,169 @@ class ChainedVoiceFallbackTest {
         assertTrue(routeReleasedCount > beforeRoute)
         assertEquals(VoicePhase.IDLE, controller.state.value.phase)
     }
+
+    @Test
+    fun thinkBlockDeltaFilterStripsReasoningAcrossDeltaBoundaries() {
+        val filter = com.hermes.android.audio.chained.ThinkBlockDeltaFilter()
+        val out = StringBuilder()
+        out.append(filter.filter("Hello <thi"))
+        out.append(filter.filter("nk>internal reasoning"))
+        out.append(filter.filter(" still hidden</thi"))
+        out.append(filter.filter("nk> world!"))
+        out.append(filter.flush())
+        assertEquals("Hello  world!", out.toString())
+    }
+
+    @Test
+    fun streamingVoiceUsesLeasesNonCommMicPushToTalkAndInterruptBargeIn() = runBlocking {
+        var commSourceUsed: Boolean? = null
+        var commModeActivated = 0
+        var leasesAcquired = 0
+        var leasesReleased = 0
+        var interruptedAgentCount = 0
+        var ttsInterruptedCount = 0
+        val streamedDeltas = mutableListOf<String>()
+        var capturedCallback: ((ByteArray, Float) -> Unit)? = null
+        val ttsHoldGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val speakingStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val fakeCapture = object : AudioCaptureSource {
+            private var mutedFlag = false
+            override val isMuted: Boolean get() = mutedFlag
+            override var isRunning: Boolean = false
+            override fun setUseCommunicationSource(useCommunication: Boolean) {
+                commSourceUsed = useCommunication
+            }
+            override fun setMuted(muted: Boolean) { mutedFlag = muted }
+            override fun start(scope: CoroutineScope, onPcmFrame: (ByteArray, Float) -> Unit) {
+                isRunning = true
+                capturedCallback = onPcmFrame
+            }
+            override fun stop() { isRunning = false }
+        }
+        val fakePlayback = object : AudioPlaybackSink {
+            override val currentGeneration: Long = 0L
+            override fun start() {}
+            override fun enqueueBase64Pcm(base64Pcm24k: String, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun writePcm(pcm24kBytes: ByteArray, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun flushBargeIn() = BargeInFlushMetrics(1L, 0L)
+            override fun stop() {}
+        }
+        val defaultRoute = AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true)
+        val fakeRoute = object : AudioRouteController {
+            override val availableRoutes: StateFlow<List<AudioRouteOption>> = MutableStateFlow(listOf(defaultRoute))
+            override val activeRoute: StateFlow<AudioRouteOption> = MutableStateFlow(defaultRoute)
+            override fun activateCommunicationMode() { commModeActivated++ }
+            override fun refreshRoutes() {}
+            override fun selectRoute(routeId: String) = true
+            override fun release() {}
+        }
+        val fakeGateway = object : com.hermes.android.audio.bridge.HermesVoiceGatewayAdapter {
+            override val events: Flow<GatewayEvent> = emptyFlow()
+            override suspend fun submitPrompt(params: PromptSubmitParams): PromptSubmitResult = error("unused")
+            override suspend fun appendVoiceTranscript(params: VoiceTranscriptAppendParams): VoiceTranscriptAppendResult = error("unused")
+            override suspend fun sessionStatus(sessionId: String, profile: String?): SessionStatusResult = error("unused")
+            override suspend fun interruptSession(sessionId: String, profile: String?): SessionInterruptResult = error("unused")
+            override suspend fun listSubagents(sessionId: String, profile: String?): SubagentListResult = error("unused")
+            override suspend fun listPendingApprovals(sessionId: String, profile: String?): ApprovalPendingResult = error("unused")
+        }
+        val streamingBackend = object : ChainedVoiceBackend {
+            override suspend fun transcribeWav(wavBytes: ByteArray): String = "fallback wav"
+            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String = error("unused")
+            override suspend fun synthesizeSpeech(text: String): SynthesizedAudio? = null
+            override suspend fun acquireVoiceLeases() { leasesAcquired++ }
+            override suspend fun releaseVoiceLeases() { leasesReleased++ }
+            override suspend fun interruptAgentTurn() { interruptedAgentCount++ }
+            override suspend fun openStreamingStt(
+                sampleRateHz: Int,
+                onPartialTranscript: (String) -> Unit,
+            ): com.hermes.android.audio.chained.StreamingSttSession {
+                onPartialTranscript("Live partial…")
+                return object : com.hermes.android.audio.chained.StreamingSttSession {
+                    override fun sendPcm(pcmBytes: ByteArray) {}
+                    override suspend fun finishAndGetTranscript(): String = "Check weather now"
+                    override fun cancel() {}
+                }
+            }
+            override suspend fun openStreamingTts(
+                onSpeakingStarted: () -> Unit,
+                onOutputRms: (Float) -> Unit,
+            ): com.hermes.android.audio.chained.StreamingTtsSession {
+                return object : com.hermes.android.audio.chained.StreamingTtsSession {
+                    override fun sendTextDelta(delta: String) {
+                        streamedDeltas.add(delta)
+                        onSpeakingStarted()
+                        onOutputRms(0.42f)
+                        if (!speakingStarted.isCompleted) speakingStarted.complete(Unit)
+                    }
+                    override suspend fun finishAndAwaitPlayback(): Boolean {
+                        ttsHoldGate.await()
+                        return true
+                    }
+                    override fun interrupt() {
+                        ttsInterruptedCount++
+                        if (!ttsHoldGate.isCompleted) ttsHoldGate.complete(Unit)
+                    }
+                }
+            }
+            override suspend fun streamAgentReply(
+                transcript: String,
+                onDelta: (delta: String, fullSoFar: String) -> Unit,
+            ): String {
+                onDelta("It is sunny and 72 degrees.", "It is sunny and 72 degrees.")
+                return "It is sunny and 72 degrees."
+            }
+        }
+
+        val controller = VoiceSessionController(
+            scope = this,
+            socket = GeminiLiveSocket(scope = this, tokenProvider = GeminiLiveTokenProvider { _, _ -> error("should skip") }),
+            capture = fakeCapture,
+            playback = fakePlayback,
+            routeController = fakeRoute,
+            bridge = HermesVoiceBridge(fakeGateway, { VoiceBridgeSessionTarget("sess-1", "voice") }),
+            chainedBackend = streamingBackend,
+        )
+        controller.preferChainedDirectly = true
+        controller.setInputMode(com.hermes.android.audio.chained.VoiceInputMode.PUSH_TO_TALK)
+        controller.setVadSpeed(com.hermes.android.audio.chained.VadSpeedPreset.FAST)
+
+        controller.startSession()
+        // Direct Hermes Streaming Voice skips MODE_IN_COMMUNICATION and uses VOICE_RECOGNITION!
+        assertEquals(0, commModeActivated)
+        assertEquals(false, commSourceUsed)
+        assertTrue(controller.state.value.chainedMode)
+
+        repeat(20) {
+            if (leasesAcquired > 0) return@repeat
+            delay(15)
+        }
+        assertEquals(1, leasesAcquired)
+
+        // Hold Push-to-Talk, feed 20 PCM frames (~400ms), then release!
+        controller.beginPushToTalk()
+        assertTrue(controller.state.value.isPushToTalkPressed)
+        val pcm = ByteArray(640) { 3 }
+        repeat(20) { capturedCallback?.invoke(pcm, 0.2f) }
+        controller.endPushToTalk()
+
+        kotlinx.coroutines.withTimeout(3_000L) { speakingStarted.await() }
+        assertEquals(VoicePhase.SPEAKING, controller.state.value.phase)
+        assertTrue(controller.state.value.streamingAudioActive)
+        assertEquals("Check weather now", controller.state.value.userCaption)
+        assertEquals(listOf("It is sunny and 72 degrees."), streamedDeltas)
+
+        // Tap-to-Interrupt barge-in!
+        controller.interruptSpeaking()
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+        assertTrue(ttsInterruptedCount >= 1)
+        repeat(20) {
+            if (interruptedAgentCount > 0) return@repeat
+            delay(15)
+        }
+        assertEquals(1, interruptedAgentCount)
+
+        controller.stopSession()
+        assertEquals(1, leasesReleased)
+    }
 }

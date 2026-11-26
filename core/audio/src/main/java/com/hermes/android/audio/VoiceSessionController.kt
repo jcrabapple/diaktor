@@ -5,7 +5,11 @@ import com.hermes.android.audio.chained.ChainedVoiceAudioPlayer
 import com.hermes.android.audio.chained.ChainedVoiceBackend
 import com.hermes.android.audio.chained.EnergyVadUtteranceDetector
 import com.hermes.android.audio.chained.StreamingSentenceChunker
+import com.hermes.android.audio.chained.StreamingSttSession
+import com.hermes.android.audio.chained.StreamingTtsSession
 import com.hermes.android.audio.chained.SynthesizedAudio
+import com.hermes.android.audio.chained.VadSpeedPreset
+import com.hermes.android.audio.chained.VoiceInputMode
 import com.hermes.android.audio.pcm.AudioCaptureSource
 import com.hermes.android.audio.pcm.AudioPlaybackSink
 import com.hermes.android.audio.pcm.BargeInFlushMetrics
@@ -64,6 +68,10 @@ data class VoiceSessionState(
     val lastBargeInMetrics: BargeInFlushMetrics? = null,
     val errorMessage: String? = null,
     val chainedMode: Boolean = false,
+    val inputMode: VoiceInputMode = VoiceInputMode.HANDS_FREE,
+    val vadSpeed: VadSpeedPreset = VadSpeedPreset.BALANCED,
+    val isPushToTalkPressed: Boolean = false,
+    val streamingAudioActive: Boolean = false,
 ) {
     val isActive: Boolean
         get() = phase != VoicePhase.IDLE && phase != VoicePhase.ERROR
@@ -97,6 +105,17 @@ class VoiceSessionController(
     private val chainedModeActive = AtomicBoolean(false)
     private val chainedTurnBusy = AtomicBoolean(false)
     private val curtainPriorMute = AtomicBoolean(false)
+    private val pushToTalkActive = AtomicBoolean(false)
+    private val sttLock = Any()
+
+    @Volatile
+    private var preferredInputMode: VoiceInputMode = VoiceInputMode.HANDS_FREE
+
+    @Volatile
+    private var preferredVadSpeed: VadSpeedPreset = VadSpeedPreset.BALANCED
+
+    @Volatile
+    var preferChainedDirectly: Boolean = false
 
     @Volatile
     private var sessionJob: Job? = null
@@ -104,17 +123,92 @@ class VoiceSessionController(
     @Volatile
     private var activeRunScope: CoroutineScope? = null
 
+    @Volatile
+    private var chainedTurnJob: Job? = null
+
+    @Volatile
+    private var activeStreamingStt: StreamingSttSession? = null
+
+    @Volatile
+    private var activeStreamingSttDeferred: Deferred<StreamingSttSession?>? = null
+
+    @Volatile
+    private var activeStreamingTts: StreamingTtsSession? = null
+
+    private fun startStreamingSttForUtterance(runScope: CoroutineScope, preRollPcm: ByteArray) {
+        val backend = chainedBackend ?: return
+        synchronized(sttLock) {
+            if (activeStreamingStt != null || activeStreamingSttDeferred?.isActive == true) return
+            activeStreamingSttDeferred = runScope.async(Dispatchers.IO) {
+                val session = runCatching {
+                    backend.openStreamingStt(sampleRateHz = 16_000) { partial ->
+                        if (partial.isNotBlank() && chainedModeActive.get() && !chainedTurnBusy.get()) {
+                            _state.update { it.copy(userCaption = partial) }
+                        }
+                    }
+                }.getOrNull() ?: return@async null
+                if (!chainedModeActive.get()) {
+                    session.cancel()
+                    return@async null
+                }
+                synchronized(sttLock) {
+                    if (activeStreamingStt == null) {
+                        activeStreamingStt = session
+                        if (preRollPcm.isNotEmpty()) {
+                            session.sendPcm(preRollPcm)
+                        }
+                        session
+                    } else {
+                        session.cancel()
+                        null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelActiveStreamingStt() {
+        val (session, deferred) = synchronized(sttLock) {
+            val s = activeStreamingStt.also { activeStreamingStt = null }
+            val d = activeStreamingSttDeferred.also { activeStreamingSttDeferred = null }
+            s to d
+        }
+        runCatching { deferred?.cancel() }
+        runCatching { session?.cancel() }
+    }
+
     private fun startCaptureLoop(runScope: CoroutineScope) {
         capture.start(runScope) { pcmBytes, rms ->
             val busyChained = chainedModeActive.get() && chainedTurnBusy.get()
-            _state.update { it.copy(inputRms = if (it.isMuted || busyChained) 0f else rms) }
+            val pttSilent = chainedModeActive.get() &&
+                preferredInputMode == VoiceInputMode.PUSH_TO_TALK &&
+                !pushToTalkActive.get()
+            _state.update {
+                it.copy(inputRms = if (it.isMuted || busyChained || pttSilent) 0f else rms)
+            }
             if (pcmBytes.isEmpty() || capture.isMuted) return@start
             if (chainedModeActive.get()) {
                 if (!busyChained) {
-                    val utteranceWav = vadDetector.onPcmFrame(pcmBytes, rms)
-                    if (utteranceWav != null && chainedTurnBusy.compareAndSet(false, true)) {
-                        runScope.launch {
-                            runChainedVoiceTurn(runScope, utteranceWav)
+                    if (preferredInputMode == VoiceInputMode.PUSH_TO_TALK) {
+                        if (pushToTalkActive.get()) {
+                            vadDetector.appendPushToTalkFrame(pcmBytes)
+                            synchronized(sttLock) { activeStreamingStt }?.sendPcm(pcmBytes)
+                        }
+                    } else {
+                        val utteranceWav = vadDetector.onPcmFrame(
+                            pcmBytes = pcmBytes,
+                            rms = rms,
+                            onSpeechStarted = { preRoll ->
+                                startStreamingSttForUtterance(runScope, preRoll)
+                            },
+                            onSpeechFrame = { frame ->
+                                synchronized(sttLock) { activeStreamingStt }?.sendPcm(frame)
+                            },
+                        )
+                        if (utteranceWav != null && chainedTurnBusy.compareAndSet(false, true)) {
+                            chainedTurnJob = runScope.launch {
+                                runChainedVoiceTurn(runScope, utteranceWav)
+                            }
                         }
                     }
                 }
@@ -148,7 +242,40 @@ class VoiceSessionController(
                 startedAtMs = clockMs(),
                 activeRoute = routeController.activeRoute.value,
                 availableRoutes = routeController.availableRoutes.value,
+                inputMode = preferredInputMode,
+                vadSpeed = preferredVadSpeed,
             )
+
+            // Fast path: when Hermes Streaming Voice is explicitly selected and a chained backend
+            // is available, enter chained mode directly without touching MODE_IN_COMMUNICATION or
+            // probing Gemini Live!
+            if (preferChainedDirectly && chainedBackend != null) {
+                chainedModeActive.set(true)
+                chainedTurnBusy.set(false)
+                pushToTalkActive.set(false)
+                vadDetector.reset()
+                capture.setUseCommunicationSource(false)
+                capture.setMuted(false)
+                startCaptureLoop(runScope)
+                runScope.launch(Dispatchers.IO) {
+                    runCatching { chainedBackend.acquireVoiceLeases() }
+                }
+                _state.update { current ->
+                    current.copy(
+                        phase = VoicePhase.LISTENING,
+                        assistantCaption = if (preferredInputMode == VoiceInputMode.PUSH_TO_TALK) {
+                            "Hold the orb to talk…"
+                        } else {
+                            "Listening (Hermes voice mode)…"
+                        },
+                        errorMessage = null,
+                        chainedMode = true,
+                        inputMode = preferredInputMode,
+                        vadSpeed = preferredVadSpeed,
+                    )
+                }
+                return@withLock
+            }
 
             routeController.activateCommunicationMode()
             playback.start()
@@ -181,6 +308,8 @@ class VoiceSessionController(
             vadDetector.reset()
             chainedModeActive.set(false)
             chainedTurnBusy.set(false)
+            pushToTalkActive.set(false)
+            capture.setUseCommunicationSource(true)
             capture.setMuted(false)
             startCaptureLoop(runScope)
 
@@ -205,11 +334,19 @@ class VoiceSessionController(
                 if (chainedBackend != null && isChainedFallbackEligible(t)) {
                     chainedModeActive.set(true)
                     playback.stop()
-                    // Chained mode is half-duplex: exit MODE_IN_COMMUNICATION so TTS plays at full
-                    // stereo media volume instead of the quiet narrowband call/speakerphone DSP.
+                    // Chained mode is half-duplex: switch AudioRecord away from VOICE_COMMUNICATION
+                    // and exit MODE_IN_COMMUNICATION so Samsung/Android HAL routes TTS at full stereo
+                    // media volume instead of the quiet narrowband call/speakerphone DSP!
+                    capture.stop()
+                    capture.setUseCommunicationSource(false)
                     routeController.release()
                     preRollBuffer.clear()
                     vadDetector.reset()
+                    capture.setMuted(_state.value.isMuted || _state.value.privacyCurtainActive)
+                    startCaptureLoop(runScope)
+                    runScope.launch(Dispatchers.IO) {
+                        runCatching { chainedBackend.acquireVoiceLeases() }
+                    }
                     _state.update { current ->
                         current.copy(
                             phase = if (current.isMuted || current.privacyCurtainActive) {
@@ -217,9 +354,15 @@ class VoiceSessionController(
                             } else {
                                 VoicePhase.LISTENING
                             },
-                            assistantCaption = "Listening (Hermes voice mode)…",
+                            assistantCaption = if (preferredInputMode == VoiceInputMode.PUSH_TO_TALK) {
+                                "Hold the orb to talk…"
+                            } else {
+                                "Listening (Hermes voice mode)…"
+                            },
                             errorMessage = null,
                             chainedMode = true,
+                            inputMode = preferredInputMode,
+                            vadSpeed = preferredVadSpeed,
                         )
                     }
                 } else {
@@ -240,6 +383,12 @@ class VoiceSessionController(
         socketReadyForAudio.set(false)
         chainedModeActive.set(false)
         chainedTurnBusy.set(false)
+        pushToTalkActive.set(false)
+        chainedTurnJob?.cancel()
+        chainedTurnJob = null
+        cancelActiveStreamingStt()
+        runCatching { activeStreamingTts?.interrupt() }
+        activeStreamingTts = null
         vadDetector.reset()
         runCatching { chainedPlayer?.stop() }
         runCatching { bridge.cancelAllToolCalls() }
@@ -261,6 +410,8 @@ class VoiceSessionController(
                 startedAtMs = null,
                 errorMessage = if (keepErr) current.errorMessage else null,
                 chainedMode = false,
+                isPushToTalkPressed = false,
+                streamingAudioActive = false,
             )
         }
     }
@@ -268,6 +419,128 @@ class VoiceSessionController(
     suspend fun stopSession(reason: String = "user_ended") {
         lifecycleMutex.withLock {
             stopSessionLocked(finalPhase = VoicePhase.IDLE, errorMessage = null, disconnectReason = reason)
+        }
+    }
+
+    fun setInputMode(mode: VoiceInputMode) {
+        preferredInputMode = mode
+        pushToTalkActive.set(false)
+        cancelActiveStreamingStt()
+        vadDetector.reset()
+        _state.update { current ->
+            val hint = if (current.chainedMode && current.phase == VoicePhase.LISTENING) {
+                if (mode == VoiceInputMode.PUSH_TO_TALK) "Hold the orb to talk…" else "Listening (Hermes voice mode)…"
+            } else {
+                current.assistantCaption
+            }
+            current.copy(
+                inputMode = mode,
+                isPushToTalkPressed = false,
+                assistantCaption = hint,
+            )
+        }
+    }
+
+    fun setVadSpeed(preset: VadSpeedPreset) {
+        preferredVadSpeed = preset
+        vadDetector.setSpeedPreset(preset)
+        _state.update { it.copy(vadSpeed = preset) }
+    }
+
+    /**
+     * Begins Push-to-Talk capture. If Hermes is mid-reply, automatically barges in first.
+     */
+    fun beginPushToTalk() {
+        val runScope = activeRunScope ?: return
+        if (!chainedModeActive.get() || _state.value.privacyCurtainActive) return
+        if (chainedTurnBusy.get()) {
+            interruptSpeaking()
+        }
+        if (_state.value.isMuted) {
+            setMuted(false)
+        }
+        vadDetector.reset()
+        cancelActiveStreamingStt()
+        pushToTalkActive.set(true)
+        _state.update {
+            it.copy(
+                isPushToTalkPressed = true,
+                userCaption = "",
+                phase = VoicePhase.LISTENING,
+            )
+        }
+        startStreamingSttForUtterance(runScope, ByteArray(0))
+    }
+
+    /**
+     * Finishes Push-to-Talk capture and dispatches the spoken turn immediately without VAD delay.
+     */
+    fun endPushToTalk() {
+        if (!pushToTalkActive.compareAndSet(true, false)) return
+        _state.update { it.copy(isPushToTalkPressed = false, inputRms = 0f) }
+        val runScope = activeRunScope
+        val wav = vadDetector.forceFinish()
+        if (wav != null && runScope != null && chainedModeActive.get() && chainedTurnBusy.compareAndSet(false, true)) {
+            chainedTurnJob = runScope.launch {
+                runChainedVoiceTurn(runScope, wav)
+            }
+        } else {
+            cancelActiveStreamingStt()
+        }
+    }
+
+    /**
+     * Tap-to-Interrupt (Barge-In): instantly stops TTS audio playback (`<20ms` flush), interrupts
+     * any in-flight Hermes agent turn, and returns cleanly to LISTENING.
+     */
+    fun interruptSpeaking() {
+        if (!chainedModeActive.get()) {
+            val metrics = playback.flushBargeIn()
+            _state.update { current ->
+                current.copy(
+                    outputRms = 0f,
+                    lastBargeInMetrics = metrics,
+                    phase = if (current.isMuted || current.privacyCurtainActive) {
+                        VoicePhase.MUTED
+                    } else {
+                        VoicePhase.LISTENING
+                    },
+                )
+            }
+            return
+        }
+        chainedTurnJob?.cancel()
+        chainedTurnJob = null
+        runCatching { activeStreamingTts?.interrupt() }
+        activeStreamingTts = null
+        runCatching { chainedPlayer?.stop() }
+        cancelActiveStreamingStt()
+        vadDetector.reset()
+        chainedTurnBusy.set(false)
+        val runScope = activeRunScope
+        if (runScope != null) {
+            runScope.launch(Dispatchers.IO) {
+                runCatching { chainedBackend?.interruptAgentTurn() }
+            }
+            val keepMuted = _state.value.isMuted || _state.value.privacyCurtainActive
+            capture.setMuted(keepMuted)
+            runCatching { startCaptureLoop(runScope) }
+        }
+        _state.update { current ->
+            current.copy(
+                outputRms = 0f,
+                streamingAudioActive = false,
+                assistantCaption = if (preferredInputMode == VoiceInputMode.PUSH_TO_TALK) {
+                    "Interrupted — hold the orb to talk"
+                } else {
+                    "Interrupted — listening…"
+                },
+                phase = if (current.isMuted || current.privacyCurtainActive) {
+                    VoicePhase.MUTED
+                } else {
+                    VoicePhase.LISTENING
+                },
+            )
         }
     }
 
@@ -534,9 +807,15 @@ class VoiceSessionController(
     }
 
     private suspend fun cleanupSessionResourcesLocked(disconnectReason: String) {
+        val wasChained = chainedModeActive.getAndSet(false)
         socketReadyForAudio.set(false)
-        chainedModeActive.set(false)
         chainedTurnBusy.set(false)
+        pushToTalkActive.set(false)
+        chainedTurnJob?.cancel()
+        chainedTurnJob = null
+        cancelActiveStreamingStt()
+        runCatching { activeStreamingTts?.interrupt() }
+        activeStreamingTts = null
         vadDetector.reset()
         chainedPlayer?.stop()
         bridge.cancelAllToolCalls()
@@ -545,6 +824,9 @@ class VoiceSessionController(
         preRollBuffer.clear()
         routeController.release()
         socket.disconnect(disconnectReason)
+        if (wasChained) {
+            runCatching { chainedBackend?.releaseVoiceLeases() }
+        }
         sessionJob?.cancel()
         sessionJob = null
     }
@@ -566,6 +848,8 @@ class VoiceSessionController(
                 startedAtMs = null,
                 errorMessage = errorMessage,
                 chainedMode = false,
+                isPushToTalkPressed = false,
+                streamingAudioActive = false,
             )
         }
     }
@@ -583,20 +867,99 @@ class VoiceSessionController(
 
     private suspend fun runChainedVoiceTurn(runScope: CoroutineScope, wavBytes: ByteArray) {
         val backend = chainedBackend ?: return
+        val (immediateStt, pendingStt) = synchronized(sttLock) {
+            val s = activeStreamingStt.also { activeStreamingStt = null }
+            val d = activeStreamingSttDeferred.also { activeStreamingSttDeferred = null }
+            s to d
+        }
+        val sttSession = immediateStt ?: runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(250L) { pendingStt?.await() }
+        }.getOrNull().also {
+            synchronized(sttLock) {
+                if (activeStreamingStt === it) activeStreamingStt = null
+            }
+        }
         try {
             // Pause microphone capture during chained half-duplex playback so the audio HAL never
             // ducks stereo media speaker volume into narrowband call/AEC mode and never echoes.
             capture.stop()
             _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f) }
-            val transcript = backend.transcribeWav(wavBytes).trim()
+
+            val streamedTranscript = runCatching { sttSession?.finishAndGetTranscript()?.trim() }.getOrNull()
+            val transcript = if (!streamedTranscript.isNullOrBlank()) {
+                streamedTranscript
+            } else {
+                backend.transcribeWav(wavBytes).trim()
+            }
             if (transcript.isEmpty() || !chainedModeActive.get()) {
                 return
             }
             _state.update { it.copy(userCaption = transcript, assistantCaption = "Thinking…") }
 
+            // Path A: Try native Hermes WebSocket streaming TTS (/api/audio/speak-stream) first for
+            // gapless continuous PCM playback with sub-second first-audio latency and instant barge-in.
+            val streamingTts = runCatching {
+                backend.openStreamingTts(
+                    onSpeakingStarted = {
+                        _state.update { current ->
+                            if (current.privacyCurtainActive) current
+                            else current.copy(phase = VoicePhase.SPEAKING, streamingAudioActive = true)
+                        }
+                    },
+                    onOutputRms = { rms ->
+                        _state.update { current ->
+                            if (current.privacyCurtainActive) current
+                            else current.copy(phase = VoicePhase.SPEAKING, outputRms = rms, streamingAudioActive = true)
+                        }
+                    },
+                )
+            }.getOrNull()
+
+            if (streamingTts != null) {
+                activeStreamingTts = streamingTts
+                _state.update { it.copy(streamingAudioActive = true) }
+                var streamedReply = ""
+                var streamSucceeded = false
+                try {
+                    streamedReply = backend.streamAgentReply(transcript) { delta, fullSoFar ->
+                        if (fullSoFar.isNotBlank()) {
+                            _state.update { it.copy(assistantCaption = fullSoFar) }
+                        }
+                        if (delta.isNotEmpty() && chainedModeActive.get()) {
+                            streamingTts.sendTextDelta(delta)
+                        }
+                    }.trim()
+                    if (streamedReply.isNotEmpty()) {
+                        _state.update { it.copy(assistantCaption = streamedReply) }
+                    }
+                    if (chainedModeActive.get()) {
+                        streamSucceeded = streamingTts.finishAndAwaitPlayback()
+                    }
+                } finally {
+                    activeStreamingTts = null
+                    _state.update { it.copy(streamingAudioActive = false) }
+                }
+                // Safety net: if Hermes returned {"type":"fallback"} before playing any PCM audio,
+                // seamlessly synthesize and play via HTTP /api/audio/speak so the user hears the reply!
+                if (!streamSucceeded && streamedReply.isNotEmpty() && chainedModeActive.get()) {
+                    val clean = com.hermes.android.audio.chained.stripMarkdownForSpeech(streamedReply)
+                    if (clean.isNotEmpty()) {
+                        val audio = runCatching { backend.synthesizeSpeech(clean) }.getOrNull()
+                        if (audio != null && chainedModeActive.get()) {
+                            _state.update { current ->
+                                if (current.privacyCurtainActive) current
+                                else current.copy(phase = VoicePhase.SPEAKING, outputRms = 0.5f)
+                            }
+                            chainedPlayer?.play(audio)
+                        }
+                    }
+                }
+                return
+            }
+
+            // Path B: Fallback per-sentence HTTP TTS synthesis + MediaPlayer queue.
             coroutineScope {
                 val chunker = StreamingSentenceChunker()
-                // Prefetch up to 2 sentences ahead while sentence N is playing so playback is gapless.
                 val audioQueue = Channel<Deferred<SynthesizedAudio?>>(capacity = 2)
                 var playedAny = false
 
@@ -607,7 +970,6 @@ class VoiceSessionController(
                             runCatching { backend.synthesizeSpeech(sentence) }.getOrNull()
                         }
                         if (audioQueue.trySend(job).isFailure) {
-                            // Queue full — launch suspended send preserving strict ordering.
                             launch {
                                 try {
                                     audioQueue.send(job)
@@ -619,8 +981,6 @@ class VoiceSessionController(
                     }
                 }
 
-                // Concurrent playback consumer: speaks Sentence 1 as soon as it is ready while
-                // the LLM is still streaming Sentence 2, 3, 4… Mic mute NEVER skips or stops TTS.
                 val playbackJob = launch {
                     for (deferredAudio in audioQueue) {
                         if (!chainedModeActive.get()) {
@@ -671,20 +1031,24 @@ class VoiceSessionController(
                 playbackJob.join()
             }
         } catch (ce: CancellationException) {
+            runCatching { sttSession?.cancel() }
+            runCatching { activeStreamingTts?.interrupt() }
+            activeStreamingTts = null
             throw ce
         } catch (t: Throwable) {
             val safe = SecretRedactor.redact(t.message ?: "Voice turn failed")
             _state.update { it.copy(assistantCaption = safe) }
         } finally {
             vadDetector.reset()
-            chainedTurnBusy.set(false)
-            if (chainedModeActive.get()) {
+            val wasBusy = chainedTurnBusy.getAndSet(false)
+            if (wasBusy && chainedModeActive.get()) {
                 val keepMuted = _state.value.isMuted || _state.value.privacyCurtainActive
                 capture.setMuted(keepMuted)
                 runCatching { startCaptureLoop(runScope) }
                 _state.update { current ->
                     current.copy(
                         outputRms = 0f,
+                        streamingAudioActive = false,
                         phase = if (current.isMuted || current.privacyCurtainActive) {
                             VoicePhase.MUTED
                         } else {

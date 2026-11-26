@@ -13,9 +13,14 @@ import com.hermes.android.audio.bridge.HermesVoiceBridge
 import com.hermes.android.audio.bridge.JsonRpcGatewayVoiceAdapter
 import com.hermes.android.audio.bridge.VoiceBridgeSessionTarget
 import com.hermes.android.audio.chained.AndroidMediaPlayerVoicePlayer
+import com.hermes.android.audio.chained.AndroidStreamingMediaPcmPlayer
 import com.hermes.android.audio.chained.ChainedVoiceBackend
+import com.hermes.android.audio.chained.StreamingSttSession
+import com.hermes.android.audio.chained.StreamingTtsSession
 import com.hermes.android.audio.chained.SynthesizedAudio
 import com.hermes.android.audio.chained.decodeDataUrlAudio
+import com.hermes.android.audio.chained.openHermesStreamingStt
+import com.hermes.android.audio.chained.openHermesStreamingTts
 import com.hermes.android.audio.pcm.AndroidAudioRecordCapture
 import com.hermes.android.audio.pcm.AndroidAudioTrackPlayback
 import com.hermes.android.audio.routing.AndroidAudioRouteController
@@ -81,6 +86,10 @@ class HermesApplication : Application() {
 
     private val readAloudPlayer: AndroidMediaPlayerVoicePlayer by lazy {
         AndroidMediaPlayerVoicePlayer(this)
+    }
+
+    private val streamingPcmPlayer: AndroidStreamingMediaPcmPlayer by lazy {
+        AndroidStreamingMediaPcmPlayer()
     }
 
     fun speakMessageAloud(text: String) {
@@ -362,6 +371,116 @@ class HermesApplication : Application() {
                     allowInsecureLan = allowLan,
                 )
                 return decodeDataUrlAudio(resp.dataUrl, resp.mimeType)
+            }
+
+            override suspend fun acquireVoiceLeases() {
+                val (serverId, endpoint, allowLan) = runCatching { activeEndpoint() }.getOrNull() ?: return
+                val profile = activeVoiceProfile
+                runCatching {
+                    restClient.setTtsLease(
+                        serverId = serverId,
+                        endpoint = endpoint,
+                        lease = "diaktor:voice",
+                        active = true,
+                        profile = profile,
+                        allowInsecureLan = allowLan,
+                    )
+                }
+                runCatching {
+                    restClient.setSttLease(
+                        serverId = serverId,
+                        endpoint = endpoint,
+                        lease = "diaktor:voice",
+                        active = true,
+                        profile = profile,
+                        allowInsecureLan = allowLan,
+                    )
+                }
+            }
+
+            override suspend fun releaseVoiceLeases() {
+                val (serverId, endpoint, allowLan) = runCatching { activeEndpoint() }.getOrNull() ?: return
+                val profile = activeVoiceProfile
+                runCatching {
+                    restClient.setTtsLease(
+                        serverId = serverId,
+                        endpoint = endpoint,
+                        lease = "diaktor:voice",
+                        active = false,
+                        profile = profile,
+                        allowInsecureLan = allowLan,
+                    )
+                }
+                runCatching {
+                    restClient.setSttLease(
+                        serverId = serverId,
+                        endpoint = endpoint,
+                        lease = "diaktor:voice",
+                        active = false,
+                        profile = profile,
+                        allowInsecureLan = allowLan,
+                    )
+                }
+            }
+
+            override suspend fun interruptAgentTurn() {
+                val sid = activeVoiceSessionId.takeIf {
+                    it.isNotBlank() && it != "live" && !it.startsWith("local-")
+                } ?: return
+                runCatching {
+                    gatewayClient.interruptSession(sessionId = sid, profile = activeVoiceProfile)
+                }
+            }
+
+            override suspend fun openStreamingStt(
+                sampleRateHz: Int,
+                onPartialTranscript: (String) -> Unit,
+            ): StreamingSttSession? {
+                return runCatching {
+                    val (serverId, endpoint, allowLan) = activeEndpoint()
+                    val (client, req) = restClient.prepareAudioStreamSocket(
+                        serverId = serverId,
+                        endpoint = endpoint,
+                        path = "/api/audio/transcribe-stream",
+                        socketName = "transcribe-stream",
+                        profile = activeVoiceProfile,
+                        allowInsecureLan = allowLan,
+                    )
+                    openHermesStreamingStt(
+                        client = client,
+                        request = req,
+                        sampleRateHz = sampleRateHz,
+                        onPartialTranscript = onPartialTranscript,
+                    )
+                }.onFailure { err ->
+                    Log.d("HermesVoice", "Streaming STT unavailable, using WAV fallback: ${err.message}")
+                }.getOrNull()
+            }
+
+            override suspend fun openStreamingTts(
+                onSpeakingStarted: () -> Unit,
+                onOutputRms: (Float) -> Unit,
+            ): StreamingTtsSession? {
+                return runCatching {
+                    val (serverId, endpoint, allowLan) = activeEndpoint()
+                    val (client, req) = restClient.prepareAudioStreamSocket(
+                        serverId = serverId,
+                        endpoint = endpoint,
+                        path = "/api/audio/speak-stream",
+                        socketName = "speak-stream",
+                        profile = activeVoiceProfile,
+                        allowInsecureLan = allowLan,
+                    )
+                    openHermesStreamingTts(
+                        client = client,
+                        request = req,
+                        pcmPlayer = streamingPcmPlayer,
+                        onSpeakingStarted = onSpeakingStarted,
+                        onOutputRms = onOutputRms,
+                    )
+                }.onFailure { err ->
+                    Log.d("HermesVoice", "Streaming TTS unavailable, using HTTP sentence fallback: ${err.message}")
+                }.getOrNull()
             }
         }
         VoiceSessionController(

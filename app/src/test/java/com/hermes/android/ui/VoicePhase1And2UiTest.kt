@@ -1,0 +1,215 @@
+package com.hermes.android.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import com.hermes.android.audio.VoicePhase
+import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.chained.VadSpeedPreset
+import com.hermes.android.audio.chained.VoiceInputMode
+import com.hermes.android.protocol.model.ToolsetSummary
+import com.hermes.android.protocol.model.VoiceConfigResponse
+import com.hermes.android.protocol.model.VoiceEndpointChannelConfig
+import com.hermes.android.ui.controlplane.VoiceEngineOption
+import com.hermes.android.ui.controlplane.VoiceProfileWizardConfig
+import com.hermes.android.ui.controlplane.VoiceProfileWizardSheet
+import com.hermes.android.ui.controlplane.VoiceRecommendationItem
+import com.hermes.android.ui.controlplane.VoiceSetupUiState
+import com.hermes.android.ui.dock.FullScreenVoiceStage
+import com.hermes.android.ui.shell.InstrumentDeckShell
+import com.hermes.android.ui.state.HermesShellUiState
+import com.hermes.android.ui.state.ModelChoiceItem
+import com.hermes.android.ui.state.WorkspaceDestination
+import com.hermes.android.ui.theme.HermesTheme
+import com.hermes.android.ui.theme.ThemePolarity
+import com.hermes.android.ui.theme.ThemeSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-mdpi")
+class VoicePhase1And2UiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun homeVoiceHeroShowsVoiceSetupButtonAt320dpAndOpensWizard() {
+        var wizardOpened = false
+        val state = HermesShellUiState(
+            activeWorkspaceDestination = WorkspaceDestination.HOME,
+            activeProfileName = "default",
+        )
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                Box(modifier = Modifier.width(320.dp).height(700.dp)) {
+                    InstrumentDeckShell(
+                        state = state,
+                        themeSource = ThemeSource.SYNC_WITH_SERVER,
+                        themePolarity = ThemePolarity.DARK,
+                        onDraftChange = {},
+                        onSendDraft = {},
+                        onStopGenerating = {},
+                        onSearchQueryChange = {},
+                        onNewChat = {},
+                        onSelectSession = {},
+                        onOpenBotChat = {},
+                        onRetryConnection = {},
+                        onContinueGoneSession = {},
+                        onDismissGoneSession = {},
+                        onRespondLaneAApproval = { _, _, _ -> },
+                        onRespondLaneAClarify = { _, _ -> },
+                        onCancelLaneAClarify = {},
+                        onLaneBCurtainLifecycle = {},
+                        onSubmitLaneBSecret = { _, _ -> },
+                        onCancelLaneBSecret = {},
+                        onStartVoice = {},
+                        onExpandVoiceStage = {},
+                        onCollapseVoiceStage = {},
+                        onToggleMute = {},
+                        onEndVoice = {},
+                        onToggleInlineVoiceKeyboard = {},
+                        onSelectAudioRoute = {},
+                        onOpenWorkspaceHub = {},
+                        onNavigateWorkspace = {},
+                        onToggleRightContextPane = {},
+                        onSelectContextPaneTab = {},
+                        onSelectThemeSource = {},
+                        onSelectThemePolarity = {},
+                        onSelectPreviewSkin = {},
+                        onPairHost = { _, _, _, _, _ -> error("unused") },
+                        onClosePairing = {},
+                        onOpenVoiceWizard = { wizardOpened = true },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("console_home_voice_setup_button").assertIsDisplayed().performClick()
+        assertTrue(wizardOpened)
+    }
+
+    @Test
+    fun fullScreenVoiceStageExposesTapToInterruptAndModeSpeedToggles() {
+        var interrupted = false
+        var selectedMode: VoiceInputMode? = null
+        var selectedSpeed: VadSpeedPreset? = null
+
+        val speakingState = VoiceSessionState(
+            phase = VoicePhase.SPEAKING,
+            chainedMode = true,
+            streamingAudioActive = true,
+            inputMode = VoiceInputMode.HANDS_FREE,
+            vadSpeed = VadSpeedPreset.BALANCED,
+            assistantCaption = "Checking your calendar now.",
+        )
+
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                FullScreenVoiceStage(
+                    sessionTitle = "Voice Chat",
+                    profileName = "voice",
+                    voiceState = speakingState,
+                    needsManualConnectButton = false,
+                    laneASlot = null,
+                    onCollapseToMiniBar = {},
+                    onSelectAudioRoute = {},
+                    onConnectNow = {},
+                    onToggleMute = {},
+                    onEndVoice = {},
+                    onSwitchToType = {},
+                    onInterruptSpeaking = { interrupted = true },
+                    onSelectInputMode = { selectedMode = it },
+                    onSelectVadSpeed = { selectedSpeed = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("voice_stage_ring_hint").assertIsDisplayed().performClick()
+        assertTrue(interrupted)
+
+        composeRule.onNodeWithTag("voice_stage_input_mode_toggle").assertIsDisplayed().performClick()
+        assertEquals(VoiceInputMode.PUSH_TO_TALK, selectedMode)
+
+        composeRule.onNodeWithTag("voice_stage_vad_speed_toggle").assertIsDisplayed().performClick()
+        assertEquals(VadSpeedPreset.THOUGHTFUL, selectedSpeed)
+    }
+
+    @Test
+    fun voiceProfileWizardSelectsEngineAndSubmitsRecommendedProfileConfig() {
+        var selectedEngine: String? = null
+        var createdConfig: VoiceProfileWizardConfig? = null
+
+        val setupState = VoiceSetupUiState(
+            sheetOpen = true,
+            selectedEngine = VoiceEngineOption.AUTO.id,
+            suggestedProfileName = "voice",
+            voiceConfig = VoiceConfigResponse(
+                ok = true,
+                stt = VoiceEndpointChannelConfig(provider = "local", model = "faster-whisper"),
+                tts = VoiceEndpointChannelConfig(provider = "edge", voice = "en-US-AriaNeural"),
+            ),
+            availableToolsets = listOf(
+                ToolsetSummary(name = "web", label = "Web", enabled = true),
+                ToolsetSummary(name = "memory", label = "Memory", enabled = true),
+                ToolsetSummary(name = "terminal", label = "Terminal", enabled = true),
+            ),
+            recommendations = listOf(
+                VoiceRecommendationItem(
+                    id = "tts_ok",
+                    title = "TTS Ready: edge",
+                    detail = "Speaking via /api/audio/speak-stream",
+                    badge = "Streaming",
+                    isConfigured = true,
+                )
+            ),
+            recommendedModel = ModelChoiceItem("gemini-2.5-flash", "gemini-2.5-flash", "google", "Google"),
+        )
+
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                VoiceProfileWizardSheet(
+                    setupState = setupState,
+                    availableModels = listOf(
+                        ModelChoiceItem("gemini-2.5-flash", "gemini-2.5-flash", "google", "Google"),
+                        ModelChoiceItem("gpt-4.1-mini", "gpt-4.1-mini", "openai", "OpenAI"),
+                    ),
+                    onSelectEngine = { selectedEngine = it },
+                    onRefreshDiagnostics = {},
+                    onCopyTip = {},
+                    onCreateVoiceProfile = { createdConfig = it },
+                    onStartVoiceWithCreatedProfile = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("voice_engine_option_chained_stream").performScrollTo().performClick()
+        assertEquals("chained_stream", selectedEngine)
+
+        composeRule.onNodeWithText("TTS Ready: edge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_wizard_create_button").performScrollTo().performClick()
+
+        assertNotNull(createdConfig)
+        assertEquals("voice", createdConfig!!.name)
+        assertEquals("gemini-2.5-flash", createdConfig!!.modelId)
+        assertEquals("low", createdConfig!!.reasoningEffort)
+        assertTrue("web" in createdConfig!!.enabledToolsets)
+        assertTrue("memory" in createdConfig!!.enabledToolsets)
+        assertTrue("terminal" !in createdConfig!!.enabledToolsets)
+    }
+}
