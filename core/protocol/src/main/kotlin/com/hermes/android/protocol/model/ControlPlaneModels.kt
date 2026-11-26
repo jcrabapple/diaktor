@@ -316,3 +316,48 @@ data class ModelOptionsResponse(
     val provider: String = "",
     val providers: List<ModelProviderOptionRow> = emptyList(),
 )
+
+// ── Session Detail, Archive/Patch, Delete (/api/sessions/{id}) ───────────────
+
+@Serializable
+data class SessionDetailRecord(
+    val id: String = "",
+    val source: String? = null,
+    val model: String? = null,
+    val title: String? = null,
+    @SerialName("started_at") val startedAt: Double? = null,
+    @SerialName("last_active") val lastActive: Double? = null,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("tool_call_count") val toolCallCount: Int = 0,
+    @SerialName("input_tokens") val inputTokens: Long = 0L,
+    @SerialName("output_tokens") val outputTokens: Long = 0L,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0L,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0L,
+    @SerialName("reasoning_tokens") val reasoningTokens: Long = 0L,
+    @SerialName("estimated_cost_usd") val estimatedCostUsd: Double = 0.0,
+    @SerialName("actual_cost_usd") val actualCostUsd: Double = 0.0,
+    @SerialName("api_call_count") val apiCallCount: Int = 0,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val hidden: Boolean = false,
+)
+
+@Serializable
+data class SessionDetailResponse(
+    val session: SessionDetailRecord? = null,
+)
+
+@Serializable
+data class SessionPatchRequest(
+    val title: String? = null,
+    val pinned: Boolean? = null,
+    val archived: Boolean? = null,
+    val hidden: Boolean? = null,
+    val unread: Boolean? = null,
+)
+
+@Serializable
+data class SessionDeleteResponse(
+    val id: String = "",
+    val deleted: Boolean = false,
+)

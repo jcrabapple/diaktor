@@ -29,6 +29,8 @@ import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.PromptSubmitParams
+import com.hermes.android.protocol.model.SessionMutateParams
+import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.model.ValueResult
 import com.hermes.android.protocol.ws.ConnectionState
@@ -43,6 +45,7 @@ import com.hermes.android.ui.workspace.TerminalStreamEntry
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,8 +53,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 /**
  * Primary application state controller unifying `:core:protocol`, `:core:database`, and `:core:audio`
@@ -220,18 +227,84 @@ class HermesShellViewModel(
     }
 
     private fun applyUsageObject(usage: JsonObject) {
-        val used = (usage["context_tokens"] as? JsonPrimitive)?.longOrNull
-            ?: (usage["input_tokens"] as? JsonPrimitive)?.longOrNull
-            ?: (usage["prompt_tokens"] as? JsonPrimitive)?.longOrNull
-            ?: (usage["total_tokens"] as? JsonPrimitive)?.longOrNull
-            ?: return
-        val max = (usage["context_length"] as? JsonPrimitive)?.longOrNull
-            ?: (usage["max_context_tokens"] as? JsonPrimitive)?.longOrNull
-            ?: (usage["context_window"] as? JsonPrimitive)?.longOrNull
+        val nested = usage["usage"] as? JsonObject
+        fun pickLong(vararg keys: String): Long? {
+            for (k in keys) {
+                (nested?.get(k) as? JsonPrimitive)?.longOrNull?.let { return it }
+                (usage[k] as? JsonPrimitive)?.longOrNull?.let { return it }
+            }
+            return null
+        }
+        fun pickInt(vararg keys: String): Int? {
+            for (k in keys) {
+                (nested?.get(k) as? JsonPrimitive)?.intOrNull?.let { return it }
+                (usage[k] as? JsonPrimitive)?.intOrNull?.let { return it }
+            }
+            return null
+        }
+        fun pickDouble(vararg keys: String): Double? {
+            for (k in keys) {
+                (nested?.get(k) as? JsonPrimitive)?.doubleOrNull?.let { return it }
+                (usage[k] as? JsonPrimitive)?.doubleOrNull?.let { return it }
+            }
+            return null
+        }
+        fun pickString(vararg keys: String): String? {
+            for (k in keys) {
+                (nested?.get(k) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+                (usage[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+            return null
+        }
+
+        val used = pickLong("context_used", "context_tokens", "last_prompt_tokens", "input_tokens", "prompt_tokens")
+        val max = pickLong("context_max", "context_length", "max_context_tokens", "context_window")
+        val input = pickLong("input_tokens", "input", "prompt_tokens", "prompt")
+        val output = pickLong("output_tokens", "output", "completion_tokens", "completion")
+        val cacheRead = pickLong("cache_read_tokens")
+        val cacheWrite = pickLong("cache_write_tokens")
+        val reasoning = pickLong("reasoning_tokens", "reasoning")
+        val total = pickLong("total_tokens", "total")
+        val calls = pickInt("api_calls", "api_call_count", "calls")
+        val compressions = pickInt("compression_count", "compressions")
+        val avgLat = pickDouble("avg_latency_s")
+        val tps = pickDouble("avg_tps", "tokens_per_s")
+        val cacheHit = pickInt("cache_hit_pct")
+        val estCost = pickDouble("estimated_cost_usd", "estimated_cost")
+        val actCost = pickDouble("actual_cost_usd", "actual_cost")
+        val model = pickString("model")
+        val provider = pickString("provider")
+
         _uiState.update { current ->
+            val prev = current.sessionUsage
+            val nextCtxUsed = used?.coerceAtLeast(0L) ?: current.contextUsedTokens
+            val nextCtxMax = max?.takeIf { it > 0L } ?: current.contextMaxTokens
+            val nextIn = input ?: prev.inputTokens
+            val nextOut = output ?: prev.outputTokens
+            val nextTotal = total ?: (nextIn + nextOut).takeIf { it > 0L } ?: prev.totalTokens
             current.copy(
-                contextUsedTokens = used.coerceAtLeast(0L),
-                contextMaxTokens = max?.takeIf { it > 0L } ?: current.contextMaxTokens,
+                contextUsedTokens = nextCtxUsed,
+                contextMaxTokens = nextCtxMax,
+                sessionUsage = prev.copy(
+                    sessionId = current.activeSessionId ?: prev.sessionId,
+                    model = model ?: prev.model.ifBlank { current.activeModelLabel },
+                    provider = provider ?: prev.provider ?: current.activeProviderName,
+                    inputTokens = nextIn,
+                    outputTokens = nextOut,
+                    cacheReadTokens = cacheRead ?: prev.cacheReadTokens,
+                    cacheWriteTokens = cacheWrite ?: prev.cacheWriteTokens,
+                    reasoningTokens = reasoning ?: prev.reasoningTokens,
+                    totalTokens = nextTotal,
+                    contextUsedTokens = nextCtxUsed,
+                    contextMaxTokens = nextCtxMax,
+                    compressionCount = compressions ?: prev.compressionCount,
+                    apiCallCount = calls ?: prev.apiCallCount,
+                    estimatedCostUsd = estCost ?: prev.estimatedCostUsd,
+                    actualCostUsd = actCost ?: prev.actualCostUsd,
+                    avgLatencySeconds = avgLat ?: prev.avgLatencySeconds,
+                    tokensPerSecond = tps ?: prev.tokensPerSecond,
+                    cacheHitPercent = cacheHit ?: prev.cacheHitPercent,
+                ),
             )
         }
     }
@@ -764,9 +837,304 @@ class HermesShellViewModel(
                     goneSessionRescue = null,
                     activeWorkspaceDestination = null,
                     composerDraft = carryDraft ?: it.composerDraft,
+                    contextUsedTokens = 0L,
+                    sessionUsage = SessionUsageSnapshot(
+                        sessionId = newId,
+                        model = it.activeModelLabel,
+                        provider = it.activeProviderName,
+                        contextMaxTokens = it.contextMaxTokens,
+                    ),
                 )
             }
             observeTimelineFor(SessionKey(serverId, profileName, newId))
+        }
+    }
+
+    fun dismissChatActionBanner() {
+        _uiState.update { it.copy(chatActionBanner = null) }
+    }
+
+    private fun showTransientChatBanner(message: String, autoClearMs: Long = 3_500L) {
+        _uiState.update { it.copy(chatActionBanner = message) }
+        viewModelScope.launch {
+            delay(autoClearMs)
+            _uiState.update { cur ->
+                if (cur.chatActionBanner == message) cur.copy(chatActionBanner = null) else cur
+            }
+        }
+    }
+
+    fun archiveSession(sessionId: String, archived: Boolean = true) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+            val profileName = state.activeProfileName
+            val nowMs = System.currentTimeMillis()
+            store.database.sessionDao().setArchived(
+                serverId = serverId,
+                profileName = profileName,
+                sessionId = sessionId,
+                archived = archived,
+                nowMs = nowMs,
+            )
+            if (archived && state.activeSessionId == sessionId) {
+                createNewChat(carryDraft = "")
+            }
+            if (!sessionId.startsWith("local-")) {
+                val ctx = activeEndpointContext()
+                if (ctx != null) {
+                    runCatching {
+                        restClient.patchSession(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            sessionId = sessionId,
+                            patch = SessionPatchRequest(archived = archived),
+                            profile = profileName,
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
+                    }
+                }
+            }
+            showTransientChatBanner(if (archived) "Chat archived" else "Chat restored")
+        }
+    }
+
+    fun deleteSession(sessionId: String, openNewChatIfActive: Boolean = true) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+            val profileName = state.activeProfileName
+            val wasActive = state.activeSessionId == sessionId
+
+            perSessionDrafts.remove(sessionId)
+            subscribedServerSessions[profileName]?.remove(sessionId)
+            store.database.timelineDao().deleteSessionItems(serverId, profileName, sessionId)
+            store.database.sessionDao().deleteSession(serverId, profileName, sessionId)
+
+            if (wasActive && openNewChatIfActive) {
+                createNewChat(carryDraft = "")
+            }
+
+            if (!sessionId.startsWith("local-")) {
+                val ctx = activeEndpointContext()
+                if (ctx != null) {
+                    val result = runCatching {
+                        restClient.deleteSession(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            sessionId = sessionId,
+                            profile = profileName,
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
+                    }
+                    // If the session has an active turn (HTTP 409), interrupt it first and retry delete once.
+                    val err = result.exceptionOrNull()
+                    if (err != null && err.message.orEmpty().contains("409")) {
+                        runCatching {
+                            gatewayClient.interruptSession(sessionId = sessionId, profile = profileName)
+                        }
+                        delay(350L)
+                        runCatching {
+                            restClient.deleteSession(
+                                serverId = ctx.serverId,
+                                endpoint = ctx.endpoint,
+                                sessionId = sessionId,
+                                profile = profileName,
+                                allowInsecureLan = ctx.allowInsecureLan,
+                            )
+                        }
+                    }
+                }
+            }
+            showTransientChatBanner("Chat deleted")
+        }
+    }
+
+    fun compressActiveSession(focusTopic: String? = null) {
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        if (state.isCompressing) return
+        if (sid.startsWith("local-") || state.connectionState !is ConnectionState.Connected) {
+            showTransientChatBanner("Send a message first to compress context")
+            return
+        }
+        viewModelScope.launch {
+            val serverId = state.activeServer?.serverId ?: return@launch
+            val profileName = state.activeProfileName
+            _uiState.update { it.copy(isCompressing = true, chatActionBanner = "Compressing context…") }
+            try {
+                val snapshot = gatewayClient.resumeSession(
+                    sessionId = sid,
+                    profile = profileName,
+                    omitMessages = true,
+                )
+                val payload = buildJsonObject {
+                    if (!focusTopic.isNullOrBlank()) put("focus", focusTopic.trim())
+                }
+                val result = runCatching {
+                    gatewayClient.mutateSession(
+                        SessionMutateParams(
+                            sessionId = snapshot.sessionId,
+                            requestId = UUID.randomUUID().toString().replace("-", ""),
+                            operation = "compress",
+                            expectedRevision = snapshot.revision,
+                            expectedGeneration = snapshot.executionGeneration,
+                            payload = payload,
+                            profile = profileName,
+                        )
+                    )
+                }
+                result.onSuccess { res ->
+                    val status = (res["status"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (status.equals("noop", ignoreCase = true)) {
+                        showTransientChatBanner("Context is already compact")
+                    } else {
+                        hydrateServerSessionHistoryIfConnected(serverId, profileName, snapshot.sessionId)
+                        refreshSessionUsage()
+                        showTransientChatBanner("Context compressed")
+                    }
+                }.onFailure { err ->
+                    // Fallback for older servers that don't expose session.mutate: send /compress via prompt.submit.
+                    val msg = err.message.orEmpty()
+                    if (msg.contains("-32601") || msg.contains("unknown method", ignoreCase = true)) {
+                        val cmd = if (focusTopic.isNullOrBlank()) "/compress" else "/compress ${focusTopic.trim()}"
+                        runCatching {
+                            gatewayClient.submitPrompt(
+                                PromptSubmitParams(
+                                    sessionId = snapshot.sessionId,
+                                    profile = profileName,
+                                    text = cmd,
+                                    submissionId = "compress-${UUID.randomUUID()}",
+                                )
+                            )
+                        }.onSuccess {
+                            showTransientChatBanner("Compression requested")
+                        }.onFailure {
+                            showTransientChatBanner("Compression failed")
+                        }
+                    } else {
+                        showTransientChatBanner("Compression failed: ${msg.take(64)}")
+                    }
+                }
+            } catch (e: Exception) {
+                showTransientChatBanner("Compression failed: ${e.message.orEmpty().take(64)}")
+            } finally {
+                _uiState.update { it.copy(isCompressing = false) }
+            }
+        }
+    }
+
+    fun openUsageModal() {
+        _uiState.update { st ->
+            st.copy(
+                usageModalOpen = true,
+                sessionUsage = st.sessionUsage.copy(
+                    sessionId = st.activeSessionId,
+                    model = st.sessionUsage.model.ifBlank { st.activeModelLabel },
+                    provider = st.sessionUsage.provider ?: st.activeProviderName,
+                    contextUsedTokens = st.contextUsedTokens,
+                    contextMaxTokens = st.contextMaxTokens,
+                    errorMessage = null,
+                ),
+            )
+        }
+        refreshSessionUsage()
+    }
+
+    fun dismissUsageModal() {
+        _uiState.update { it.copy(usageModalOpen = false) }
+    }
+
+    fun refreshSessionUsage() {
+        val state = _uiState.value
+        val sid = state.activeSessionId
+        val profileName = state.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { st ->
+                st.copy(sessionUsage = st.sessionUsage.copy(isLoading = true, errorMessage = null))
+            }
+            val ctx = activeEndpointContext()
+            var detailRecord: com.hermes.android.protocol.model.SessionDetailRecord? = null
+            if (ctx != null && !sid.isNullOrBlank() && !sid.startsWith("local-")) {
+                detailRecord = runCatching {
+                    restClient.getSessionDetail(
+                        serverId = ctx.serverId,
+                        endpoint = ctx.endpoint,
+                        sessionId = sid,
+                        profile = profileName,
+                        allowInsecureLan = ctx.allowInsecureLan,
+                    ).session
+                }.getOrNull()
+            }
+            if (ctx != null && _uiState.value.contextMaxTokens <= 0L) {
+                runCatching {
+                    restClient.getModelInfo(ctx.serverId, ctx.endpoint, profileName, ctx.allowInsecureLan)
+                }.onSuccess { info ->
+                    val maxCtx = info.effectiveContextLength.takeIf { it > 0L }
+                        ?: info.autoContextLength.takeIf { it > 0L }
+                        ?: info.configContextLength
+                    if (maxCtx > 0L) {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                contextMaxTokens = maxCtx,
+                                activeProviderName = info.provider.takeIf { it.isNotBlank() } ?: cur.activeProviderName,
+                            )
+                        }
+                    }
+                }
+            }
+            if (!sid.isNullOrBlank() && !sid.startsWith("local-") && _uiState.value.connectionState is ConnectionState.Connected) {
+                runCatching {
+                    gatewayClient.sessionStats(sessionId = sid, profile = profileName)
+                }.onSuccess { statsObj ->
+                    applyUsageObject(statsObj)
+                }
+            }
+            _uiState.update { cur ->
+                val base = cur.sessionUsage
+                val merged = if (detailRecord != null) {
+                    val inTok = maxOf(base.inputTokens, detailRecord.inputTokens)
+                    val outTok = maxOf(base.outputTokens, detailRecord.outputTokens)
+                    val cacheRead = maxOf(base.cacheReadTokens, detailRecord.cacheReadTokens)
+                    val cacheWrite = maxOf(base.cacheWriteTokens, detailRecord.cacheWriteTokens)
+                    val reasoning = maxOf(base.reasoningTokens, detailRecord.reasoningTokens)
+                    val promptTotal = inTok + cacheRead + cacheWrite
+                    val hitPct = base.cacheHitPercent ?: if (promptTotal > 0L && cacheRead > 0L) {
+                        ((cacheRead * 100L) / promptTotal).toInt().coerceIn(0, 100)
+                    } else null
+                    base.copy(
+                        sessionId = sid,
+                        model = detailRecord.model?.takeIf { it.isNotBlank() } ?: base.model.ifBlank { cur.activeModelLabel },
+                        provider = base.provider ?: cur.activeProviderName,
+                        inputTokens = inTok,
+                        outputTokens = outTok,
+                        cacheReadTokens = cacheRead,
+                        cacheWriteTokens = cacheWrite,
+                        reasoningTokens = reasoning,
+                        totalTokens = maxOf(base.totalTokens, inTok + outTok),
+                        contextUsedTokens = cur.contextUsedTokens,
+                        contextMaxTokens = cur.contextMaxTokens,
+                        apiCallCount = maxOf(base.apiCallCount, detailRecord.apiCallCount),
+                        toolCallCount = maxOf(base.toolCallCount, detailRecord.toolCallCount),
+                        messageCount = maxOf(base.messageCount, detailRecord.messageCount),
+                        estimatedCostUsd = if (detailRecord.estimatedCostUsd > 0.0) detailRecord.estimatedCostUsd else base.estimatedCostUsd,
+                        actualCostUsd = if (detailRecord.actualCostUsd > 0.0) detailRecord.actualCostUsd else base.actualCostUsd,
+                        cacheHitPercent = hitPct,
+                        isLoading = false,
+                    )
+                } else {
+                    base.copy(
+                        sessionId = sid,
+                        model = base.model.ifBlank { cur.activeModelLabel },
+                        provider = base.provider ?: cur.activeProviderName,
+                        contextUsedTokens = cur.contextUsedTokens,
+                        contextMaxTokens = cur.contextMaxTokens,
+                        messageCount = maxOf(base.messageCount, cur.timeline.size),
+                        isLoading = false,
+                    )
+                }
+                cur.copy(sessionUsage = merged)
+            }
         }
     }
 
@@ -797,6 +1165,13 @@ class HermesShellViewModel(
                 activeWorkspaceDestination = null,
                 goneSessionRescue = null,
                 composerDraft = restoredDraft,
+                contextUsedTokens = 0L,
+                sessionUsage = SessionUsageSnapshot(
+                    sessionId = sessionId,
+                    model = it.activeModelLabel,
+                    provider = it.activeProviderName,
+                    contextMaxTokens = it.contextMaxTokens,
+                ),
             )
         }
         observeTimelineFor(SessionKey(serverId, profileName, sessionId))

@@ -333,6 +333,8 @@ data class SessionSnapshotResult(
     val running: Boolean = false,
     @SerialName("replay_epoch") val replayEpoch: String? = null,
     @SerialName("last_sequence") val lastSequence: Long = 0L,
+    val revision: Int? = null,
+    @SerialName("execution_generation") val executionGeneration: Int? = null,
     val info: JsonObject? = null,
 )
 
@@ -481,6 +483,23 @@ data class PendingApprovalEntry(
 @Serializable
 data class ApprovalPendingResult(
     val approvals: List<PendingApprovalEntry> = emptyList(),
+)
+
+@Serializable
+data class SessionStatsParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class SessionMutateParams(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("request_id") val requestId: String,
+    val operation: String,
+    @SerialName("expected_revision") val expectedRevision: Int? = null,
+    @SerialName("expected_generation") val expectedGeneration: Int? = null,
+    val payload: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
+    val profile: String? = null,
 )
 
 // Helper alias to preserve explicit null values in Map<String, JsonElement> where needed.

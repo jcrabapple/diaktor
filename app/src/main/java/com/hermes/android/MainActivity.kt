@@ -209,6 +209,13 @@ class MainActivity : ComponentActivity() {
                     onToggleStarModel = shellViewModel::toggleStarModel,
                     onReadAloud = app::speakMessageAloud,
                     onBranchMessage = shellViewModel::branchFromMessage,
+                    onArchiveSession = shellViewModel::archiveSession,
+                    onDeleteSession = { sid -> shellViewModel.deleteSession(sid, openNewChatIfActive = true) },
+                    onCompressSession = { shellViewModel.compressActiveSession() },
+                    onOpenUsageModal = shellViewModel::openUsageModal,
+                    onDismissUsageModal = shellViewModel::dismissUsageModal,
+                    onRefreshUsageModal = shellViewModel::refreshSessionUsage,
+                    onDismissChatActionBanner = shellViewModel::dismissChatActionBanner,
                 )
             }
         }

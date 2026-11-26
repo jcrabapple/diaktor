@@ -33,10 +33,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +57,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -187,6 +198,13 @@ fun InstrumentDeckShell(
     onToggleStarModel: (String) -> Unit = {},
     onReadAloud: ((String) -> Unit)? = null,
     onBranchMessage: ((com.hermes.android.database.entity.TimelineItemEntity) -> Unit)? = null,
+    onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)? = null,
+    onDeleteSession: ((sessionId: String) -> Unit)? = null,
+    onCompressSession: (() -> Unit)? = null,
+    onOpenUsageModal: (() -> Unit)? = null,
+    onDismissUsageModal: (() -> Unit)? = null,
+    onRefreshUsageModal: (() -> Unit)? = null,
+    onDismissChatActionBanner: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -260,6 +278,8 @@ fun InstrumentDeckShell(
                     onOpenWorkspaceHub(true)
                     drawerScope.launch { drawerState.close() }
                 },
+                onArchiveSession = onArchiveSession,
+                onDeleteSession = onDeleteSession,
             )
         }
 
@@ -296,6 +316,14 @@ fun InstrumentDeckShell(
                             onNavigateWorkspace(WorkspaceDestination.COMMAND_CENTER)
                         }
                     },
+                    onOpenUsageModal = onOpenUsageModal,
+                    onCompressSession = onCompressSession,
+                    onArchiveActiveChat = if (onArchiveSession != null && state.activeSessionId != null) {
+                        { onArchiveSession(state.activeSessionId, true) }
+                    } else null,
+                    onDeleteActiveChat = if (onDeleteSession != null && state.activeSessionId != null) {
+                        { onDeleteSession(state.activeSessionId) }
+                    } else null,
                 )
 
                 ConnectionStatusStrip(
@@ -305,6 +333,50 @@ fun InstrumentDeckShell(
                     onRetry = onRetryConnection,
                     onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
                 )
+
+                val actionBanner = state.chatActionBanner
+                if (!actionBanner.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_action_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (state.isCompressing) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Text(
+                                text = actionBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!state.isCompressing && onDismissChatActionBanner != null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable(onClick = onDismissChatActionBanner),
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // Main content slot (Chat timeline, Workspace Hub, Settings, Pairing, or Workspace screen)
                 Box(
@@ -754,6 +826,19 @@ fun InstrumentDeckShell(
                 onDismiss = onDismissModelPicker,
             )
         }
+
+        if (state.usageModalOpen) {
+            SessionUsageModalSheet(
+                sessionTitle = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
+                usage = state.sessionUsage,
+                isCompressing = state.isCompressing,
+                onRefresh = { onRefreshUsageModal?.invoke() },
+                onCompress = { onCompressSession?.invoke() },
+                onSwitchModel = onOpenModelPicker,
+                onOpenFullAnalytics = { onNavigateWorkspace(WorkspaceDestination.ANALYTICS) },
+                onDismiss = { onDismissUsageModal?.invoke() },
+            )
+        }
     }
 }
 
@@ -765,10 +850,18 @@ private fun InstrumentDeckTopBar(
     onProfileClick: () -> Unit,
     onHubOrPaneClick: () -> Unit,
     onSubagentPillClick: () -> Unit,
+    onOpenUsageModal: (() -> Unit)? = null,
+    onCompressSession: (() -> Unit)? = null,
+    onArchiveActiveChat: (() -> Unit)? = null,
+    onDeleteActiveChat: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
-    val branding = LocalHermesBranding.current
+    var chatMenuExpanded by remember { mutableStateOf(false) }
+    var confirmDeleteActiveChat by remember { mutableStateOf(false) }
+    val showChatMenu = state.activeWorkspaceDestination == null &&
+        !state.workspaceHubOpen &&
+        (onOpenUsageModal != null || onCompressSession != null || onArchiveActiveChat != null || onDeleteActiveChat != null)
 
     val healthColor = when (state.connectionState) {
         is ConnectionState.Connected -> hermesColors.ok
@@ -888,7 +981,99 @@ private fun InstrumentDeckTopBar(
                 }
             }
 
-            // Right Slot (48dp x 48dp): Workspace Hub (phone) or Right Context Pane toggle (tablet)
+            // Right Slots: In-chat actions menu (⋮) + Workspace Hub (phone) or Right Context Pane toggle (tablet)
+            if (showChatMenu) {
+                Box {
+                    IconButton(
+                        onClick = { chatMenuExpanded = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("top_bar_chat_menu_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Chat actions",
+                            tint = cs.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = chatMenuExpanded,
+                        onDismissRequest = { chatMenuExpanded = false },
+                        modifier = Modifier.testTag("chat_actions_menu"),
+                    ) {
+                        if (onOpenUsageModal != null) {
+                            DropdownMenuItem(
+                                text = { Text("Usage & Cost") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BarChart,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    onOpenUsageModal()
+                                },
+                                modifier = Modifier.testTag("chat_menu_usage_cost"),
+                            )
+                        }
+                        if (onCompressSession != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (state.isCompressing) "Compressing…" else "Compress context")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Compress,
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = !state.isCompressing,
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    onCompressSession()
+                                },
+                                modifier = Modifier.testTag("chat_menu_compress"),
+                            )
+                        }
+                        if (onArchiveActiveChat != null) {
+                            DropdownMenuItem(
+                                text = { Text("Archive chat") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Archive,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    onArchiveActiveChat()
+                                },
+                                modifier = Modifier.testTag("chat_menu_archive"),
+                            )
+                        }
+                        if (onDeleteActiveChat != null) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            DropdownMenuItem(
+                                text = { Text("Delete chat", color = cs.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = cs.error,
+                                    )
+                                },
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    confirmDeleteActiveChat = true
+                                },
+                                modifier = Modifier.testTag("chat_menu_delete"),
+                            )
+                        }
+                    }
+                }
+            }
+
             IconButton(
                 onClick = onHubOrPaneClick,
                 modifier = Modifier
@@ -903,6 +1088,35 @@ private fun InstrumentDeckTopBar(
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.6f))
+    }
+
+    if (confirmDeleteActiveChat && onDeleteActiveChat != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteActiveChat = false },
+            title = { Text("Delete this chat?") },
+            text = {
+                Text(
+                    "Permanently delete \"${state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat"}\" and start a fresh chat?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteActiveChat = false
+                        onDeleteActiveChat()
+                    },
+                    modifier = Modifier.testTag("confirm_delete_active_chat_button"),
+                ) {
+                    Text("Delete", color = cs.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteActiveChat = false }) {
+                    Text("Cancel")
+                }
+            },
+            modifier = Modifier.testTag("delete_active_chat_dialog"),
+        )
     }
 }
 

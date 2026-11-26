@@ -486,6 +486,22 @@ class JsonRpcGatewayClient(
             SessionStatusResult.serializer(),
         )
 
+    suspend fun sessionStats(sessionId: String, profile: String? = null): kotlinx.serialization.json.JsonObject =
+        request(
+            "session.stats",
+            com.hermes.android.protocol.model.SessionStatsParams.serializer(),
+            com.hermes.android.protocol.model.SessionStatsParams(sessionId = sessionId, profile = profile),
+            kotlinx.serialization.json.JsonObject.serializer(),
+        )
+
+    suspend fun mutateSession(params: com.hermes.android.protocol.model.SessionMutateParams): kotlinx.serialization.json.JsonObject =
+        request(
+            "session.mutate",
+            com.hermes.android.protocol.model.SessionMutateParams.serializer(),
+            params,
+            kotlinx.serialization.json.JsonObject.serializer(),
+        )
+
     suspend fun interruptSession(
         sessionId: String,
         profile: String? = null,

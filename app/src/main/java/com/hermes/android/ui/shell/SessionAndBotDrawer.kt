@@ -1,9 +1,11 @@
 package com.hermes.android.ui.shell
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +28,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
@@ -35,18 +39,24 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +83,7 @@ import com.hermes.android.ui.theme.LocalHermesColors
 import kotlin.math.abs
 
 private enum class DrawerTab { CHATS, BOTS }
-private enum class SessionFilter { ALL, RUNNING, NEEDS_YOU }
+private enum class SessionFilter { ALL, RUNNING, NEEDS_YOU, ARCHIVED }
 
 private val BOT_AVATAR_PALETTE = listOf(
     Color(0xFF3B82F6), // Cobalt
@@ -109,12 +119,15 @@ fun SessionAndBotRosterContent(
     connectionState: ConnectionState = ConnectionState.Disconnected,
     onNavigateWorkspace: ((WorkspaceDestination) -> Unit)? = null,
     onOpenWorkspaceHub: (() -> Unit)? = null,
+    onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)? = null,
+    onDeleteSession: ((sessionId: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var activeTab by remember { mutableStateOf(DrawerTab.CHATS) }
     var sessionFilter by remember { mutableStateOf(SessionFilter.ALL) }
+    var pendingDeleteSession by remember { mutableStateOf<SessionEntity?>(null) }
 
     val healthColor = when (connectionState) {
         is ConnectionState.Connected -> hermesColors.ok
@@ -125,7 +138,8 @@ fun SessionAndBotRosterContent(
     }
 
     val totalNeedsYou = profiles.sumOf { it.openRequestCount }
-    val runningSessionsCount = sessions.count { it.isRunning }
+    val runningSessionsCount = sessions.count { !it.isArchived && it.isRunning }
+    val archivedSessionsCount = sessions.count { it.isArchived }
 
     val filteredSessions = remember(sessions, searchQuery, sessionFilter) {
         sessions.filter { session ->
@@ -133,9 +147,10 @@ fun SessionAndBotRosterContent(
                 session.title.contains(searchQuery, ignoreCase = true) ||
                 session.preview.contains(searchQuery, ignoreCase = true)
             val matchesFilter = when (sessionFilter) {
-                SessionFilter.ALL -> true
-                SessionFilter.RUNNING -> session.isRunning
-                SessionFilter.NEEDS_YOU -> session.unread || session.isRunning
+                SessionFilter.ALL -> !session.isArchived
+                SessionFilter.RUNNING -> !session.isArchived && session.isRunning
+                SessionFilter.NEEDS_YOU -> !session.isArchived && (session.unread || session.isRunning)
+                SessionFilter.ARCHIVED -> session.isArchived
             }
             matchesQuery && matchesFilter
         }
@@ -280,11 +295,45 @@ fun SessionAndBotRosterContent(
                 onSelectFilter = { sessionFilter = it },
                 runningCount = runningSessionsCount,
                 needsYouCount = totalNeedsYou,
+                archivedCount = archivedSessionsCount,
                 sessions = filteredSessions,
                 activeSessionId = activeSessionId,
                 onSelectSession = onSelectSession,
+                onArchiveSession = onArchiveSession,
+                onRequestDeleteSession = if (onDeleteSession != null) { s -> pendingDeleteSession = s } else null,
                 onNavigateWorkspace = onNavigateWorkspace,
                 modifier = Modifier.weight(1f),
+            )
+        }
+
+        val toDelete = pendingDeleteSession
+        if (toDelete != null && onDeleteSession != null) {
+            AlertDialog(
+                onDismissRequest = { pendingDeleteSession = null },
+                title = { Text("Delete chat?") },
+                text = {
+                    Text(
+                        "Permanently delete \"${toDelete.title.ifBlank { "Untitled Chat" }}\"? This cannot be undone."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val id = toDelete.sessionId
+                            pendingDeleteSession = null
+                            onDeleteSession(id)
+                        },
+                        modifier = Modifier.testTag("confirm_delete_session_button"),
+                    ) {
+                        Text("Delete", color = cs.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteSession = null }) {
+                        Text("Cancel")
+                    }
+                },
+                modifier = Modifier.testTag("delete_session_dialog"),
             )
         }
 
@@ -373,6 +422,7 @@ private fun DrawerSegmentTab(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatsTabBody(
     activeProfileName: String,
@@ -382,9 +432,12 @@ private fun ChatsTabBody(
     onSelectFilter: (SessionFilter) -> Unit,
     runningCount: Int,
     needsYouCount: Int,
+    archivedCount: Int,
     sessions: List<SessionEntity>,
     activeSessionId: String?,
     onSelectSession: (String) -> Unit,
+    onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)?,
+    onRequestDeleteSession: ((SessionEntity) -> Unit)?,
     onNavigateWorkspace: ((WorkspaceDestination) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -541,6 +594,15 @@ private fun ChatsTabBody(
                 selected = sessionFilter == SessionFilter.NEEDS_YOU,
                 onClick = { onSelectFilter(SessionFilter.NEEDS_YOU) },
             )
+            if (archivedCount > 0 || sessionFilter == SessionFilter.ARCHIVED) {
+                FilterStatusChip(
+                    label = "Archived",
+                    count = archivedCount.takeIf { it > 0 },
+                    selected = sessionFilter == SessionFilter.ARCHIVED,
+                    onClick = { onSelectFilter(SessionFilter.ARCHIVED) },
+                    modifier = Modifier.testTag("drawer_filter_archived"),
+                )
+            }
         }
 
         // Session List
@@ -552,10 +614,10 @@ private fun ChatsTabBody(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (searchQuery.isNotBlank()) {
-                        "No matching chats."
-                    } else {
-                        "No conversations yet on $activeProfileName."
+                    text = when {
+                        searchQuery.isNotBlank() -> "No matching chats."
+                        sessionFilter == SessionFilter.ARCHIVED -> "No archived chats."
+                        else -> "No conversations yet on $activeProfileName."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
@@ -568,6 +630,8 @@ private fun ChatsTabBody(
             ) {
                 items(sessions, key = { "${it.profileName}:${it.sessionId}" }) { session ->
                     val selected = session.sessionId == activeSessionId
+                    var menuExpanded by remember(session.sessionId) { mutableStateOf(false) }
+                    val hasActions = onArchiveSession != null || onRequestDeleteSession != null
                     Surface(
                         color = if (selected) cs.surfaceContainerHigh else Color.Transparent,
                         shape = RoundedCornerShape(12.dp),
@@ -576,14 +640,18 @@ private fun ChatsTabBody(
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectSession(session.sessionId) },
+                            .combinedClickable(
+                                onClick = { onSelectSession(session.sessionId) },
+                                onLongClick = if (hasActions) { { menuExpanded = true } } else null,
+                            )
+                            .testTag("drawer_session_row_${session.sessionId}"),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                .padding(start = 10.dp, end = if (hasActions) 4.dp else 10.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             // Status icon circle
                             Box(
@@ -644,6 +712,65 @@ private fun ChatsTabBody(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onSurfaceVariant,
                             )
+                            if (hasActions) {
+                                Box {
+                                    IconButton(
+                                        onClick = { menuExpanded = true },
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .testTag("session_row_menu_${session.sessionId}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MoreVert,
+                                            contentDescription = "Chat options",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                    ) {
+                                        if (onArchiveSession != null) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (session.isArchived) "Unarchive" else "Archive") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (session.isArchived) {
+                                                            Icons.Outlined.Unarchive
+                                                        } else {
+                                                            Icons.Outlined.Archive
+                                                        },
+                                                        contentDescription = null,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onArchiveSession(session.sessionId, !session.isArchived)
+                                                },
+                                                modifier = Modifier.testTag("session_action_archive_${session.sessionId}"),
+                                            )
+                                        }
+                                        if (onRequestDeleteSession != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", color = cs.error) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = cs.error,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onRequestDeleteSession(session)
+                                                },
+                                                modifier = Modifier.testTag("session_action_delete_${session.sessionId}"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -889,13 +1016,14 @@ private fun FilterStatusChip(
     count: Int?,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
         color = if (selected) cs.onSurface else cs.surfaceContainer,
         shape = RoundedCornerShape(999.dp),
         border = BorderStroke(1.dp, if (selected) cs.onSurface else cs.outlineVariant),
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick),
     ) {

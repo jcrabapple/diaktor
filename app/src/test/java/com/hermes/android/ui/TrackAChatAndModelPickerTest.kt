@@ -23,11 +23,14 @@ import com.hermes.android.ui.chat.parseMarkdownBlocks
 import com.hermes.android.ui.chat.splitInlineThinking
 import com.hermes.android.ui.dock.BottomLiveDockBar
 import com.hermes.android.ui.dock.ModelPickerBottomSheet
+import com.hermes.android.ui.shell.InstrumentDeckShell
 import com.hermes.android.ui.shell.InstrumentDeckTimeline
 import com.hermes.android.ui.shell.LiveWorkingStatusCard
 import com.hermes.android.ui.shell.SessionAndBotRosterContent
+import com.hermes.android.ui.state.HermesShellUiState
 import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.state.ModelChoiceItem
+import com.hermes.android.ui.state.SessionUsageSnapshot
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.HermesTheme
 import org.junit.Assert.assertEquals
@@ -301,5 +304,186 @@ class TrackAChatAndModelPickerTest {
         // Pinned bottom + New chat button
         composeRule.onNodeWithTag("drawer_new_chat_button").performClick()
         assertTrue(newChatClicked)
+    }
+
+    @Test
+    fun sidebarArchiveDeleteAndInChatMenuCompressUsageModalWorkEndToEnd() {
+        var archivedPair: Pair<String, Boolean>? = null
+        var deletedId: String? = null
+        var compressed = false
+
+        val server = ServerEntity(serverId = "srv-1", serverName = "homelab", deviceId = "dev-1")
+        val session = SessionEntity(
+            serverId = "srv-1",
+            profileName = "default",
+            sessionId = "s-active",
+            storedSessionId = "s-active",
+            title = "Server Tuning",
+            preview = "Checking swap & zram",
+            startedAt = 1000L,
+            lastActiveAt = System.currentTimeMillis(),
+        )
+
+        var uiState by mutableStateOf(
+            HermesShellUiState(
+                activeServer = server,
+                sessions = listOf(session),
+                activeSessionId = "s-active",
+                activeModelLabel = "anthropic/claude-sonnet-4",
+                sessionUsage = SessionUsageSnapshot(
+                    sessionId = "s-active",
+                    model = "anthropic/claude-sonnet-4",
+                    provider = "anthropic",
+                    inputTokens = 14_200L,
+                    outputTokens = 3_100L,
+                    cacheReadTokens = 9_500L,
+                    totalTokens = 17_300L,
+                    contextUsedTokens = 28_000L,
+                    contextMaxTokens = 200_000L,
+                    apiCallCount = 4,
+                    toolCallCount = 6,
+                    estimatedCostUsd = 0.042,
+                    actualCostUsd = 0.039,
+                    cacheHitPercent = 66,
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            HermesTheme {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 1. Verify sidebar archive & delete menu actions
+                    SessionAndBotRosterContent(
+                        activeServer = server,
+                        profiles = emptyList(),
+                        activeProfileName = "default",
+                        sessions = uiState.sessions,
+                        activeSessionId = uiState.activeSessionId,
+                        searchQuery = "",
+                        onSearchQueryChange = {},
+                        onNewChat = {},
+                        onSelectSession = {},
+                        onOpenBotChat = {},
+                        onOpenPairing = {},
+                        onOpenSettings = {},
+                        onArchiveSession = { id, arch -> archivedPair = id to arch },
+                        onDeleteSession = { id -> deletedId = id },
+                    )
+                }
+            }
+        }
+
+        // Open row overflow menu -> Archive
+        composeRule.onNodeWithTag("session_row_menu_s-active").performClick()
+        composeRule.onNodeWithTag("session_action_archive_s-active").performClick()
+        assertEquals("s-active" to true, archivedPair)
+
+        // Open row overflow menu -> Delete -> confirm dialog
+        composeRule.onNodeWithTag("session_row_menu_s-active").performClick()
+        composeRule.onNodeWithTag("session_action_delete_s-active").performClick()
+        composeRule.onNodeWithTag("delete_session_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_delete_session_button").performClick()
+        assertEquals("s-active", deletedId)
+    }
+
+    @Test
+    fun inChatTopMenuOpensUsageModalTriggersCompressAndConfirmsDelete() {
+        var compressed = false
+        var deletedId: String? = null
+        val server = ServerEntity(serverId = "srv-1", serverName = "homelab", deviceId = "dev-1")
+        val session = SessionEntity(
+            serverId = "srv-1",
+            profileName = "default",
+            sessionId = "s-chat",
+            storedSessionId = "s-chat",
+            title = "Deploy Check",
+            startedAt = 1000L,
+            lastActiveAt = System.currentTimeMillis(),
+        )
+        var state by mutableStateOf(
+            HermesShellUiState(
+                activeServer = server,
+                sessions = listOf(session),
+                activeSessionId = "s-chat",
+                activeModelLabel = "anthropic/claude-sonnet-4",
+                sessionUsage = SessionUsageSnapshot(
+                    sessionId = "s-chat",
+                    model = "anthropic/claude-sonnet-4",
+                    provider = "anthropic",
+                    inputTokens = 12_000L,
+                    outputTokens = 2_400L,
+                    contextUsedTokens = 24_000L,
+                    contextMaxTokens = 200_000L,
+                    apiCallCount = 3,
+                    toolCallCount = 2,
+                    actualCostUsd = 0.025,
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                InstrumentDeckShell(
+                    state = state,
+                    themeSource = com.hermes.android.ui.theme.ThemeSource.SYNC_WITH_SERVER,
+                    themePolarity = com.hermes.android.ui.theme.ThemePolarity.DARK,
+                    onSelectThemeSource = {},
+                    onSelectThemePolarity = {},
+                    onSelectPreviewSkin = {},
+                    onDraftChange = {},
+                    onSendDraft = {},
+                    onStopGenerating = {},
+                    onNewChat = {},
+                    onSelectSession = {},
+                    onOpenBotChat = {},
+                    onSearchQueryChange = {},
+                    onStartVoice = {},
+                    onExpandVoiceStage = {},
+                    onCollapseVoiceStage = {},
+                    onToggleMute = {},
+                    onEndVoice = {},
+                    onToggleInlineVoiceKeyboard = {},
+                    onSelectAudioRoute = {},
+                    onRespondLaneAApproval = { _, _, _ -> },
+                    onRespondLaneAClarify = { _, _ -> },
+                    onCancelLaneAClarify = {},
+                    onSubmitLaneBSecret = { _, _ -> },
+                    onCancelLaneBSecret = {},
+                    onLaneBCurtainLifecycle = {},
+                    onLaneBFlagSecureChanged = {},
+                    onContinueGoneSession = {},
+                    onDismissGoneSession = {},
+                    onOpenWorkspaceHub = {},
+                    onNavigateWorkspace = {},
+                    onToggleRightContextPane = {},
+                    onSelectContextPaneTab = {},
+                    onPairHost = { _, _, _, _, _ -> error("unused") },
+                    onClosePairing = {},
+                    onRetryConnection = {},
+                    onArchiveSession = { _, _ -> },
+                    onDeleteSession = { id -> deletedId = id },
+                    onCompressSession = { compressed = true },
+                    onOpenUsageModal = { state = state.copy(usageModalOpen = true) },
+                    onDismissUsageModal = { state = state.copy(usageModalOpen = false) },
+                )
+            }
+        }
+
+        // Open top bar chat menu -> click Usage & Cost -> verify modal shows cost & Compress button
+        composeRule.onNodeWithTag("top_bar_chat_menu_button").performClick()
+        composeRule.onNodeWithTag("chat_menu_usage_cost").performClick()
+        composeRule.onNodeWithTag("session_usage_modal").assertIsDisplayed()
+        composeRule.onNodeWithText("$0.025").assertIsDisplayed()
+        composeRule.onNodeWithTag("usage_modal_compress_button").performClick()
+        assertTrue(compressed)
+
+        // Dismiss usage modal -> open chat menu -> Delete chat -> confirm
+        state = state.copy(usageModalOpen = false)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("top_bar_chat_menu_button").performClick()
+        composeRule.onNodeWithTag("chat_menu_delete").performClick()
+        composeRule.onNodeWithTag("delete_active_chat_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_delete_active_chat_button").performClick()
+        assertEquals("s-chat", deletedId)
     }
 }

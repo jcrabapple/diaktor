@@ -62,6 +62,31 @@ data class ModelChoiceItem(
     val providerLabel: String = "",
 )
 
+data class SessionUsageSnapshot(
+    val sessionId: String? = null,
+    val model: String = "",
+    val provider: String? = null,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    val totalTokens: Long = 0L,
+    val contextUsedTokens: Long = 0L,
+    val contextMaxTokens: Long = 0L,
+    val compressionCount: Int = 0,
+    val apiCallCount: Int = 0,
+    val toolCallCount: Int = 0,
+    val messageCount: Int = 0,
+    val estimatedCostUsd: Double = 0.0,
+    val actualCostUsd: Double = 0.0,
+    val avgLatencySeconds: Double? = null,
+    val tokensPerSecond: Double? = null,
+    val cacheHitPercent: Int? = null,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 /**
  * Held above tablet collapse conditionals so hiding the Right Context Pane never cancels or loses
  * streaming subagent/terminal/artifact state (`docs/DESIGN.md` §5.2).
@@ -96,6 +121,10 @@ data class HermesShellUiState(
     val starredModels: Set<String> = emptySet(),
     val modelPickerOpen: Boolean = false,
     val isLoadingModels: Boolean = false,
+    val usageModalOpen: Boolean = false,
+    val sessionUsage: SessionUsageSnapshot = SessionUsageSnapshot(),
+    val isCompressing: Boolean = false,
+    val chatActionBanner: String? = null,
     val composerDraft: String = "",
     val attachments: List<ComposerAttachmentChip> = emptyList(),
     val slashCompletions: List<CompletionItem> = ComposerTriggerDetector.defaultBuiltinSlashItems,

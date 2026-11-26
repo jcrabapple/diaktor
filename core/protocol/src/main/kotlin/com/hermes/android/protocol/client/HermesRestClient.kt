@@ -37,6 +37,9 @@ import com.hermes.android.protocol.model.NativeTokenExchangeResponse
 import com.hermes.android.protocol.model.PluginHubResponse
 import com.hermes.android.protocol.model.SkillLockRequest
 import com.hermes.android.protocol.model.SkillSummary
+import com.hermes.android.protocol.model.SessionDeleteResponse
+import com.hermes.android.protocol.model.SessionDetailResponse
+import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkillToggleRequest
 import com.hermes.android.protocol.model.StarmapGraphResponse
 import com.hermes.android.protocol.model.UsageAnalyticsResponse
@@ -57,6 +60,7 @@ import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -959,6 +963,60 @@ class HermesRestClient(
         allowInsecureLan = allowInsecureLan,
     ) { HermesJson.decodeFromString(ModelOptionsResponse.serializer(), it) }
 
+    suspend fun getSessionDetail(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SessionDetailResponse {
+        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        return authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/sessions/$encoded",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(SessionDetailResponse.serializer(), it) }
+    }
+
+    suspend fun patchSession(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        patch: SessionPatchRequest,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SessionDetailResponse {
+        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val payload = HermesJson.encodeToString(SessionPatchRequest.serializer(), patch)
+        return authenticatedPatch(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/sessions/$encoded",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(SessionDetailResponse.serializer(), it) }
+    }
+
+    suspend fun deleteSession(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SessionDeleteResponse {
+        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        return authenticatedDelete(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/sessions/$encoded",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(SessionDeleteResponse.serializer(), it) }
+    }
+
     private suspend fun <T> authenticatedGet(
         serverId: String,
         endpoint: EndpointDescriptor,
@@ -1031,6 +1089,57 @@ class HermesRestClient(
                 header(HttpHeaders.Authorization, "Bearer $token")
                 contentType(ContentType.Application.Json)
                 setBody(jsonBody)
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            decode(body)
+        }
+    }
+
+    private suspend fun <T> authenticatedPatch(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        jsonBody: String,
+        allowInsecureLan: Boolean = false,
+        decode: (String) -> T,
+    ): T {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.patch {
+                url("$origin$path")
+                for ((k, v) in query) parameter(k, v)
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody(jsonBody)
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            decode(body)
+        }
+    }
+
+    private suspend fun <T> authenticatedDelete(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        allowInsecureLan: Boolean = false,
+        decode: (String) -> T,
+    ): T {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.delete {
+                url("$origin$path")
+                for ((k, v) in query) parameter(k, v)
+                header(HttpHeaders.Authorization, "Bearer $token")
             }
             ensureNonRedirectAndAuthorized(serverId, response)
             val body = response.bodyAsText()

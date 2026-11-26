@@ -175,6 +175,22 @@ interface SessionDao {
 
     @Query(
         """
+        UPDATE sessions
+        SET isArchived = :archived,
+            lastActiveAt = MAX(lastActiveAt, :nowMs)
+        WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
+        """
+    )
+    suspend fun setArchived(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+        archived: Boolean,
+        nowMs: Long,
+    ): Int
+
+    @Query(
+        """
         DELETE FROM sessions
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
