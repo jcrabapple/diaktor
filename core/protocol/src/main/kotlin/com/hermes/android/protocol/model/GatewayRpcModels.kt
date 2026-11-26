@@ -369,5 +369,94 @@ data class PingResult(
     val pong: Boolean = true,
 )
 
+@Serializable
+data class SessionStatusParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class SessionStatusResult(
+    val output: String = "",
+)
+
+@Serializable
+data class SessionInterruptParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+    @SerialName("expected_hosted_task_id") val expectedHostedTaskId: String? = null,
+    val resume: Boolean? = null,
+)
+
+@Serializable
+data class SessionInterruptResult(
+    val status: String,
+    val interrupted: Boolean? = null,
+    @SerialName("turn_isolation") val turnIsolation: Boolean? = null,
+)
+
+@Serializable
+data class SubagentListParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class SubagentSnapshot(
+    @SerialName("subagent_id") val subagentId: String,
+    @SerialName("parent_id") val parentId: String? = null,
+    val depth: Int? = null,
+    val goal: String? = null,
+    @SerialName("delegation_id") val delegationId: String? = null,
+    val model: String? = null,
+    @SerialName("started_at") val startedAt: Double? = null,
+    val status: String? = null,
+    @SerialName("tool_count") val toolCount: Int? = null,
+    @SerialName("last_tool") val lastTool: String? = null,
+    @SerialName("accepting_steer") val acceptingSteer: Boolean? = null,
+    @SerialName("child_session_id") val childSessionId: String? = null,
+)
+
+@Serializable
+data class FailedDelegation(
+    @SerialName("delegation_id") val delegationId: String,
+    @SerialName("task_index") val taskIndex: Int = 0,
+    val status: String,
+    val goal: String = "",
+    val error: String? = null,
+    @SerialName("dispatched_at") val dispatchedAt: Double? = null,
+    @SerialName("completed_at") val completedAt: Double? = null,
+)
+
+@Serializable
+data class SubagentListResult(
+    val subagents: List<SubagentSnapshot> = emptyList(),
+    val delegations: List<FailedDelegation> = emptyList(),
+)
+
+@Serializable
+data class ApprovalPendingParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class PendingApprovalEntry(
+    @SerialName("request_id") val requestId: String = "",
+    val kind: String? = null,
+    val command: String = "",
+    val description: String = "",
+    val choices: List<String> = emptyList(),
+    @SerialName("tool_name") val toolName: String? = null,
+    val path: String? = null,
+    val host: String? = null,
+    val risk: String? = null,
+)
+
+@Serializable
+data class ApprovalPendingResult(
+    val approvals: List<PendingApprovalEntry> = emptyList(),
+)
+
 // Helper alias to preserve explicit null values in Map<String, JsonElement> where needed.
 typealias JsonMap = Map<String, JsonElement>

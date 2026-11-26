@@ -56,6 +56,7 @@ configurations.matching { it.name.startsWith("test") }.configureEach {
 dependencies {
     implementation(project(":core:protocol"))
     implementation(project(":core:database"))
+    implementation(project(":core:audio"))
 
     // Compose BOM
     val composeBom = platform(libs.androidx.compose.bom)

@@ -1,0 +1,471 @@
+package com.hermes.android.audio
+
+import com.hermes.android.audio.bridge.HermesVoiceBridge
+import com.hermes.android.audio.pcm.AudioCaptureSource
+import com.hermes.android.audio.pcm.AudioPlaybackSink
+import com.hermes.android.audio.pcm.BargeInFlushMetrics
+import com.hermes.android.audio.pcm.PcmPreRollRingBuffer
+import com.hermes.android.audio.routing.AudioRouteController
+import com.hermes.android.audio.routing.AudioRouteOption
+import com.hermes.android.audio.routing.AudioRouteType
+import com.hermes.android.audio.socket.GeminiLiveSocket
+import com.hermes.android.audio.socket.GeminiLiveSocketState
+import com.hermes.android.audio.wire.GeminiLiveEvent
+import com.hermes.android.protocol.security.SecretRedactor
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+enum class VoicePhase {
+    IDLE,
+    CONNECTING,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    MUTED,
+    ROTATING,
+    ERROR,
+}
+
+data class VoiceSessionState(
+    val phase: VoicePhase = VoicePhase.IDLE,
+    val isMuted: Boolean = false,
+    val privacyCurtainActive: Boolean = false,
+    val inputRms: Float = 0f,
+    val outputRms: Float = 0f,
+    val userCaption: String = "",
+    val assistantCaption: String = "",
+    val activeTools: List<String> = emptyList(),
+    val activeRoute: AudioRouteOption = AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true),
+    val availableRoutes: List<AudioRouteOption> = listOf(
+        AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true)
+    ),
+    val startedAtMs: Long? = null,
+    val lastBargeInMetrics: BargeInFlushMetrics? = null,
+    val errorMessage: String? = null,
+) {
+    val isActive: Boolean
+        get() = phase != VoicePhase.IDLE && phase != VoicePhase.ERROR
+}
+
+/**
+ * Coordinates the full-duplex Gemini Live audio session:
+ * - 16kHz capture + 1.5s pre-roll ring buffer drained once `setupComplete` arrives
+ * - 24kHz low-latency playback with `<20ms` barge-in flush on `interrupted` / `toolCallCancellation`
+ * - `hermes_delegate` / `hermes_status` / `hermes_control` tool bridging + `voice.transcript.append`
+ * - Atomic Privacy Curtain hook (`mute + audioStreamEnd: true` on Lane B entry, restore on exit)
+ */
+class VoiceSessionController(
+    private val scope: CoroutineScope,
+    private val socket: GeminiLiveSocket,
+    private val capture: AudioCaptureSource,
+    private val playback: AudioPlaybackSink,
+    private val routeController: AudioRouteController,
+    private val bridge: HermesVoiceBridge,
+    private val preRollBuffer: PcmPreRollRingBuffer = PcmPreRollRingBuffer(),
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val _state = MutableStateFlow(VoiceSessionState())
+    val state: StateFlow<VoiceSessionState> = _state.asStateFlow()
+
+    private val lifecycleMutex = Mutex()
+    private val socketReadyForAudio = AtomicBoolean(false)
+    private val curtainPriorMute = AtomicBoolean(false)
+
+    @Volatile
+    private var sessionJob: Job? = null
+
+    suspend fun startSession(voice: String? = null) {
+        lifecycleMutex.withLock {
+            stopSessionLocked(finalPhase = VoicePhase.IDLE, errorMessage = null)
+
+            val job = SupervisorJob(scope.coroutineContext[Job])
+            sessionJob = job
+            val runScope = CoroutineScope(scope.coroutineContext + job)
+
+            socketReadyForAudio.set(false)
+            preRollBuffer.clear()
+            bridge.clearTurnBuffers()
+
+            _state.value = VoiceSessionState(
+                phase = VoicePhase.CONNECTING,
+                isMuted = false,
+                privacyCurtainActive = false,
+                startedAtMs = clockMs(),
+                activeRoute = routeController.activeRoute.value,
+                availableRoutes = routeController.availableRoutes.value,
+            )
+
+            routeController.activateCommunicationMode()
+            playback.start()
+
+            runScope.launch {
+                routeController.availableRoutes.collect { routes ->
+                    _state.update { it.copy(availableRoutes = routes) }
+                }
+            }
+            runScope.launch {
+                routeController.activeRoute.collect { route ->
+                    _state.update { it.copy(activeRoute = route) }
+                }
+            }
+            runScope.launch {
+                bridge.activeTools.collect { tools ->
+                    _state.update { current ->
+                        val nextPhase = when {
+                            current.privacyCurtainActive || current.isMuted -> VoicePhase.MUTED
+                            tools.isNotEmpty() && current.phase == VoicePhase.LISTENING -> VoicePhase.THINKING
+                            tools.isEmpty() && current.phase == VoicePhase.THINKING -> VoicePhase.LISTENING
+                            else -> current.phase
+                        }
+                        current.copy(activeTools = tools, phase = nextPhase)
+                    }
+                }
+            }
+
+            // Start 16kHz mic capture immediately so up to 1.5s of opening speech is buffered in pre-roll.
+            capture.setMuted(false)
+            capture.start(runScope) { pcmBytes, rms ->
+                _state.update { it.copy(inputRms = if (it.isMuted) 0f else rms) }
+                if (pcmBytes.isEmpty() || capture.isMuted) return@start
+                if (socketReadyForAudio.get()) {
+                    socket.sendPcmAudio(pcmBytes)
+                } else {
+                    preRollBuffer.write(pcmBytes)
+                }
+            }
+
+            runScope.launch {
+                socket.state.collect { sockState ->
+                    handleSocketState(sockState)
+                }
+            }
+            runScope.launch {
+                socket.events.collect { event ->
+                    handleGeminiEvent(runScope, event)
+                }
+            }
+
+            try {
+                socket.connect(voice = voice)
+            } catch (t: Throwable) {
+                val safeMsg = SecretRedactor.redact(t.message ?: "Unable to connect voice session")
+                stopSessionLocked(finalPhase = VoicePhase.ERROR, errorMessage = safeMsg)
+                throw t
+            }
+        }
+    }
+
+    suspend fun stopSession(reason: String = "user_ended") {
+        lifecycleMutex.withLock {
+            stopSessionLocked(finalPhase = VoicePhase.IDLE, errorMessage = null, disconnectReason = reason)
+        }
+    }
+
+    fun setMuted(muted: Boolean) {
+        if (_state.value.privacyCurtainActive && !muted) {
+            // Privacy Curtain holds absolute mute authority until exited.
+            curtainPriorMute.set(false)
+            return
+        }
+        capture.setMuted(muted)
+        if (muted) {
+            preRollBuffer.clear()
+            if (socketReadyForAudio.get()) {
+                socket.sendAudioStreamEnd()
+            }
+        }
+        _state.update { current ->
+            current.copy(
+                isMuted = muted,
+                inputRms = if (muted) 0f else current.inputRms,
+                phase = when {
+                    !current.isActive -> current.phase
+                    muted -> VoicePhase.MUTED
+                    current.activeTools.isNotEmpty() -> VoicePhase.THINKING
+                    else -> VoicePhase.LISTENING
+                },
+            )
+        }
+    }
+
+    fun toggleMute(): Boolean {
+        val next = !_state.value.isMuted
+        setMuted(next)
+        return _state.value.isMuted
+    }
+
+    /**
+     * Lane B Privacy Curtain hook (`sudo`, `secret`, `vault.*`):
+     * Immediately mutes `AudioRecord`, drops any buffered pre-roll PCM, and sends
+     * `realtimeInput.audioStreamEnd: true` to Gemini Live.
+     */
+    fun enterPrivacyCurtain(): Boolean {
+        val alreadyActive = _state.value.privacyCurtainActive
+        if (!alreadyActive) {
+            curtainPriorMute.set(_state.value.isMuted)
+        }
+        capture.setMuted(true)
+        preRollBuffer.clear()
+        val sentEnd = if (socketReadyForAudio.get()) {
+            socket.sendAudioStreamEnd()
+        } else {
+            false
+        }
+        _state.update { current ->
+            current.copy(
+                privacyCurtainActive = true,
+                isMuted = true,
+                inputRms = 0f,
+                phase = if (current.isActive) VoicePhase.MUTED else current.phase,
+            )
+        }
+        return sentEnd
+    }
+
+    /**
+     * Restores the microphone to its exact pre-curtain mute state after Lane B closes.
+     */
+    fun exitPrivacyCurtain() {
+        if (!_state.value.privacyCurtainActive) return
+        val restoreMuted = curtainPriorMute.get()
+        capture.setMuted(restoreMuted)
+        _state.update { current ->
+            current.copy(
+                privacyCurtainActive = false,
+                isMuted = restoreMuted,
+                phase = when {
+                    !current.isActive -> current.phase
+                    restoreMuted -> VoicePhase.MUTED
+                    current.activeTools.isNotEmpty() -> VoicePhase.THINKING
+                    else -> VoicePhase.LISTENING
+                },
+            )
+        }
+    }
+
+    fun selectAudioRoute(routeId: String): Boolean = routeController.selectRoute(routeId)
+
+    private fun handleSocketState(sockState: GeminiLiveSocketState) {
+        when (sockState) {
+            is GeminiLiveSocketState.Ready -> {
+                socketReadyForAudio.set(true)
+                drainPreRollToSocket()
+                _state.update { current ->
+                    current.copy(
+                        phase = if (current.isMuted || current.privacyCurtainActive) {
+                            VoicePhase.MUTED
+                        } else {
+                            VoicePhase.LISTENING
+                        },
+                        errorMessage = null,
+                    )
+                }
+            }
+            is GeminiLiveSocketState.Rotating -> {
+                socketReadyForAudio.set(false)
+                _state.update { it.copy(phase = VoicePhase.ROTATING) }
+            }
+            is GeminiLiveSocketState.Disconnected -> {
+                socketReadyForAudio.set(false)
+                val reason = sockState.reason
+                if (_state.value.isActive) {
+                    _state.update {
+                        it.copy(
+                            phase = VoicePhase.IDLE,
+                            inputRms = 0f,
+                            outputRms = 0f,
+                            errorMessage = reason,
+                        )
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleGeminiEvent(runScope: CoroutineScope, event: GeminiLiveEvent) {
+        when (event) {
+            is GeminiLiveEvent.AudioOutput -> {
+                val gen = playback.currentGeneration
+                val played = playback.enqueueBase64Pcm(
+                    base64Pcm24k = event.base64Data,
+                    expectedGeneration = gen,
+                    onRms = { rms ->
+                        _state.update { current ->
+                            current.copy(
+                                outputRms = rms,
+                                phase = if (current.isMuted || current.privacyCurtainActive) {
+                                    VoicePhase.MUTED
+                                } else {
+                                    VoicePhase.SPEAKING
+                                },
+                            )
+                        }
+                    },
+                )
+                if (!played) {
+                    _state.update { it.copy(outputRms = 0f) }
+                }
+            }
+
+            is GeminiLiveEvent.InputTranscription -> {
+                bridge.onInputTranscription(event.text)
+                _state.update { current ->
+                    val updated = mergeCaption(current.userCaption, event.text)
+                    current.copy(userCaption = updated)
+                }
+            }
+
+            is GeminiLiveEvent.OutputTranscription -> {
+                bridge.onOutputTranscription(event.text)
+                _state.update { current ->
+                    val updated = mergeCaption(current.assistantCaption, event.text)
+                    current.copy(assistantCaption = updated)
+                }
+            }
+
+            is GeminiLiveEvent.Interrupted -> {
+                val metrics = playback.flushBargeIn()
+                _state.update { current ->
+                    current.copy(
+                        outputRms = 0f,
+                        lastBargeInMetrics = metrics,
+                        phase = if (current.isMuted || current.privacyCurtainActive) {
+                            VoicePhase.MUTED
+                        } else {
+                            VoicePhase.LISTENING
+                        },
+                    )
+                }
+                bridge.onTurnBoundary(interrupted = true)
+                _state.update { it.copy(userCaption = "", assistantCaption = "") }
+            }
+
+            is GeminiLiveEvent.TurnComplete -> {
+                _state.update { current ->
+                    current.copy(
+                        outputRms = 0f,
+                        phase = if (current.isMuted || current.privacyCurtainActive) {
+                            VoicePhase.MUTED
+                        } else if (current.activeTools.isNotEmpty()) {
+                            VoicePhase.THINKING
+                        } else {
+                            VoicePhase.LISTENING
+                        },
+                    )
+                }
+                bridge.onTurnBoundary(interrupted = false)
+            }
+
+            is GeminiLiveEvent.ToolCall -> {
+                _state.update { current ->
+                    current.copy(
+                        phase = if (current.isMuted || current.privacyCurtainActive) {
+                            VoicePhase.MUTED
+                        } else {
+                            VoicePhase.THINKING
+                        },
+                    )
+                }
+                bridge.handleToolCalls(
+                    scope = runScope,
+                    calls = event.calls,
+                    onToolResponse = { response ->
+                        socket.sendToolResponse(listOf(response))
+                    },
+                    onApprovalPending = { toolName ->
+                        val label = toolName ?: "action"
+                        socket.sendClientText(
+                            "Approval needed for $label. Tell the user briefly to check their screen to allow or deny.",
+                            turnComplete = true,
+                        )
+                    },
+                )
+            }
+
+            is GeminiLiveEvent.ToolCallCancellation -> {
+                val metrics = playback.flushBargeIn()
+                bridge.cancelToolCalls(event.ids)
+                _state.update { current ->
+                    current.copy(
+                        outputRms = 0f,
+                        lastBargeInMetrics = metrics,
+                        phase = if (current.isMuted || current.privacyCurtainActive) {
+                            VoicePhase.MUTED
+                        } else {
+                            VoicePhase.LISTENING
+                        },
+                    )
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun drainPreRollToSocket() {
+        if (capture.isMuted || _state.value.privacyCurtainActive) {
+            preRollBuffer.clear()
+            return
+        }
+        val buffered = preRollBuffer.drainOrdered()
+        if (buffered.isEmpty()) return
+        var offset = 0
+        while (offset < buffered.size) {
+            val end = (offset + PRE_ROLL_CHUNK_BYTES).coerceAtMost(buffered.size)
+            socket.sendPcmAudio(buffered.copyOfRange(offset, end))
+            offset = end
+        }
+    }
+
+    private suspend fun stopSessionLocked(
+        finalPhase: VoicePhase,
+        errorMessage: String?,
+        disconnectReason: String = "client_stop",
+    ) {
+        socketReadyForAudio.set(false)
+        bridge.cancelAllToolCalls()
+        capture.stop()
+        playback.stop()
+        preRollBuffer.clear()
+        routeController.release()
+        socket.disconnect(disconnectReason)
+        sessionJob?.cancel()
+        sessionJob = null
+        _state.update { current ->
+            current.copy(
+                phase = finalPhase,
+                isMuted = false,
+                privacyCurtainActive = false,
+                inputRms = 0f,
+                outputRms = 0f,
+                activeTools = emptyList(),
+                startedAtMs = null,
+                errorMessage = errorMessage,
+            )
+        }
+    }
+
+    private fun mergeCaption(existing: String, incoming: String): String {
+        if (incoming.isEmpty()) return existing
+        if (existing.isEmpty()) return incoming
+        return if (incoming.length >= existing.length && incoming.startsWith(existing)) {
+            incoming
+        } else {
+            existing + incoming
+        }
+    }
+
+    companion object {
+        private const val PRE_ROLL_CHUNK_BYTES = 640 // 20ms @ 16kHz PCM16
+    }
+}

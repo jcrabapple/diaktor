@@ -20,4 +20,5 @@ include(
     ":app",
     ":core:protocol",
     ":core:database",
+    ":core:audio",
 )

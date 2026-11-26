@@ -3,6 +3,8 @@ package com.hermes.android.protocol.ws
 import com.hermes.android.protocol.auth.AuthException
 import com.hermes.android.protocol.auth.DeviceCredentialStore
 import com.hermes.android.protocol.client.HermesRestClient
+import com.hermes.android.protocol.model.ApprovalPendingParams
+import com.hermes.android.protocol.model.ApprovalPendingResult
 import com.hermes.android.protocol.model.ApprovalRespondParams
 import com.hermes.android.protocol.model.ClarifyLockParams
 import com.hermes.android.protocol.model.ClarifyLockResult
@@ -20,6 +22,12 @@ import com.hermes.android.protocol.model.PromptSubmitResult
 import com.hermes.android.protocol.model.RawEventEnvelope
 import com.hermes.android.protocol.model.SessionEventsSinceParams
 import com.hermes.android.protocol.model.SessionEventsSinceResult
+import com.hermes.android.protocol.model.SessionInterruptParams
+import com.hermes.android.protocol.model.SessionInterruptResult
+import com.hermes.android.protocol.model.SessionStatusParams
+import com.hermes.android.protocol.model.SessionStatusResult
+import com.hermes.android.protocol.model.SubagentListParams
+import com.hermes.android.protocol.model.SubagentListResult
 import com.hermes.android.protocol.model.VoiceTranscriptAppendParams
 import com.hermes.android.protocol.model.VoiceTranscriptAppendResult
 import com.hermes.android.protocol.model.WsSubprotocol
@@ -428,6 +436,42 @@ class JsonRpcGatewayClient(
             ProfilesListParams.serializer(),
             ProfilesListParams(profile = profile, includeSessions = includeSessions),
             ProfilesListResult.serializer(),
+        )
+
+    suspend fun sessionStatus(sessionId: String, profile: String? = null): SessionStatusResult =
+        request(
+            "session.status",
+            SessionStatusParams.serializer(),
+            SessionStatusParams(sessionId = sessionId, profile = profile),
+            SessionStatusResult.serializer(),
+        )
+
+    suspend fun interruptSession(
+        sessionId: String,
+        profile: String? = null,
+        resume: Boolean? = null,
+    ): SessionInterruptResult =
+        request(
+            "session.interrupt",
+            SessionInterruptParams.serializer(),
+            SessionInterruptParams(sessionId = sessionId, profile = profile, resume = resume),
+            SessionInterruptResult.serializer(),
+        )
+
+    suspend fun listSubagents(sessionId: String, profile: String? = null): SubagentListResult =
+        request(
+            "subagent.list",
+            SubagentListParams.serializer(),
+            SubagentListParams(sessionId = sessionId, profile = profile),
+            SubagentListResult.serializer(),
+        )
+
+    suspend fun listPendingApprovals(sessionId: String, profile: String? = null): ApprovalPendingResult =
+        request(
+            "approval.pending",
+            ApprovalPendingParams.serializer(),
+            ApprovalPendingParams(sessionId = sessionId, profile = profile),
+            ApprovalPendingResult.serializer(),
         )
 
     internal fun computeBackoffMs(attempt: Int): Long {

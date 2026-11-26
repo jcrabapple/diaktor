@@ -14,6 +14,8 @@ kotlinxCoroutines = "1.9.0"
 room = "2.7.2"
 sqliteBundled = "2.5.2"
 datastore = "1.1.1"
+androidxCore = "1.13.1"
+androidxCoreTelecom = "1.0.1"
 
 composeBom = "2024.12.01"
 activityCompose = "1.9.3"
@@ -58,6 +60,10 @@ androidx-sqlite-bundled-jvm = { group = "androidx.sqlite", name = "sqlite-bundle
 # DataStore
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
 androidx-datastore-preferences-core = { group = "androidx.datastore", name = "datastore-preferences-core", version.ref = "datastore" }
+
+# AndroidX Core & Telecom
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidxCore" }
+androidx-core-telecom = { group = "androidx.core", name = "core-telecom", version.ref = "androidxCoreTelecom" }
 
 # Compose & UI
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
