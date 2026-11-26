@@ -262,6 +262,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchVoiceCurtainIntent(active: Boolean) {
+        if (!::shellViewModel.isInitialized) return
         if (!shellViewModel.uiState.value.voiceState.isActive) return
         val action = if (active) {
             HermesVoiceService.ACTION_ENTER_PRIVACY_CURTAIN

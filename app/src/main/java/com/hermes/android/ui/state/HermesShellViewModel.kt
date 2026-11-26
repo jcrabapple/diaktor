@@ -224,9 +224,13 @@ class HermesShellViewModel(
 
     private fun observeLaneB() {
         viewModelScope.launch {
+            var lastCurtainActive = false
             coordinator.activeLaneBPrompt.collect { prompt ->
                 val active = prompt != null
-                onPrivacyCurtainChanged?.invoke(active)
+                if (active != lastCurtainActive) {
+                    lastCurtainActive = active
+                    onPrivacyCurtainChanged?.invoke(active)
+                }
                 _uiState.update { current ->
                     current.copy(
                         activeLaneBPrompt = prompt,

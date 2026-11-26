@@ -252,6 +252,13 @@ class Wave5BControlPlaneAndPushTest {
     }
 
     @Test
+    fun mainActivityColdStartsWithoutUninitializedViewModelCrash() {
+        val controller = Robolectric.buildActivity(com.hermes.android.MainActivity::class.java).setup()
+        assertTrue(!controller.get().isFinishing)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
     fun approvalWatchShortServiceStartsForegroundAndStopsCleanlyOnOsTimeout() {
         val controller = Robolectric.buildService(
             ApprovalWatchShortService::class.java,
