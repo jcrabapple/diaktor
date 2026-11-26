@@ -7,7 +7,10 @@ import com.hermes.android.protocol.model.KanbanTaskDetailResponse
 import com.hermes.android.protocol.model.McpServersResponse
 import com.hermes.android.protocol.model.MemoryStatusResponse
 import com.hermes.android.protocol.model.PluginHubResponse
+import com.hermes.android.protocol.model.SessionDeleteResponse
 import com.hermes.android.protocol.model.SessionListResponse
+import com.hermes.android.protocol.model.SessionMutationSnapshotResponse
+import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkillSummary
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Assert.assertEquals
@@ -226,5 +229,38 @@ class ControlPlaneModelsTest {
         assertEquals(1, detail.comments.size)
         assertEquals("Ready for final review", detail.comments[0].body)
         assertEquals(1, detail.runs.size)
+    }
+
+    @Test
+    fun decodesSessionMutationSnapshotAndFencedDeleteAndPatchPayloads() {
+        val snapRaw = """
+            {"session_id": "sess_42", "exists": true, "runtime_revision": 7, "runtime_generation": 2}
+        """.trimIndent()
+        val snap = HermesJson.decodeFromString(SessionMutationSnapshotResponse.serializer(), snapRaw)
+        assertTrue(snap.exists)
+        assertEquals(7, snap.runtimeRevision)
+        assertEquals(2, snap.runtimeGeneration)
+
+        val delRaw = """
+            {"ok": true, "deleted_ids": ["sess_42"]}
+        """.trimIndent()
+        val del = HermesJson.decodeFromString(SessionDeleteResponse.serializer(), delRaw)
+        assertTrue(del.ok)
+        assertEquals(listOf("sess_42"), del.deletedIds)
+
+        val patchJson = HermesJson.encodeToString(
+            SessionPatchRequest.serializer(),
+            SessionPatchRequest(
+                requestId = "req123",
+                expectedRevision = 7,
+                expectedGeneration = 2,
+                archived = true,
+                profile = "default",
+            ),
+        )
+        assertTrue(patchJson.contains("\"request_id\":\"req123\""))
+        assertTrue(patchJson.contains("\"expected_revision\":7"))
+        assertTrue(patchJson.contains("\"expected_generation\":2"))
+        assertTrue(patchJson.contains("\"archived\":true"))
     }
 }

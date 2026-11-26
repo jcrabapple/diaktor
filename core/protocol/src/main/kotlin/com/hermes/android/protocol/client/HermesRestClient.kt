@@ -47,6 +47,7 @@ import com.hermes.android.protocol.model.KanbanTaskMutationResponse
 import com.hermes.android.protocol.model.SessionDeleteResponse
 import com.hermes.android.protocol.model.SessionDetailResponse
 import com.hermes.android.protocol.model.SessionListResponse
+import com.hermes.android.protocol.model.SessionMutationSnapshotResponse
 import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkillContentResponse
 import com.hermes.android.protocol.model.SkillToggleRequest
@@ -1073,6 +1074,23 @@ class HermesRestClient(
         ) { HermesJson.decodeFromString(SessionDetailResponse.serializer(), it) }
     }
 
+    suspend fun getSessionMutationSnapshot(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SessionMutationSnapshotResponse {
+        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        return authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/sessions/$encoded/mutation-snapshot",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(SessionMutationSnapshotResponse.serializer(), it) }
+    }
+
     suspend fun patchSession(
         serverId: String,
         endpoint: EndpointDescriptor,
@@ -1098,6 +1116,9 @@ class HermesRestClient(
         endpoint: EndpointDescriptor,
         sessionId: String,
         profile: String? = null,
+        requestId: String? = null,
+        expectedRevision: Int? = null,
+        expectedGeneration: Int? = null,
         allowInsecureLan: Boolean = false,
     ): SessionDeleteResponse {
         val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
@@ -1105,7 +1126,12 @@ class HermesRestClient(
             serverId = serverId,
             endpoint = endpoint,
             path = "/api/sessions/$encoded",
-            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            query = buildList {
+                profile?.takeIf { it.isNotBlank() }?.let { add("profile" to it) }
+                requestId?.takeIf { it.isNotBlank() }?.let { add("request_id" to it) }
+                expectedRevision?.let { add("expected_revision" to it.toString()) }
+                expectedGeneration?.let { add("expected_generation" to it.toString()) }
+            },
             allowInsecureLan = allowInsecureLan,
         ) { HermesJson.decodeFromString(SessionDeleteResponse.serializer(), it) }
     }

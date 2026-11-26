@@ -489,18 +489,33 @@ data class SessionDetailResponse(
 )
 
 @Serializable
+data class SessionMutationSnapshotResponse(
+    @SerialName("session_id") val sessionId: String = "",
+    val exists: Boolean = false,
+    @SerialName("runtime_revision") val runtimeRevision: Int = 0,
+    @SerialName("runtime_generation") val runtimeGeneration: Int? = null,
+)
+
+@Serializable
 data class SessionPatchRequest(
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("expected_revision") val expectedRevision: Int? = null,
+    @SerialName("expected_generation") val expectedGeneration: Int? = null,
     val title: String? = null,
     val pinned: Boolean? = null,
     val archived: Boolean? = null,
     val hidden: Boolean? = null,
     val unread: Boolean? = null,
+    val profile: String? = null,
 )
 
 @Serializable
 data class SessionDeleteResponse(
+    val ok: Boolean = false,
     val id: String = "",
     val deleted: Boolean = false,
+    @SerialName("already_absent") val alreadyAbsent: Boolean = false,
+    @SerialName("deleted_ids") val deletedIds: List<String> = emptyList(),
 )
 
 // ── Session History Listing (/api/sessions) ─────────────────────────────────

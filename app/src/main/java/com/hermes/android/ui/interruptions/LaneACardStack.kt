@@ -237,10 +237,10 @@ private fun ApprovalCard(
                     }
                 }
 
-                // 320dp-safe FlowRow action bar: every button >= 48dp height, never squished!
+                // 320dp-safe centered FlowRow action bar: every button >= 48dp height, never squished!
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     maxItemsInEachRow = 2,
                 ) {

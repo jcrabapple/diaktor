@@ -1092,22 +1092,53 @@ class HermesShellViewModel(
             if (archived && state.activeSessionId == sessionId) {
                 createNewChat(carryDraft = "")
             }
+            var serverOk = true
             if (!sessionId.startsWith("local-")) {
                 val ctx = activeEndpointContext()
                 if (ctx != null) {
-                    runCatching {
+                    suspend fun attemptPatch(): Result<Unit> = runCatching {
+                        val snap = restClient.getSessionMutationSnapshot(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            sessionId = sessionId,
+                            profile = profileName,
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
                         restClient.patchSession(
                             serverId = ctx.serverId,
                             endpoint = ctx.endpoint,
                             sessionId = sessionId,
-                            patch = SessionPatchRequest(archived = archived),
+                            patch = SessionPatchRequest(
+                                requestId = UUID.randomUUID().toString().replace("-", ""),
+                                expectedRevision = snap.runtimeRevision,
+                                expectedGeneration = snap.runtimeGeneration,
+                                archived = archived,
+                                profile = profileName,
+                            ),
                             profile = profileName,
                             allowInsecureLan = ctx.allowInsecureLan,
                         )
+                        Unit
+                    }
+                    var result = attemptPatch()
+                    val firstErr = result.exceptionOrNull()
+                    if (firstErr != null && firstErr.message.orEmpty().contains("409")) {
+                        delay(200L)
+                        result = attemptPatch()
+                    }
+                    result.onFailure { err ->
+                        serverOk = false
+                        android.util.Log.w("DiaktorSessions", "archiveSession($sessionId) failed: ${err.message}")
                     }
                 }
             }
-            showTransientChatBanner(if (archived) "Chat archived" else "Chat restored")
+            showTransientChatBanner(
+                when {
+                    !serverOk -> "Could not sync archive status with server"
+                    archived -> "Chat archived"
+                    else -> "Chat restored"
+                }
+            )
         }
     }
 
@@ -1128,38 +1159,54 @@ class HermesShellViewModel(
                 createNewChat(carryDraft = "")
             }
 
+            var serverDeleted = true
             if (!sessionId.startsWith("local-")) {
                 val ctx = activeEndpointContext()
                 if (ctx != null) {
-                    val result = runCatching {
-                        restClient.deleteSession(
+                    suspend fun attemptFencedDelete(): Result<Unit> = runCatching {
+                        val snap = restClient.getSessionMutationSnapshot(
                             serverId = ctx.serverId,
                             endpoint = ctx.endpoint,
                             sessionId = sessionId,
                             profile = profileName,
                             allowInsecureLan = ctx.allowInsecureLan,
                         )
+                        if (!snap.exists) return@runCatching
+                        restClient.deleteSession(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            sessionId = sessionId,
+                            profile = profileName,
+                            requestId = UUID.randomUUID().toString().replace("-", ""),
+                            expectedRevision = snap.runtimeRevision,
+                            expectedGeneration = snap.runtimeGeneration,
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
+                        Unit
                     }
-                    // If the session has an active turn (HTTP 409), interrupt it first and retry delete once.
-                    val err = result.exceptionOrNull()
-                    if (err != null && err.message.orEmpty().contains("409")) {
-                        runCatching {
-                            gatewayClient.interruptSession(sessionId = sessionId, profile = profileName)
+
+                    var result = attemptFencedDelete()
+                    val firstErr = result.exceptionOrNull()
+                    if (firstErr != null && firstErr.message.orEmpty().contains("409")) {
+                        // If the session has an active turn or its revision drifted, interrupt & re-fetch snapshot once.
+                        if (firstErr.message.orEmpty().contains("busy", ignoreCase = true)) {
+                            runCatching {
+                                gatewayClient.interruptSession(sessionId = sessionId, profile = profileName)
+                            }
                         }
                         delay(350L)
-                        runCatching {
-                            restClient.deleteSession(
-                                serverId = ctx.serverId,
-                                endpoint = ctx.endpoint,
-                                sessionId = sessionId,
-                                profile = profileName,
-                                allowInsecureLan = ctx.allowInsecureLan,
-                            )
-                        }
+                        result = attemptFencedDelete()
+                    }
+                    result.onFailure { err ->
+                        serverDeleted = false
+                        android.util.Log.w("DiaktorSessions", "deleteSession($sessionId) failed: ${err.message}")
+                        refreshRecentSessionsForActiveProfile()
                     }
                 }
             }
-            showTransientChatBanner("Chat deleted")
+            showTransientChatBanner(
+                if (serverDeleted) "Chat deleted" else "Could not delete chat on server"
+            )
         }
     }
 
