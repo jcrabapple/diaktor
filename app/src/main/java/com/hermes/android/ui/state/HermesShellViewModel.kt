@@ -73,7 +73,9 @@ class HermesShellViewModel(
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(HermesShellUiState())
+    private val _uiState = MutableStateFlow(
+        HermesShellUiState(activeWorkspaceDestination = WorkspaceDestination.HOME)
+    )
     val uiState: StateFlow<HermesShellUiState> = _uiState.asStateFlow()
 
     private val openServerRequests = ConcurrentHashMap<String, IncomingServerRequest>()
@@ -167,6 +169,9 @@ class HermesShellViewModel(
                     refreshProfilesAndFlushOutbox(conn.serverId)
                     refreshRecentSessionsForActiveProfile()
                     refreshActiveModelInfo()
+                    if (_uiState.value.activeWorkspaceDestination == WorkspaceDestination.HOME) {
+                        refreshHomeOverview()
+                    }
                     val activeSid = _uiState.value.activeSessionId
                     if (!activeSid.isNullOrBlank()) {
                         hydrateServerSessionHistoryIfConnected(
@@ -1469,6 +1474,24 @@ class HermesShellViewModel(
      * Switches active profile and navigates directly to its dynamically resolved canonical `"Bot Chat"`
      * (`docs/DESIGN.md` §5.3). Never pins stale IDs across compression/rotation boundaries.
      */
+    /**
+     * Selects a bot/profile from the Voice-First Home screen without leaving Home,
+     * so the user can target a specific profile before initiating a voice call.
+     */
+    fun selectProfileOnHome(profile: ProfileEntity) {
+        _uiState.update { cur ->
+            cur.copy(
+                activeProfileName = profile.name,
+                activeModelLabel = profile.model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
+                activeProviderName = profile.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderName,
+                modelOverrideActive = false,
+            )
+        }
+        attachSessionObservers(profile.serverId, profile.name)
+        refreshRecentSessionsForActiveProfile()
+        refreshActiveModelInfo()
+    }
+
     fun openCanonicalBotChat(profile: ProfileEntity) {
         viewModelScope.launch {
             val prevState = _uiState.value

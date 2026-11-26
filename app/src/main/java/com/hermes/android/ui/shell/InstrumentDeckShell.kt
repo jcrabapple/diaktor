@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -216,6 +217,8 @@ fun InstrumentDeckShell(
     onOpenSkillDetail: ((String) -> Unit)? = null,
     onDismissSkillDetail: (() -> Unit)? = null,
     onRefreshHome: () -> Unit = {},
+    onSelectProfileOnHome: (ProfileEntity) -> Unit = {},
+    onCallBot: (ProfileEntity) -> Unit = { onStartVoice() },
     onRefreshKanban: () -> Unit = {},
     onSelectKanbanBoard: (String) -> Unit = {},
     onToggleKanbanArchived: () -> Unit = {},
@@ -347,6 +350,7 @@ fun InstrumentDeckShell(
                     onDeleteActiveChat = if (onDeleteSession != null && state.activeSessionId != null) {
                         { onDeleteSession(state.activeSessionId) }
                     } else null,
+                    onRefreshHome = onRefreshHome,
                 )
 
                 ConnectionStatusStrip(
@@ -468,6 +472,12 @@ fun InstrumentDeckShell(
                                     onNavigateWorkspace(null)
                                 },
                                 onBack = { onNavigateWorkspace(null) },
+                                voiceState = state.voiceState,
+                                onStartVoice = onStartVoice,
+                                onExpandVoiceStage = onExpandVoiceStage,
+                                onSelectProfile = onSelectProfileOnHome,
+                                onCallBot = onCallBot,
+                                showInternalHeader = false,
                                 modifier = contentModifier,
                             )
                         }
@@ -725,7 +735,9 @@ fun InstrumentDeckShell(
                 }
 
                 // Morphing Bottom Live Dock — ALWAYS outside navigation / Workspace Hub overlays!
-                val showDock = !state.showPairingScreen || state.dockState == LiveDockState.ACTIVE_MINI_BAR
+                // On the Voice-First Home screen, hide the text composer bar unless an active voice call mini-bar is live.
+                val showDock = (!state.showPairingScreen && state.activeWorkspaceDestination != WorkspaceDestination.HOME) ||
+                    state.dockState == LiveDockState.ACTIVE_MINI_BAR
                 if (showDock) {
                     val dockModifier = if (isTablet) {
                         Modifier
@@ -945,11 +957,13 @@ private fun InstrumentDeckTopBar(
     onCompressSession: (() -> Unit)? = null,
     onArchiveActiveChat: (() -> Unit)? = null,
     onDeleteActiveChat: (() -> Unit)? = null,
+    onRefreshHome: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var chatMenuExpanded by remember { mutableStateOf(false) }
     var confirmDeleteActiveChat by remember { mutableStateOf(false) }
+    val isHomeScreen = state.activeWorkspaceDestination == WorkspaceDestination.HOME && !state.workspaceHubOpen
     val showChatMenu = state.activeWorkspaceDestination == null &&
         !state.workspaceHubOpen &&
         (onOpenUsageModal != null || onCompressSession != null || onArchiveActiveChat != null || onDeleteActiveChat != null)
@@ -1009,30 +1023,60 @@ private fun InstrumentDeckTopBar(
                 }
             }
 
-            // Center Slot: Session title + subtle active profile subtitle + optional [N⚡] subagent pill
+            // Center Slot: Diaktor status on Home, or Session title + active profile subtitle on Chat
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val profileSubtitle = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
-                        ?: state.activeProfileName
-                    if (profileSubtitle.isNotBlank()) {
+                    if (isHomeScreen) {
+                        val isOnline = state.connectionState is ConnectionState.Connected
+                        val srvName = state.activeServer?.serverName?.ifBlank { "Hermes" } ?: "Hermes"
                         Text(
-                            text = profileSubtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
+                            text = "Diaktor",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) hermesColors.ok else cs.error),
+                            )
+                            Text(
+                                text = "${if (isOnline) "online" else "offline"} · $srvName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val profileSubtitle = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
+                            ?: state.activeProfileName
+                        if (profileSubtitle.isNotBlank()) {
+                            Text(
+                                text = profileSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 if (state.isGenerating && state.activeWorkspaceDestination == null) {
@@ -1186,6 +1230,20 @@ private fun InstrumentDeckTopBar(
                 }
             }
 
+            if (isHomeScreen && onRefreshHome != null) {
+                IconButton(
+                    onClick = onRefreshHome,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("console_home_refresh"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh Home",
+                        tint = cs.onSurfaceVariant,
+                    )
+                }
+            }
             if (state.activeWorkspaceDestination == null || isTablet) {
                 IconButton(
                     onClick = onHubOrPaneClick,

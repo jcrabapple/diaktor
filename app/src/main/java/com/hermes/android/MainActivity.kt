@@ -13,7 +13,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.hermes.android.audio.VoicePhase
@@ -60,12 +63,34 @@ class MainActivity : ComponentActivity() {
                 initial = SettingsRepository.Settings(baseUrl = "", selectedModel = "hermes-agent")
             )
             val scope = rememberCoroutineScope()
+            var pendingVoiceCallProfile by androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf<Pair<String, String>?>(null)
+            }
 
             val micPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) { granted ->
+                val target = pendingVoiceCallProfile
+                pendingVoiceCallProfile = null
                 if (granted) {
-                    startLiveVoiceForeground()
+                    startLiveVoiceForeground(
+                        overrideProfileName = target?.first,
+                        overrideDisplayName = target?.second,
+                    )
+                }
+            }
+
+            fun requestAndStartVoice(profileName: String? = null, displayName: String? = null) {
+                if (hasRecordAudioPermission()) {
+                    startLiveVoiceForeground(
+                        overrideProfileName = profileName,
+                        overrideDisplayName = displayName,
+                    )
+                } else {
+                    pendingVoiceCallProfile = if (profileName != null) {
+                        profileName to (displayName ?: profileName)
+                    } else null
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
 
@@ -113,11 +138,15 @@ class MainActivity : ComponentActivity() {
                     onSubmitLaneBSecret = shellViewModel::submitLaneBSecret,
                     onCancelLaneBSecret = shellViewModel::cancelLaneBSecret,
                     onStartVoice = {
-                        if (hasRecordAudioPermission()) {
-                            startLiveVoiceForeground()
-                        } else {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        requestAndStartVoice()
+                    },
+                    onSelectProfileOnHome = shellViewModel::selectProfileOnHome,
+                    onCallBot = { profile ->
+                        shellViewModel.selectProfileOnHome(profile)
+                        requestAndStartVoice(
+                            profileName = profile.name,
+                            displayName = profile.displayName.ifBlank { profile.name },
+                        )
                     },
                     onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
                     onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },
@@ -153,7 +182,7 @@ class MainActivity : ComponentActivity() {
                     onLoginWithPassword = shellViewModel::loginWithPassword,
                     onClosePairing = {
                         shellViewModel.setPairingVisible(false)
-                        shellViewModel.navigateToWorkspace(null)
+                        shellViewModel.navigateToWorkspace(com.hermes.android.ui.state.WorkspaceDestination.HOME)
                     },
                     onSelectCompletion = shellViewModel::selectCompletionItem,
                     onRemoveAttachment = shellViewModel::removeAttachmentChip,
@@ -280,11 +309,16 @@ class MainActivity : ComponentActivity() {
     private fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun startLiveVoiceForeground() {
+    private fun startLiveVoiceForeground(
+        overrideProfileName: String? = null,
+        overrideDisplayName: String? = null,
+    ) {
         val app = application as HermesApplication
         val sessionId = shellViewModel.uiState.value.activeSessionId ?: "live"
-        val profileName = shellViewModel.uiState.value.activeProfileName
-        val displayName = shellViewModel.uiState.value.activeProfile?.displayName ?: "Hermes Voice"
+        val profileName = overrideProfileName ?: shellViewModel.uiState.value.activeProfileName
+        val displayName = overrideDisplayName
+            ?: shellViewModel.uiState.value.activeProfile?.displayName
+            ?: "Hermes Voice"
         app.activeVoiceProfile = profileName
         app.activeVoiceSessionId = sessionId
         app.ensureVoiceRuntimeAttached()

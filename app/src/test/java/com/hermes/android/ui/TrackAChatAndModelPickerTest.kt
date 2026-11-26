@@ -8,10 +8,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.database.entity.ProfileEntity
@@ -689,6 +691,9 @@ class TrackAChatAndModelPickerTest {
     fun consoleHomeScreenRendersNowBotsKanbanAndCronBentoCards() {
         var navigatedDest: WorkspaceDestination? = null
         var newChatClicked = false
+        var startVoiceClicked = false
+        var selectedVoiceProfile: String? = null
+        var calledBotName: String? = null
         val profiles = listOf(
             ProfileEntity(serverId = "s1", name = "default", displayName = "Default", model = "claude-sonnet-4"),
             ProfileEntity(serverId = "s1", name = "voice", displayName = "Voice Ops", model = "gpt-5"),
@@ -741,23 +746,37 @@ class TrackAChatAndModelPickerTest {
                     onOpenDestination = { navigatedDest = it },
                     onNewChat = { newChatClicked = true },
                     onBack = {},
+                    onStartVoice = { startVoiceClicked = true },
+                    onSelectProfile = { selectedVoiceProfile = it.name },
+                    onCallBot = { calledBotName = it.name },
                 )
             }
         }
 
+        // Prominent Voice Call Hero at top of Home
         composeRule.onNodeWithTag("console_home_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("console_home_now_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("console_home_kanban_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("console_home_cron_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("console_home_voice_hero").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_voice_profile_voice").performClick()
+        assertEquals("voice", selectedVoiceProfile)
+        composeRule.onNodeWithTag("console_home_start_voice_button").performClick()
+        assertTrue(startVoiceClicked)
+        composeRule.onNodeWithTag("console_home_new_chat_button").performClick()
+        assertTrue(newChatClicked)
 
+        // Scroll to Now, Bots quick-call, and Kanban/Cron bento cards
+        composeRule.onNodeWithTag("console_home_list").performScrollToNode(hasTestTag("console_home_now_card"))
+        composeRule.onNodeWithTag("console_home_now_card").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("console_home_list").performScrollToNode(hasTestTag("home_call_bot_voice"))
+        composeRule.onNodeWithTag("home_call_bot_voice").performClick()
+        assertEquals("voice", calledBotName)
+
+        composeRule.onNodeWithTag("console_home_list").performScrollToNode(hasTestTag("console_home_kanban_card"))
         composeRule.onNodeWithTag("console_home_kanban_card").performClick()
         assertEquals(WorkspaceDestination.KANBAN, navigatedDest)
 
         composeRule.onNodeWithTag("console_home_cron_card").performClick()
         assertEquals(WorkspaceDestination.CRON, navigatedDest)
-
-        composeRule.onNodeWithTag("console_home_new_chat_button").performClick()
-        assertTrue(newChatClicked)
     }
 
     @Test
@@ -790,6 +809,7 @@ class TrackAChatAndModelPickerTest {
                 )
             }
         }
+        composeRule.onNodeWithTag("console_home_list").performScrollToNode(hasTestTag("console_home_bots_card"))
         composeRule.onNodeWithText("Ops Bot").assertIsDisplayed()
         composeRule.onNodeWithText("claude-sonnet-4").assertIsDisplayed()
         composeRule.onNodeWithText("● Working").assertDoesNotExist()

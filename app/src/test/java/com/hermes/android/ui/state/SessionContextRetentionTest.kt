@@ -128,6 +128,11 @@ class SessionContextRetentionTest {
                 delay(20L)
             }
             assertNotNull("Expected activeServer to load before switching sessions", vm.uiState.value.activeServer)
+            assertEquals(
+                "App must launch directly onto the Voice-First Home screen",
+                WorkspaceDestination.HOME,
+                vm.uiState.value.activeWorkspaceDestination,
+            )
 
             // 1. Select Chat A and apply live usage
             vm.selectSession("sess-A")

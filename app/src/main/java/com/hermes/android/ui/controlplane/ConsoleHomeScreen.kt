@@ -3,6 +3,7 @@ package com.hermes.android.ui.controlplane
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,32 +17,39 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.protocol.model.CronJobSummary
@@ -59,11 +67,12 @@ private val HOME_AVATAR_PALETTE = listOf(
 )
 
 /**
- * Live Console Home Overview (inspired by xP3ta/hermes-console's `home.png`):
- * - `Now` card: live running chats, pending approvals, or running Kanban tasks with 1-tap View
- * - `Bots` card: every profile with status dot & quick jump into its chat
+ * Voice-First Console Home Screen:
+ * - Prominent Voice Call Hero card at the top (profile selector chips + 1-tap Call Hermes orb & CTA)
+ * - Secondary `+ New Text Chat` action right beneath
+ * - `Now` live card: running chats, pending approvals, or active Kanban tasks with 1-tap jump
+ * - `Bots` roster card: every profile with status, 1-tap chat, and 1-tap direct voice call
  * - 2-column Bento row: live `Kanban` counts + next `Cron` job
- * - Pinned `+ New chat` action
  */
 @Composable
 fun ConsoleHomeScreen(
@@ -81,11 +90,20 @@ fun ConsoleHomeScreen(
     onOpenDestination: (WorkspaceDestination) -> Unit,
     onNewChat: () -> Unit,
     onBack: () -> Unit,
+    voiceState: VoiceSessionState = VoiceSessionState(),
+    onStartVoice: () -> Unit = {},
+    onExpandVoiceStage: () -> Unit = {},
+    onSelectProfile: (ProfileEntity) -> Unit = {},
+    onCallBot: ((ProfileEntity) -> Unit)? = null,
+    showInternalHeader: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
 
+    val activeProfileObj = profiles.firstOrNull { it.name == activeProfileName }
+    val activeProfileLabel = activeProfileObj?.displayName?.ifBlank { activeProfileName }
+        ?: activeProfileName.replaceFirstChar { it.uppercase() }
     val runningSessions = sessions.filter { !it.isArchived && it.isRunning }
     val activeRunningCount = runningSessions.size + kanban.runningCount
     val nextCron = cronJobs.firstOrNull { !it.isPausedEffective } ?: cronJobs.firstOrNull()
@@ -96,66 +114,284 @@ fun ConsoleHomeScreen(
             .background(cs.background)
             .testTag("console_home_screen"),
     ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+        if (showInternalHeader) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Back to chat",
-                        tint = cs.onSurface,
-                    )
-                }
-                Column {
-                    Text(
-                        text = "DIAKTOR",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = cs.onSurface,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (isOnline) hermesColors.ok else cs.error),
-                        )
-                        Text(
-                            text = "${if (isOnline) "online" else "offline"} · $serverName · $activeProfileName",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back to chat",
+                            tint = cs.onSurface,
                         )
                     }
+                    Column {
+                        Text(
+                            text = "DIAKTOR",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = cs.onSurface,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) hermesColors.ok else cs.error),
+                            )
+                            Text(
+                                text = "${if (isOnline) "online" else "offline"} · $serverName · $activeProfileName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-            }
-            IconButton(
-                onClick = onRefresh,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("console_home_refresh"),
-            ) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Home", tint = cs.onSurfaceVariant)
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("console_home_refresh"),
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Home", tint = cs.onSurfaceVariant)
+                }
             }
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("console_home_list"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 0. Prominent Voice Call Hero Card
+            item(key = "voice_call_hero") {
+                val isLiveCall = voiceState.isActive
+                val heroAccent = if (isLiveCall) hermesColors.ok else cs.primary
+                Surface(
+                    color = cs.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.2.dp, heroAccent.copy(alpha = 0.55f)),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("console_home_voice_hero"),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        heroAccent.copy(alpha = 0.22f),
+                                        cs.secondary.copy(alpha = 0.14f),
+                                        cs.surfaceContainer,
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 18.dp, vertical = 20.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            // Top pill status
+                            Surface(
+                                color = heroAccent.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, heroAccent.copy(alpha = 0.35f)),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(heroAccent),
+                                    )
+                                    Text(
+                                        text = if (isLiveCall) {
+                                            "LIVE VOICE CALL · ${voiceState.phase.name}"
+                                        } else {
+                                            "VOICE READY · $activeProfileLabel"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            // Central glowing Voice Call Orb
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(92.dp)
+                                    .clip(CircleShape)
+                                    .background(heroAccent.copy(alpha = 0.14f))
+                                    .clickable {
+                                        if (isLiveCall) onExpandVoiceStage() else onStartVoice()
+                                    }
+                                    .testTag("console_home_voice_orb"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(heroAccent.copy(alpha = 0.24f)),
+                                ) {
+                                    Surface(
+                                        color = heroAccent,
+                                        shape = CircleShape,
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.size(56.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (isLiveCall) Icons.Outlined.GraphicEq else Icons.Outlined.Call,
+                                                contentDescription = if (isLiveCall) "Open live voice call" else "Call Hermes",
+                                                tint = cs.onPrimary,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = if (isLiveCall) "In Call with Hermes" else "Call Hermes",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = if (isLiveCall) {
+                                        voiceState.assistantCaption.ifBlank { "Tap to return to the live voice stage" }
+                                    } else {
+                                        "Hands-free voice conversation with Hermes ($activeProfileLabel)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            // Profile selector chips when multiple profiles exist
+                            if (profiles.size > 1 && !isLiveCall) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    for (profile in profiles) {
+                                        val selected = profile.name == activeProfileName
+                                        Surface(
+                                            color = if (selected) cs.primaryContainer else cs.surfaceContainer.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(
+                                                width = 1.dp,
+                                                color = if (selected) cs.primary else cs.outlineVariant,
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { onSelectProfile(profile) }
+                                                .testTag("home_voice_profile_${profile.name}"),
+                                        ) {
+                                            Text(
+                                                text = profile.displayName.ifBlank { profile.name },
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Primary Full-Width Call CTA + Secondary Text Chat CTA
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { if (isLiveCall) onExpandVoiceStage() else onStartVoice() },
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = heroAccent,
+                                        contentColor = cs.onPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("console_home_start_voice_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLiveCall) Icons.Outlined.GraphicEq else Icons.Outlined.Call,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isLiveCall) "Return to Voice Call" else "Start Voice Call",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = onNewChat,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, cs.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("console_home_new_chat_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = null,
+                                        tint = cs.onSurface,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "New text chat",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = cs.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. "Now" Live Card
             item(key = "now_card") {
                 Surface(
@@ -333,7 +569,9 @@ fun ConsoleHomeScreen(
                         color = cs.surfaceContainer,
                         shape = RoundedCornerShape(20.dp),
                         border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("console_home_bots_card"),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -425,6 +663,26 @@ fun ConsoleHomeScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                    if (onCallBot != null) {
+                                        Surface(
+                                            color = cs.primaryContainer.copy(alpha = 0.7f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onCallBot(profile) }
+                                                .testTag("home_call_bot_${profile.name}"),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Call,
+                                                    contentDescription = "Call ${profile.displayName.ifBlank { profile.name }}",
+                                                    tint = cs.onPrimaryContainer,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 if (idx < profiles.take(5).lastIndex) {
@@ -564,21 +822,6 @@ fun ConsoleHomeScreen(
                             }
                         }
                     }
-                }
-            }
-
-            item(key = "new_chat_cta") {
-                Button(
-                    onClick = onNewChat,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("console_home_new_chat_button"),
-                ) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("New Chat", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
                 }
             }
 
