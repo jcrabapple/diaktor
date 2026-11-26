@@ -1025,12 +1025,25 @@ class HermesShellViewModel(
     fun updateVoiceState(voiceState: VoiceSessionState) {
         _uiState.update { current ->
             val nextDock = when {
-                voiceState.isActive && current.dockState == LiveDockState.TEXT_COMPOSER -> LiveDockState.ACTIVE_MINI_BAR
+                voiceState.isActive && current.dockState == LiveDockState.TEXT_COMPOSER -> LiveDockState.FULL_VOICE_STAGE
                 !voiceState.isActive && current.dockState != LiveDockState.TEXT_COMPOSER -> LiveDockState.TEXT_COMPOSER
                 else -> current.dockState
             }
-            current.copy(voiceState = voiceState, dockState = nextDock)
+            val nextBanner = when {
+                voiceState.isActive -> null
+                !voiceState.errorMessage.isNullOrBlank() -> voiceState.errorMessage
+                else -> current.voiceDisconnectedBanner
+            }
+            current.copy(
+                voiceState = voiceState,
+                dockState = nextDock,
+                voiceDisconnectedBanner = nextBanner,
+            )
         }
+    }
+
+    fun dismissVoiceDisconnectedBanner() {
+        _uiState.update { it.copy(voiceDisconnectedBanner = null) }
     }
 
     fun handleVoiceShortcutLaunch(micPermissionGranted: Boolean) {

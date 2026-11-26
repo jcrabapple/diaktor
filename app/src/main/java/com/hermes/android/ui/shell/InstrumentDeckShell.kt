@@ -169,6 +169,7 @@ fun InstrumentDeckShell(
     onRefreshAnalytics: (days: Int) -> Unit = {},
     onRegisterPushEndpoint: (String) -> Unit = {},
     onRequestUnifiedPushDistributor: () -> Unit = {},
+    onDismissVoiceBanner: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -494,6 +495,39 @@ fun InstrumentDeckShell(
                                 onStartVoice = onStartVoice,
                                 modifier = contentModifier,
                             )
+                        }
+                    }
+                }
+
+                // Voice disconnect / error banner (`docs/DESIGN.md` §10)
+                state.voiceDisconnectedBanner?.takeIf { it.isNotBlank() }?.let { bannerMsg ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .testTag("voice_disconnected_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = bannerMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = onDismissVoiceBanner,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
                         }
                     }
                 }

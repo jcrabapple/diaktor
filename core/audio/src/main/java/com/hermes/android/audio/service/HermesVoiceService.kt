@@ -237,7 +237,7 @@ class HermesVoiceService : Service() {
             if (!controller.state.value.isActive) {
                 serviceScope.launch {
                     runCatching { controller.startSession(voice = voiceName) }
-                        .onFailure { stopVoiceForeground() }
+                        .onFailure { stopVoiceForeground(preserveError = true) }
                 }
             }
         }
@@ -263,7 +263,7 @@ class HermesVoiceService : Service() {
         updateNotification(controller.state.value)
     }
 
-    fun stopVoiceForeground() {
+    fun stopVoiceForeground(preserveError: Boolean = false) {
         stateCollectorJob?.cancel()
         stateCollectorJob = null
 
@@ -272,7 +272,9 @@ class HermesVoiceService : Service() {
 
         val controller = VoiceServiceRuntimeRegistry.controller
         serviceScope.launch {
-            runCatching { controller?.stopSession("service_stopped") }
+            if (!preserveError) {
+                runCatching { controller?.stopSession("service_stopped") }
+            }
             runCatching { handle?.disconnect() }
         }
 

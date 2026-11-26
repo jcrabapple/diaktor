@@ -75,6 +75,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(uiState.activeProfileName, uiState.activeSessionId) {
+                app.activeVoiceProfile = uiState.activeProfileName
+                app.activeVoiceSessionId = uiState.activeSessionId ?: "live"
+            }
+
+            LaunchedEffect(Unit) {
+                app.voiceSessionController.state.collect { voiceState ->
+                    shellViewModel.updateVoiceState(voiceState)
+                }
+            }
+
             HermesTheme(
                 skin = uiState.activeSkin,
                 themeSource = settings.themeSource,
@@ -111,20 +122,12 @@ class MainActivity : ComponentActivity() {
                     onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
                     onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },
                     onToggleMute = {
-                        val nextMuted = !uiState.voiceState.isMuted
-                        shellViewModel.updateVoiceState(
-                            uiState.voiceState.copy(
-                                isMuted = nextMuted,
-                                phase = if (nextMuted) VoicePhase.MUTED else VoicePhase.LISTENING,
-                            )
-                        )
                         startService(
                             Intent(this, HermesVoiceService::class.java)
                                 .setAction(HermesVoiceService.ACTION_TOGGLE_MUTE)
                         )
                     },
                     onEndVoice = {
-                        shellViewModel.updateVoiceState(VoiceSessionState(phase = VoicePhase.IDLE))
                         shellViewModel.setDockState(LiveDockState.TEXT_COMPOSER)
                         startService(
                             Intent(this, HermesVoiceService::class.java)
@@ -132,7 +135,9 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onToggleInlineVoiceKeyboard = shellViewModel::toggleInlineVoiceKeyboard,
-                    onSelectAudioRoute = {},
+                    onSelectAudioRoute = { routeId ->
+                        app.voiceSessionController.selectAudioRoute(routeId)
+                    },
                     onOpenWorkspaceHub = shellViewModel::openWorkspaceHub,
                     onNavigateWorkspace = shellViewModel::navigateToWorkspace,
                     onToggleRightContextPane = shellViewModel::toggleRightContextPane,
@@ -196,6 +201,7 @@ class MainActivity : ComponentActivity() {
                             "Requested ${FlavorPushTransport.DISPLAY_NAME} distributor registration",
                         )
                     },
+                    onDismissVoiceBanner = shellViewModel::dismissVoiceDisconnectedBanner,
                 )
             }
         }
@@ -246,20 +252,21 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun startLiveVoiceForeground() {
+        val app = application as HermesApplication
         val sessionId = shellViewModel.uiState.value.activeSessionId ?: "live"
+        val profileName = shellViewModel.uiState.value.activeProfileName
         val displayName = shellViewModel.uiState.value.activeProfile?.displayName ?: "Hermes Voice"
+        app.activeVoiceProfile = profileName
+        app.activeVoiceSessionId = sessionId
+        app.ensureVoiceRuntimeAttached()
+        shellViewModel.dismissVoiceDisconnectedBanner()
+        shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE)
         val startIntent = Intent(this, HermesVoiceService::class.java).apply {
             action = HermesVoiceService.ACTION_START_VOICE
             putExtra(HermesVoiceService.EXTRA_SESSION_ID, sessionId)
             putExtra(HermesVoiceService.EXTRA_DISPLAY_NAME, displayName)
         }
         ContextCompat.startForegroundService(this, startIntent)
-        shellViewModel.updateVoiceState(
-            VoiceSessionState(
-                phase = VoicePhase.LISTENING,
-                startedAtMs = System.currentTimeMillis(),
-            )
-        )
     }
 
     private fun dispatchVoiceCurtainIntent(active: Boolean) {

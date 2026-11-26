@@ -1,18 +1,32 @@
 package com.hermes.android
 
 import android.app.Application
+import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.hermes.android.audio.VoiceSessionController
+import com.hermes.android.audio.bridge.HermesVoiceBridge
+import com.hermes.android.audio.bridge.JsonRpcGatewayVoiceAdapter
+import com.hermes.android.audio.bridge.VoiceBridgeSessionTarget
+import com.hermes.android.audio.pcm.AndroidAudioRecordCapture
+import com.hermes.android.audio.pcm.AndroidAudioTrackPlayback
+import com.hermes.android.audio.routing.AndroidAudioRouteController
+import com.hermes.android.audio.service.VoiceServiceRuntimeRegistry
+import com.hermes.android.audio.socket.GeminiLiveSocket
+import com.hermes.android.audio.socket.GeminiLiveTokenProvider
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
 import com.hermes.android.database.HermesDatabaseStore
 import com.hermes.android.protocol.client.HermesRestClient
+import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
+import com.hermes.android.protocol.model.GeminiLiveTokenRequest
 import com.hermes.android.protocol.model.MobilePushRegisterRequest
 import com.hermes.android.protocol.model.PushTransport
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
@@ -22,7 +36,6 @@ import com.hermes.android.security.AndroidKeystoreTokenStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 
 class HermesApplication : Application() {
 
@@ -47,6 +60,82 @@ class HermesApplication : Application() {
 
     val clipboardManager: ClipboardManager by lazy {
         getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+    }
+
+    @Volatile
+    var activeVoiceProfile: String = "default"
+
+    @Volatile
+    var activeVoiceSessionId: String = "live"
+
+    val voiceSessionController: VoiceSessionController by lazy {
+        val tokenProvider = GeminiLiveTokenProvider { resumptionHandle, voice ->
+            val server = database.serverDao().getActiveServer()
+                ?: database.serverDao().listServers().firstOrNull()
+                ?: throw IllegalStateException("No paired Hermes host. Pair a host first.")
+            val epEntity = database.serverDao().getEndpoints(server.serverId).firstOrNull()
+                ?: throw IllegalStateException("No endpoint configured for ${server.serverName}.")
+            val endpoint = EndpointDescriptor(
+                url = epEntity.url,
+                kind = EndpointKind(epEntity.kind),
+                spkiSha256 = epEntity.spkiSha256,
+            )
+            try {
+                restClient.mintGeminiLiveToken(
+                    serverId = server.serverId,
+                    endpoint = endpoint,
+                    request = GeminiLiveTokenRequest(
+                        resumptionHandle = resumptionHandle,
+                        voice = voice,
+                    ),
+                    profile = activeVoiceProfile,
+                    allowInsecureLan = epEntity.allowInsecureLan,
+                )
+            } catch (e: RestApiException) {
+                Log.w("HermesVoice", "Gemini Live token mint failed: HTTP ${e.statusCode}")
+                val friendly = when (e.statusCode) {
+                    404 -> "Gemini Live voice (/api/audio/gemini-live/token) is not enabled on this Hermes server yet."
+                    503 -> "GEMINI_API_KEY is not configured on your Hermes host for profile '$activeVoiceProfile'."
+                    else -> "Voice token request failed (HTTP ${e.statusCode})."
+                }
+                throw IllegalStateException(friendly, e)
+            }
+        }
+        val socket = GeminiLiveSocket(
+            scope = appScope,
+            tokenProvider = tokenProvider,
+        )
+        val bridge = HermesVoiceBridge(
+            gateway = JsonRpcGatewayVoiceAdapter(gatewayClient),
+            targetProvider = {
+                VoiceBridgeSessionTarget(
+                    sessionId = activeVoiceSessionId,
+                    profile = activeVoiceProfile,
+                )
+            },
+        )
+        VoiceSessionController(
+            scope = appScope,
+            socket = socket,
+            capture = AndroidAudioRecordCapture(),
+            playback = AndroidAudioTrackPlayback(),
+            routeController = AndroidAudioRouteController(this),
+            bridge = bridge,
+        )
+    }
+
+    fun ensureVoiceRuntimeAttached() {
+        VoiceServiceRuntimeRegistry.controller = voiceSessionController
+        VoiceServiceRuntimeRegistry.contentIntentFactory = { ctx ->
+            PendingIntent.getActivity(
+                ctx,
+                1001,
+                Intent(ctx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
     }
 
     suspend fun syncPushRegistrationIfPaired(endpointUrl: String): Result<String> {
@@ -87,6 +176,7 @@ class HermesApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { ensureVoiceRuntimeAttached() }
         publishVoiceStageShortcut()
     }
 
