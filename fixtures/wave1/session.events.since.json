@@ -1,0 +1,67 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 301,
+    "method": "session.events.since",
+    "params": {
+      "session_id": "local-a1b2c3d4e5f60718",
+      "last_sequence": 14,
+      "replay_epoch": "ep_9f8e7d6c5b4a"
+    }
+  },
+  "catch_up_response": {
+    "jsonrpc": "2.0",
+    "id": 301,
+    "result": {
+      "events": [
+        {
+          "type": "message.delta",
+          "session_id": "local-a1b2c3d4e5f60718",
+          "payload": {
+            "text": "You have two open PRs.",
+            "turn_id": "turn_1",
+            "segment": 0,
+            "offset": 0
+          },
+          "replay_epoch": "ep_9f8e7d6c5b4a",
+          "seq": 15,
+          "authority_epoch": 3,
+          "execution_generation": 4,
+          "admission_id": "adm_8899aabbccddeeff"
+        }
+      ],
+      "latest_seq": 15,
+      "last_sequence": 14,
+      "epoch": "ep_9f8e7d6c5b4a",
+      "replay_epoch": "ep_9f8e7d6c5b4a",
+      "truncated": false,
+      "snapshot_required": false,
+      "count": 1,
+      "open_requests": [
+        {
+          "id": "srq-1a2b3c4d5e6f",
+          "method": "sudo",
+          "params": {
+            "session_id": "local-a1b2c3d4e5f60718",
+            "command": "systemctl restart nginx"
+          }
+        }
+      ]
+    }
+  },
+  "snapshot_required_response": {
+    "jsonrpc": "2.0",
+    "id": 302,
+    "result": {
+      "events": [],
+      "latest_seq": 98,
+      "last_sequence": 5,
+      "epoch": "ep_9f8e7d6c5b4a",
+      "replay_epoch": "ep_9f8e7d6c5b4a",
+      "truncated": true,
+      "snapshot_required": true,
+      "count": 0,
+      "open_requests": []
+    }
+  }
+}

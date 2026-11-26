@@ -1,0 +1,54 @@
+{
+  "pair_request": {
+    "pair_code": "K7M9-P4Q2",
+    "device_name": "Pixel 9 Pro",
+    "platform": "android",
+    "app_version": "0.1.0"
+  },
+  "pair_response": {
+    "server_id": "0123456789abcdef0123456789abcdef",
+    "server_name": "aurora-host",
+    "device_id": "dev_a1b2c3d4e5f6",
+    "bearer_token": "hm_dev_a1b2c3d4e5f6_fixture_only_urlsafe_bearer_secret_00000000",
+    "default_profile": "default",
+    "profile_scope": "host",
+    "endpoints": [
+      {
+        "url": "https://hermes.tailnet.ts.net",
+        "kind": "tailscale"
+      },
+      {
+        "url": "https://192.168.1.50:9119",
+        "kind": "lan",
+        "spki_sha256": "SjgiCkgBIx66iAYCyiHF90zj31jVf4avQBq/6mNJ09E="
+      }
+    ]
+  },
+  "ws_ticket_response": {
+    "ticket": "wstick_fixture_only_single_use_30s_token_0001",
+    "ttl_seconds": 30
+  },
+  "ws_subprotocol_header": "hermes-gateway-v1, hermes-gateway-ticket.wstick_fixture_only_single_use_30s_token_0001",
+  "push_register_unifiedpush_request": {
+    "transport": "unifiedpush",
+    "endpoint": "https://ntfy.example.com/up_hermes_fixture_topic",
+    "p256dh": "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ",
+    "auth": "r5U3BlzZt5Hjmw9bm2Ve3A"
+  },
+  "push_register_fcm_request": {
+    "transport": "fcm",
+    "endpoint": "fcm_reg_token_fixture_example_0123456789abcdef",
+    "p256dh": "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ",
+    "auth": "r5U3BlzZt5Hjmw9bm2Ve3A"
+  },
+  "push_register_response": {
+    "ok": true,
+    "device_id": "dev_a1b2c3d4e5f6",
+    "transport": "unifiedpush"
+  },
+  "device_revoke_response": {
+    "ok": true,
+    "device_id": "dev_a1b2c3d4e5f6",
+    "revoked": true
+  }
+}

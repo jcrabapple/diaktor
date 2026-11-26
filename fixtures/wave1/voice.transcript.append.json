@@ -1,0 +1,51 @@
+{
+  "user_turn_request": {
+    "jsonrpc": "2.0",
+    "id": 101,
+    "method": "voice.transcript.append",
+    "params": {
+      "session_id": "local-a1b2c3d4e5f60718",
+      "client_turn_id": "vturn-0001-user",
+      "role": "user",
+      "text": "Check my open pull requests on hermes-agent.",
+      "timestamp": 1795663800.25,
+      "interrupted": false
+    }
+  },
+  "user_turn_response": {
+    "jsonrpc": "2.0",
+    "id": 101,
+    "result": {
+      "session_id": "local-a1b2c3d4e5f60718",
+      "client_turn_id": "vturn-0001-user",
+      "row_id": 41,
+      "deduplicated": false,
+      "revision": 7
+    }
+  },
+  "assistant_turn_request": {
+    "jsonrpc": "2.0",
+    "id": 102,
+    "method": "voice.transcript.append",
+    "params": {
+      "session_id": "local-a1b2c3d4e5f60718",
+      "profile": "work",
+      "client_turn_id": "vturn-0001-assistant",
+      "role": "assistant",
+      "text": "Let me check your open pull requests right now.",
+      "timestamp": 1795663802.5,
+      "interrupted": false
+    }
+  },
+  "deduplicated_retry_response": {
+    "jsonrpc": "2.0",
+    "id": 103,
+    "result": {
+      "session_id": "local-a1b2c3d4e5f60718",
+      "client_turn_id": "vturn-0001-user",
+      "row_id": 41,
+      "deduplicated": true,
+      "revision": 7
+    }
+  }
+}

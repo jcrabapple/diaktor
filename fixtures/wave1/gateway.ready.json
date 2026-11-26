@@ -1,0 +1,32 @@
+{
+  "jsonrpc": "2.0",
+  "method": "event",
+  "params": {
+    "type": "gateway.ready",
+    "session_id": "",
+    "payload": {
+      "skin": {
+        "name": "default",
+        "description": "Default Hermes palette",
+        "colors": {
+          "banner_title": "#FFD700",
+          "banner_accent": "#5CE1E6"
+        },
+        "light_colors": {},
+        "dark_colors": {},
+        "branding": {
+          "agent_name": "Hermes",
+          "prompt_symbol": "\u2695"
+        },
+        "banner_logo": "",
+        "banner_hero": "",
+        "tool_prefix": "\u250a",
+        "help_header": ""
+      },
+      "change_events": true,
+      "replay_epoch": "ep_9f8e7d6c5b4a",
+      "heartbeat": true,
+      "session_authority": true
+    }
+  }
+}

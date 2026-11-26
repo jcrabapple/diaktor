@@ -1,0 +1,32 @@
+{
+  "voice_delegation_request": {
+    "jsonrpc": "2.0",
+    "id": 201,
+    "method": "prompt.submit",
+    "params": {
+      "session_id": "local-a1b2c3d4e5f60718",
+      "submission_id": "sub_voice_0001",
+      "text": "List open pull requests in NousResearch/hermes-agent and summarize CI status.",
+      "surface": "voice-live",
+      "voice_context": "User: Check my open pull requests on hermes-agent.",
+      "interrupted": false,
+      "voice_turn": false
+    }
+  },
+  "voice_delegation_response": {
+    "jsonrpc": "2.0",
+    "id": 201,
+    "result": {
+      "admission_id": "adm_8899aabbccddeeff",
+      "ref": {
+        "profile_id": "/home/user/.hermes/profiles/work",
+        "session_id": "local-a1b2c3d4e5f60718"
+      },
+      "sequence": 12,
+      "status": "queued",
+      "outcome": null,
+      "authority_epoch": 3,
+      "execution_generation": null
+    }
+  }
+}
