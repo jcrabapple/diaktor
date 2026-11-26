@@ -16,4 +16,8 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "hermes-android"
-include(":app")
+include(
+    ":app",
+    ":core:protocol",
+    ":core:database",
+)

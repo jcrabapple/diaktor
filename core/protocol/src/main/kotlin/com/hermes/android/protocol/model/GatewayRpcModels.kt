@@ -1,0 +1,373 @@
+package com.hermes.android.protocol.model
+
+import java.math.BigDecimal
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+@Serializable
+data class SkinPayload(
+    val name: String = "",
+    val description: String = "",
+    val colors: Map<String, String> = emptyMap(),
+    @SerialName("light_colors") val lightColors: Map<String, String> = emptyMap(),
+    @SerialName("dark_colors") val darkColors: Map<String, String> = emptyMap(),
+    val branding: Map<String, String> = emptyMap(),
+    @SerialName("banner_logo") val bannerLogo: String = "",
+    @SerialName("banner_hero") val bannerHero: String = "",
+    @SerialName("tool_prefix") val toolPrefix: String = "",
+    @SerialName("help_header") val helpHeader: String = "",
+)
+
+@Serializable
+data class GatewayReadyPayload(
+    val skin: SkinPayload,
+    @SerialName("change_events") val changeEvents: Boolean,
+    @SerialName("replay_epoch") val replayEpoch: String,
+    val heartbeat: Boolean? = null,
+    @SerialName("session_authority") val sessionAuthority: Boolean? = null,
+)
+
+@Serializable
+data class ProfilesActivityPayload(
+    val profile: String,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("unread_count") val unreadCount: Int,
+    @SerialName("open_request_count") val openRequestCount: Int,
+    @SerialName("pending_request_kinds") val pendingRequestKinds: List<String> = emptyList(),
+)
+
+@Serializable
+data class ProfileCanonicalSession(
+    val id: String,
+    @SerialName("resolved_id") val resolvedId: String? = null,
+    @SerialName("root_title") val rootTitle: String = "",
+    val title: String = "",
+    val preview: String = "",
+    @SerialName("started_at") val startedAt: Double = 0.0,
+    @SerialName("last_active") val lastActive: Double = 0.0,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("live_message_count") val liveMessageCount: Int? = null,
+) {
+    /** Effective live session tip (`resolved_id` when served by canonical authority, else `id`). */
+    val effectiveSessionId: String
+        get() = resolvedId?.takeIf { it.isNotBlank() } ?: id
+}
+
+@Serializable
+data class ProfileWorkerSession(
+    val id: String,
+    val source: String = "",
+    val title: String = "",
+    @SerialName("last_active") val lastActive: Double = 0.0,
+)
+
+@Serializable
+data class ProfileRow(
+    val name: String,
+    val path: String = "",
+    @SerialName("is_default") val isDefault: Boolean = false,
+    val model: String? = null,
+    val provider: String? = null,
+    val description: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("skill_count") val skillCount: Int = 0,
+    @SerialName("previous_names") val previousNames: List<String> = emptyList(),
+    @SerialName("last_session") val lastSession: ProfileCanonicalSession? = null,
+    @SerialName("worker_session") val workerSession: ProfileWorkerSession? = null,
+    @SerialName("canonical_session") val canonicalSession: ProfileCanonicalSession? = null,
+    @SerialName("ui_meta_revisions") val uiMetaRevisions: Map<String, Int> = emptyMap(),
+    @SerialName("ui_meta") val uiMeta: JsonObject? = null,
+    @SerialName("has_avatar") val hasAvatar: Boolean = false,
+)
+
+@Serializable
+data class ProfilesListParams(
+    val profile: String? = null,
+    @SerialName("include_sessions") val includeSessions: Boolean = true,
+)
+
+@Serializable
+data class ProfilesListResult(
+    val profiles: List<ProfileRow> = emptyList(),
+    @SerialName("bot_mode_protocol") val botModeProtocol: Boolean = true,
+    @SerialName("install_id") val installId: String = "",
+)
+
+@Serializable
+enum class VoiceTranscriptRole {
+    @SerialName("user") USER,
+    @SerialName("assistant") ASSISTANT,
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+object PlainEpochSecondsSerializer : KSerializer<Double> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("PlainEpochSeconds", PrimitiveKind.DOUBLE)
+
+    override fun deserialize(decoder: Decoder): Double = decoder.decodeDouble()
+
+    override fun serialize(encoder: Encoder, value: Double) {
+        if (encoder is JsonEncoder) {
+            val plain = BigDecimal.valueOf(value).stripTrailingZeros().let { bd ->
+                if (bd.scale() < 0) bd.setScale(1).toPlainString() else bd.toPlainString()
+            }
+            encoder.encodeJsonElement(JsonUnquotedLiteral(plain))
+        } else {
+            encoder.encodeDouble(value)
+        }
+    }
+}
+
+@Serializable
+data class VoiceTranscriptAppendParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+    @SerialName("client_turn_id") val clientTurnId: String,
+    val role: VoiceTranscriptRole,
+    val text: String,
+    @Serializable(with = PlainEpochSecondsSerializer::class)
+    val timestamp: Double? = null,
+    val interrupted: Boolean? = null,
+) {
+    init {
+        require(CLIENT_TURN_ID_RE.matches(clientTurnId)) {
+            "clientTurnId must match ^[A-Za-z0-9._:-]{1,128}$"
+        }
+        val trimmedLen = text.trim().length
+        require(trimmedLen in 1..32_768) {
+            "Voice transcript text length after trim must be in 1..32768 (got $trimmedLen)"
+        }
+    }
+
+    companion object {
+        val CLIENT_TURN_ID_RE = Regex("""^[A-Za-z0-9._:-]{1,128}$""")
+    }
+}
+
+@Serializable
+data class VoiceTranscriptAppendResult(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("client_turn_id") val clientTurnId: String,
+    @SerialName("row_id") val rowId: Long,
+    val deduplicated: Boolean,
+    val revision: Int,
+)
+
+@Serializable
+data class CanonicalAttachment(
+    val path: String,
+    val mime: String,
+)
+
+@Serializable
+data class CanonicalTurnAuthor(
+    val id: String? = null,
+    val name: String? = null,
+    @SerialName("is_bot") val isBot: Boolean = false,
+    val origin: String? = null,
+)
+
+@Serializable
+data class CanonicalModelOverride(
+    val model: String,
+    val provider: String? = null,
+    val reasoning: String? = null,
+)
+
+/**
+ * Parameters for `prompt.submit`.
+ *
+ * Wave 1 NB4 note for Wave 3 `:core:audio`: server-side `dedupe_voice_context` strips lines
+ * matching any previously persisted `voice:%` turn in the session lineage; therefore Wave 3
+ * should pass only uncommitted spoken turns in [voiceContext] rather than repeating historical
+ * short utterances such as `"yes"` or `"continue"`.
+ */
+@Serializable
+data class PromptSubmitParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+    val text: String,
+    @SerialName("submission_id") val submissionId: String? = null,
+    @SerialName("input_id") val inputId: String? = null,
+    val queued: Boolean? = null,
+    val attachments: List<CanonicalAttachment>? = null,
+    val finite: Boolean? = null,
+    val unattended: Boolean? = null,
+    val surface: String? = null,
+    @SerialName("voice_context") val voiceContext: String? = null,
+    val interrupted: Boolean = false,
+    @SerialName("voice_turn") val voiceTurn: Boolean = false,
+    @SerialName("display_kind") val displayKind: String? = null,
+    @SerialName("title_preview") val titlePreview: String? = null,
+    @SerialName("turn_author") val turnAuthor: CanonicalTurnAuthor? = null,
+    @SerialName("api_text") val apiText: String? = null,
+    @SerialName("model_override") val modelOverride: CanonicalModelOverride? = null,
+    @SerialName("clarify_batch") val clarifyBatch: Boolean? = null,
+)
+
+@Serializable
+data class CanonicalSessionRef(
+    @SerialName("profile_id") val profileId: String,
+    @SerialName("session_id") val sessionId: String,
+)
+
+@Serializable
+enum class AdmissionState {
+    @SerialName("queued") QUEUED,
+    @SerialName("started") STARTED,
+    @SerialName("unknown") UNKNOWN,
+    @SerialName("terminal") TERMINAL,
+}
+
+@Serializable(with = PromptSubmitResultSerializer::class)
+sealed interface PromptSubmitResult {
+    @Serializable
+    data class AdmissionStatus(
+        @SerialName("admission_id") val admissionId: String,
+        val ref: CanonicalSessionRef,
+        val sequence: Int,
+        val status: AdmissionState = AdmissionState.UNKNOWN,
+        val outcome: String? = null,
+        @SerialName("authority_epoch") val authorityEpoch: Int,
+        @SerialName("execution_generation") val executionGeneration: Int? = null,
+    ) : PromptSubmitResult
+
+    @Serializable
+    data class VoiceStopped(
+        @SerialName("voice_stopped") val voiceStopped: Boolean = true,
+    ) : PromptSubmitResult
+}
+
+object PromptSubmitResultSerializer : KSerializer<PromptSubmitResult> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("PromptSubmitResult")
+
+    override fun deserialize(decoder: Decoder): PromptSubmitResult {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("PromptSubmitResult requires JsonDecoder")
+        val element = jsonDecoder.decodeJsonElement()
+        val obj = element as? JsonObject
+            ?: throw SerializationException("Expected JSON object for PromptSubmitResult")
+        val voiceStopped = (obj["voice_stopped"] as? JsonPrimitive)?.booleanOrNull
+        return if (voiceStopped == true) {
+            jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.VoiceStopped.serializer(), obj)
+        } else {
+            jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.AdmissionStatus.serializer(), obj)
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: PromptSubmitResult) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("PromptSubmitResult requires JsonEncoder")
+        when (value) {
+            is PromptSubmitResult.AdmissionStatus -> {
+                // AdmissionReceipt (canonical.py::AdmissionStatus) always serializes explicit null
+                // for required nullable `outcome` and `execution_generation` fields.
+                val statusJson = jsonEncoder.json.encodeToJsonElement(
+                    AdmissionState.serializer(),
+                    value.status,
+                )
+                val refJson = jsonEncoder.json.encodeToJsonElement(
+                    CanonicalSessionRef.serializer(),
+                    value.ref,
+                )
+                val obj = buildJsonObject {
+                    put("admission_id", value.admissionId)
+                    put("ref", refJson)
+                    put("sequence", value.sequence)
+                    put("status", statusJson)
+                    if (value.outcome != null) put("outcome", value.outcome) else put("outcome", JsonNull)
+                    put("authority_epoch", value.authorityEpoch)
+                    if (value.executionGeneration != null) {
+                        put("execution_generation", value.executionGeneration)
+                    } else {
+                        put("execution_generation", JsonNull)
+                    }
+                }
+                jsonEncoder.encodeJsonElement(obj)
+            }
+            is PromptSubmitResult.VoiceStopped ->
+                jsonEncoder.encodeSerializableValue(PromptSubmitResult.VoiceStopped.serializer(), value)
+        }
+    }
+}
+
+@Serializable
+data class SessionEventsSinceParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+    @SerialName("last_sequence") val lastSequence: Long = 0,
+    @SerialName("last_seen") val lastSeen: Long? = null,
+    @SerialName("replay_epoch") val replayEpoch: String? = null,
+)
+
+@Serializable
+data class OpenRequestEntry(
+    val id: String,
+    val method: String,
+    val params: JsonObject = JsonObject(emptyMap()),
+)
+
+@Serializable
+data class SessionEventsSinceResult(
+    val events: List<RawEventEnvelope> = emptyList(),
+    @SerialName("latest_seq") val latestSeq: Long,
+    @SerialName("last_sequence") val lastSequence: Long? = null,
+    val epoch: String,
+    @SerialName("replay_epoch") val replayEpoch: String? = null,
+    val truncated: Boolean,
+    @SerialName("snapshot_required") val snapshotRequired: Boolean = false,
+    val count: Int,
+    @SerialName("open_requests") val openRequests: List<OpenRequestEntry> = emptyList(),
+)
+
+@Serializable
+data class ClientIdentity(
+    val name: String = "hermes-android",
+    val version: String? = null,
+    val kind: String? = "mobile",
+)
+
+@Serializable
+data class ClientCapabilitiesParams(
+    @SerialName("server_requests") val serverRequests: Boolean? = null,
+    val client: ClientIdentity? = null,
+)
+
+@Serializable
+data class ClientCapabilitiesResult(
+    @SerialName("server_requests") val serverRequests: List<String> = emptyList(),
+    @SerialName("declines_not_shown") val declinesNotShown: Boolean = false,
+    @SerialName("canonical_clarify_batch") val canonicalClarifyBatch: Boolean = false,
+    @SerialName("client_activity") val clientActivity: Boolean = false,
+)
+
+@Serializable
+class EmptyParams
+
+@Serializable
+data class PingResult(
+    val pong: Boolean = true,
+)
+
+// Helper alias to preserve explicit null values in Map<String, JsonElement> where needed.
+typealias JsonMap = Map<String, JsonElement>
