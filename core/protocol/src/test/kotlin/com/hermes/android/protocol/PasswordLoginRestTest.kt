@@ -73,7 +73,10 @@ class PasswordLoginRestTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return when {
-                    path == "/api/auth/pair/password" -> MockResponse().setResponseCode(404)
+                    path == "/api/auth/pair/password" -> MockResponse()
+                        .setResponseCode(401)
+                        .addHeader("Content-Type", "application/json")
+                        .setBody("""{"error":"unauthenticated","detail":"Unauthorized","reason":"no_cookie","login_url":"/login"}""")
                     path == "/api/auth/providers" -> MockResponse()
                         .setResponseCode(200)
                         .addHeader("Content-Type", "application/json")

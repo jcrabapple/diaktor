@@ -191,7 +191,19 @@ class HermesRestClient(
                         val decoded = HermesJson.decodeFromString(MobilePairResponse.serializer(), directBody)
                         return@withScopedHttpClient PairOutcome.Success(decoded)
                     }
-                    401 -> return@withScopedHttpClient PairOutcome.InvalidOrExpiredCode("Invalid username or password.")
+                    401 -> {
+                        // On stock Hermes servers (without /api/auth/pair/password in PUBLIC_API_PATHS),
+                        // gated_auth_middleware intercepts unknown /api/* paths with HTTP 401
+                        // {"error":"unauthenticated","detail":"Unauthorized","reason":"no_cookie","login_url":...}
+                        // before FastAPI routing runs. Fall through to the stock RFC 8252 native flow!
+                        val isAuthGateBounce = directBody.contains("login_url", ignoreCase = true) ||
+                            directBody.contains("no_cookie", ignoreCase = true) ||
+                            directBody.contains("\"detail\":\"Unauthorized\"", ignoreCase = true) ||
+                            directBody.contains("\"detail\": \"Unauthorized\"", ignoreCase = true)
+                        if (!isAuthGateBounce) {
+                            return@withScopedHttpClient PairOutcome.InvalidOrExpiredCode("Invalid username or password.")
+                        }
+                    }
                     429 -> {
                         val retryAfter = directResp.headers[HttpHeaders.RetryAfter]
                             ?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 60
