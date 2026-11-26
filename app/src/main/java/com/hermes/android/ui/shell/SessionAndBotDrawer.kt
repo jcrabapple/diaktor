@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Memory
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -505,9 +507,30 @@ private fun ChatsTabBody(
             }
         }
 
-        // 2x3 Quick-Destination Control Plane Grid
+        // 2x4 Quick-Destination Control Plane Grid (Home, Kanban, Scheduled, Insights, Skills & MCP, Memory, Files & Git, Starmap)
         if (onNavigateWorkspace != null) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QuickDestTile(
+                        icon = Icons.Outlined.Home,
+                        label = "Home",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.HOME) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_HOME"),
+                    )
+                    QuickDestTile(
+                        icon = Icons.Outlined.ViewKanban,
+                        label = "Kanban",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.KANBAN) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_KANBAN"),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

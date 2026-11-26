@@ -67,6 +67,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.protocol.model.KanbanBoardSummary
+import com.hermes.android.protocol.model.KanbanColumnGroup
+import com.hermes.android.protocol.model.KanbanTaskDetailResponse
 import com.hermes.android.protocol.model.McpServerSummary
 import com.hermes.android.protocol.model.MemoryStatusResponse
 import com.hermes.android.protocol.model.MessagingPlatformSummary
@@ -86,8 +89,31 @@ import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
 import java.util.Locale
 
+data class KanbanUiState(
+    val boards: List<KanbanBoardSummary> = emptyList(),
+    val activeBoardSlug: String = "default",
+    val columns: List<KanbanColumnGroup> = emptyList(),
+    val assignees: List<String> = emptyList(),
+    val includeArchived: Boolean = false,
+    val selectedTaskDetail: KanbanTaskDetailResponse? = null,
+    val selectedTaskId: String? = null,
+    val isLoadingTaskDetail: Boolean = false,
+    val isLoading: Boolean = false,
+    val statusBanner: String? = null,
+) {
+    val allTasks: List<com.hermes.android.protocol.model.KanbanTaskSummary>
+        get() = columns.flatMap { it.tasks }
+    val attentionCount: Int
+        get() = allTasks.count { it.status == "blocked" || it.status == "review" }
+    val runningCount: Int
+        get() = allTasks.count { it.status == "running" }
+    val queuedCount: Int
+        get() = allTasks.count { it.status in setOf("ready", "todo", "scheduled", "triage") }
+}
+
 data class ControlPlaneUiState(
     val starmap: StarmapGraphResponse = StarmapGraphResponse(),
+    val kanban: KanbanUiState = KanbanUiState(),
     val cronJobs: List<CronJobSummary> = emptyList(),
     val skills: List<SkillSummary> = emptyList(),
     val mcpServers: List<McpServerSummary> = emptyList(),

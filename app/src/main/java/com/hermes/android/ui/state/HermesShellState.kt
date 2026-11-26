@@ -30,6 +30,8 @@ enum class WorkspaceDestination(
     val subtitle: String,
     val isSessionAttached: Boolean,
 ) {
+    HOME("Home", "Now board & bots", false),
+    KANBAN("Kanban", "Tasks & agent board", false),
     COMMAND_CENTER("Command Center", "Subagents & workers", true),
     FILES_GIT("Files & Git", "Workspace browser", true),
     ARTIFACTS("Artifacts & Diffs", "Outputs & patches", true),

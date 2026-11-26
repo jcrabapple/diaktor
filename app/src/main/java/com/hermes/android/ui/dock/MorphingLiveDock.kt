@@ -109,6 +109,7 @@ fun BottomLiveDockBar(
     onSelectCompletion: (CompletionItem) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onOpenModelPicker: (() -> Unit)? = null,
+    onOpenUsageModal: (() -> Unit)? = null,
     onSend: () -> Unit,
     onQueuePrompt: () -> Unit = onSend,
     onStopGenerating: () -> Unit,
@@ -140,6 +141,7 @@ fun BottomLiveDockBar(
                     ContextWindowProgressBar(
                         usedTokens = contextUsedTokens,
                         maxTokens = contextMaxTokens,
+                        onClick = onOpenUsageModal,
                     )
                 }
 

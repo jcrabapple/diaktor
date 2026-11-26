@@ -219,6 +219,18 @@ class MainActivity : ComponentActivity() {
                     onDrawerOpened = { shellViewModel.refreshRecentSessionsForActiveProfile() },
                     onOpenSkillDetail = shellViewModel::openSkillDetail,
                     onDismissSkillDetail = shellViewModel::dismissSkillDetail,
+                    onRefreshHome = shellViewModel::refreshHomeOverview,
+                    onRefreshKanban = { shellViewModel.refreshKanban() },
+                    onSelectKanbanBoard = shellViewModel::selectKanbanBoard,
+                    onToggleKanbanArchived = shellViewModel::toggleKanbanArchived,
+                    onOpenKanbanTask = shellViewModel::openKanbanTask,
+                    onDismissKanbanTask = shellViewModel::dismissKanbanTask,
+                    onCreateKanbanTask = shellViewModel::createKanbanTask,
+                    onMoveKanbanTaskStatus = shellViewModel::moveKanbanTaskStatus,
+                    onReassignKanbanTask = shellViewModel::reassignKanbanTask,
+                    onAddKanbanComment = shellViewModel::addKanbanComment,
+                    onReclaimKanbanTask = shellViewModel::reclaimKanbanTask,
+                    onDeleteKanbanTask = shellViewModel::deleteKanbanTask,
                 )
             }
         }

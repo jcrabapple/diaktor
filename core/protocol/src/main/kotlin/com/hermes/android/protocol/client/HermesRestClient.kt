@@ -37,6 +37,13 @@ import com.hermes.android.protocol.model.NativeTokenExchangeResponse
 import com.hermes.android.protocol.model.PluginHubResponse
 import com.hermes.android.protocol.model.SkillLockRequest
 import com.hermes.android.protocol.model.SkillSummary
+import com.hermes.android.protocol.model.KanbanBoardResponse
+import com.hermes.android.protocol.model.KanbanBoardsResponse
+import com.hermes.android.protocol.model.KanbanCommentRequest
+import com.hermes.android.protocol.model.KanbanCreateTaskRequest
+import com.hermes.android.protocol.model.KanbanPatchTaskRequest
+import com.hermes.android.protocol.model.KanbanTaskDetailResponse
+import com.hermes.android.protocol.model.KanbanTaskMutationResponse
 import com.hermes.android.protocol.model.SessionDeleteResponse
 import com.hermes.android.protocol.model.SessionDetailResponse
 import com.hermes.android.protocol.model.SessionListResponse
@@ -1101,6 +1108,174 @@ class HermesRestClient(
             query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
             allowInsecureLan = allowInsecureLan,
         ) { HermesJson.decodeFromString(SessionDeleteResponse.serializer(), it) }
+    }
+
+    // ── Hermes Kanban Plugin (/api/plugins/kanban/*) ────────────────────────
+
+    suspend fun getKanbanBoards(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): KanbanBoardsResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/plugins/kanban/boards",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(KanbanBoardsResponse.serializer(), it) }
+
+    suspend fun getKanbanBoard(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        boardSlug: String? = null,
+        includeArchived: Boolean = false,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): KanbanBoardResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/plugins/kanban/board",
+        query = buildList {
+            if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+            if (includeArchived) add("include_archived" to "true")
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(KanbanBoardResponse.serializer(), it) }
+
+    suspend fun getKanbanTaskDetail(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        taskId: String,
+        boardSlug: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): KanbanTaskDetailResponse {
+        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        return authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/kanban/tasks/$encoded",
+            query = buildList {
+                if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(KanbanTaskDetailResponse.serializer(), it) }
+    }
+
+    suspend fun createKanbanTask(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        request: KanbanCreateTaskRequest,
+        boardSlug: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): KanbanTaskMutationResponse {
+        val payload = HermesJson.encodeToString(KanbanCreateTaskRequest.serializer(), request)
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/kanban/tasks",
+            query = buildList {
+                if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(KanbanTaskMutationResponse.serializer(), it) }
+    }
+
+    suspend fun patchKanbanTask(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        taskId: String,
+        patch: KanbanPatchTaskRequest,
+        boardSlug: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): KanbanTaskMutationResponse {
+        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val payload = HermesJson.encodeToString(KanbanPatchTaskRequest.serializer(), patch)
+        return authenticatedPatch(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/kanban/tasks/$encoded",
+            query = buildList {
+                if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(KanbanTaskMutationResponse.serializer(), it) }
+    }
+
+    suspend fun deleteKanbanTask(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        taskId: String,
+        boardSlug: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        authenticatedDelete(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/kanban/tasks/$encoded",
+            query = buildList {
+                if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun addKanbanComment(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        taskId: String,
+        body: String,
+        boardSlug: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val payload = HermesJson.encodeToString(KanbanCommentRequest.serializer(), KanbanCommentRequest(body = body))
+        authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/kanban/tasks/$encoded/comments",
+            query = buildList {
+                if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun reclaimKanbanTask(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        taskId: String,
+        boardSlug: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/kanban/tasks/$encoded/reclaim",
+            query = buildList {
+                if (!boardSlug.isNullOrBlank()) add("board" to boardSlug)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            jsonBody = null,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
     }
 
     private suspend fun <T> authenticatedGet(

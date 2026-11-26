@@ -1579,6 +1579,8 @@ class HermesShellViewModel(
             )
         }
         when (destination) {
+            WorkspaceDestination.HOME -> refreshHomeOverview()
+            WorkspaceDestination.KANBAN -> refreshKanban()
             WorkspaceDestination.COMMAND_CENTER -> refreshCommandCenter()
             WorkspaceDestination.FILES_GIT -> refreshFilesAndGit()
             WorkspaceDestination.STARMAP -> refreshStarmap()
@@ -1588,6 +1590,306 @@ class HermesShellViewModel(
             WorkspaceDestination.CONNECTORS -> refreshConnectorsAndWebhooks()
             WorkspaceDestination.ANALYTICS -> refreshAnalytics()
             else -> Unit
+        }
+    }
+
+    // ── Console Home & Mobile Kanban Actions ────────────────────────────────
+
+    fun refreshHomeOverview() {
+        refreshKanban()
+        refreshCronJobs()
+        refreshRecentSessionsForActiveProfile()
+    }
+
+    fun refreshKanban(
+        boardSlug: String? = _uiState.value.controlPlane.kanban.activeBoardSlug.takeIf { it.isNotBlank() },
+        includeArchived: Boolean = _uiState.value.controlPlane.kanban.includeArchived,
+    ) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { st ->
+                st.copy(
+                    controlPlane = st.controlPlane.copy(
+                        kanban = st.controlPlane.kanban.copy(
+                            isLoading = true,
+                            statusBanner = null,
+                            includeArchived = includeArchived,
+                        )
+                    )
+                )
+            }
+            val boardsResp = runCatching {
+                restClient.getKanbanBoards(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorKanban", "getKanbanBoards failed: ${err.message}")
+            }.getOrNull()
+            val resolvedSlug = boardSlug ?: boardsResp?.current ?: "default"
+            val boardResult = runCatching {
+                restClient.getKanbanBoard(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    boardSlug = resolvedSlug,
+                    includeArchived = includeArchived,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }
+            boardResult.onSuccess { board ->
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(
+                                boards = boardsResp?.boards ?: st.controlPlane.kanban.boards,
+                                activeBoardSlug = resolvedSlug,
+                                columns = board.columns,
+                                assignees = board.assignees,
+                                includeArchived = includeArchived,
+                                isLoading = false,
+                                statusBanner = null,
+                            )
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorKanban", "getKanbanBoard($resolvedSlug) failed: ${err.message}", err)
+                val friendly = if (err.message.orEmpty().contains("404")) {
+                    "Kanban plugin is not enabled on this Hermes server."
+                } else {
+                    "Could not load Kanban board: ${err.message.orEmpty().take(80)}"
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(
+                                boards = boardsResp?.boards ?: st.controlPlane.kanban.boards,
+                                isLoading = false,
+                                statusBanner = friendly,
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectKanbanBoard(slug: String) {
+        _uiState.update { st ->
+            st.copy(controlPlane = st.controlPlane.copy(kanban = st.controlPlane.kanban.copy(activeBoardSlug = slug)))
+        }
+        refreshKanban(boardSlug = slug)
+    }
+
+    fun toggleKanbanArchived() {
+        val next = !_uiState.value.controlPlane.kanban.includeArchived
+        refreshKanban(includeArchived = next)
+    }
+
+    fun openKanbanTask(taskId: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            val previewTask = _uiState.value.controlPlane.kanban.allTasks.firstOrNull { it.id == taskId }
+            _uiState.update { st ->
+                st.copy(
+                    controlPlane = st.controlPlane.copy(
+                        kanban = st.controlPlane.kanban.copy(
+                            selectedTaskId = taskId,
+                            selectedTaskDetail = previewTask?.let {
+                                com.hermes.android.protocol.model.KanbanTaskDetailResponse(task = it)
+                            },
+                            isLoadingTaskDetail = true,
+                        )
+                    )
+                )
+            }
+            runCatching {
+                restClient.getKanbanTaskDetail(ctx.serverId, ctx.endpoint, taskId, boardSlug, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { detail ->
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(
+                                selectedTaskDetail = detail,
+                                isLoadingTaskDetail = false,
+                            )
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorKanban", "getKanbanTaskDetail($taskId) failed: ${err.message}")
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(isLoadingTaskDetail = false)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissKanbanTask() {
+        _uiState.update { st ->
+            st.copy(
+                controlPlane = st.controlPlane.copy(
+                    kanban = st.controlPlane.kanban.copy(
+                        selectedTaskId = null,
+                        selectedTaskDetail = null,
+                        isLoadingTaskDetail = false,
+                    )
+                )
+            )
+        }
+    }
+
+    fun createKanbanTask(
+        title: String,
+        body: String?,
+        assignee: String?,
+        priority: Int,
+        triage: Boolean,
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            runCatching {
+                restClient.createKanbanTask(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    request = com.hermes.android.protocol.model.KanbanCreateTaskRequest(
+                        title = cleanTitle,
+                        body = body?.trim()?.takeIf { it.isNotEmpty() },
+                        assignee = assignee?.trim()?.takeIf { it.isNotEmpty() },
+                        priority = priority,
+                        triage = triage,
+                    ),
+                    boardSlug = boardSlug,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess { res ->
+                refreshKanban(boardSlug = boardSlug)
+                res.warning?.takeIf { it.isNotBlank() }?.let { warn ->
+                    _uiState.update { st ->
+                        st.copy(controlPlane = st.controlPlane.copy(kanban = st.controlPlane.kanban.copy(statusBanner = warn)))
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(statusBanner = "Create task failed: ${err.message.orEmpty().take(70)}")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun moveKanbanTaskStatus(taskId: String, newStatus: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            runCatching {
+                restClient.patchKanbanTask(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    taskId = taskId,
+                    patch = com.hermes.android.protocol.model.KanbanPatchTaskRequest(status = newStatus),
+                    boardSlug = boardSlug,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess {
+                refreshKanban(boardSlug = boardSlug)
+                if (_uiState.value.controlPlane.kanban.selectedTaskId == taskId) {
+                    openKanbanTask(taskId)
+                }
+            }.onFailure { err ->
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(statusBanner = "Move failed: ${err.message.orEmpty().take(80)}")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun reassignKanbanTask(taskId: String, assignee: String?) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            runCatching {
+                restClient.patchKanbanTask(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    taskId = taskId,
+                    patch = com.hermes.android.protocol.model.KanbanPatchTaskRequest(assignee = assignee.orEmpty()),
+                    boardSlug = boardSlug,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess {
+                refreshKanban(boardSlug = boardSlug)
+                if (_uiState.value.controlPlane.kanban.selectedTaskId == taskId) {
+                    openKanbanTask(taskId)
+                }
+            }
+        }
+    }
+
+    fun addKanbanComment(taskId: String, body: String) {
+        val clean = body.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            runCatching {
+                restClient.addKanbanComment(ctx.serverId, ctx.endpoint, taskId, clean, boardSlug, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                openKanbanTask(taskId)
+                refreshKanban(boardSlug = boardSlug)
+            }
+        }
+    }
+
+    fun reclaimKanbanTask(taskId: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            runCatching {
+                restClient.reclaimKanbanTask(ctx.serverId, ctx.endpoint, taskId, boardSlug, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                refreshKanban(boardSlug = boardSlug)
+                if (_uiState.value.controlPlane.kanban.selectedTaskId == taskId) {
+                    openKanbanTask(taskId)
+                }
+            }
+        }
+    }
+
+    fun deleteKanbanTask(taskId: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val boardSlug = _uiState.value.controlPlane.kanban.activeBoardSlug
+            dismissKanbanTask()
+            runCatching {
+                restClient.deleteKanbanTask(ctx.serverId, ctx.endpoint, taskId, boardSlug, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                refreshKanban(boardSlug = boardSlug)
+            }.onFailure { err ->
+                _uiState.update { st ->
+                    st.copy(
+                        controlPlane = st.controlPlane.copy(
+                            kanban = st.controlPlane.kanban.copy(statusBanner = "Delete failed: ${err.message.orEmpty().take(70)}")
+                        )
+                    )
+                }
+            }
         }
     }
 

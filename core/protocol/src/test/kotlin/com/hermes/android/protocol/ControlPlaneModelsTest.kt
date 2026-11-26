@@ -1,6 +1,9 @@
 package com.hermes.android.protocol
 
 import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.protocol.model.KanbanBoardResponse
+import com.hermes.android.protocol.model.KanbanBoardsResponse
+import com.hermes.android.protocol.model.KanbanTaskDetailResponse
 import com.hermes.android.protocol.model.McpServersResponse
 import com.hermes.android.protocol.model.MemoryStatusResponse
 import com.hermes.android.protocol.model.PluginHubResponse
@@ -139,5 +142,89 @@ class ControlPlaneModelsTest {
         assertTrue(list.items[0].pinned)
         assertFalse(list.items[0].archived)
         assertTrue(list.items[0].unread)
+    }
+
+    @Test
+    fun decodesRealHermesKanbanBoardsBoardAndTaskDetailPayloads() {
+        val boardsRaw = """
+            {
+              "boards": [
+                {
+                  "slug": "default",
+                  "name": "Home Ops",
+                  "description": "Default kanban board",
+                  "is_current": true,
+                  "total": 4,
+                  "counts": {"ready": 1, "running": 1, "review": 1, "done": 1}
+                }
+              ],
+              "current": "default"
+            }
+        """.trimIndent()
+        val boards = HermesJson.decodeFromString(KanbanBoardsResponse.serializer(), boardsRaw)
+        assertEquals(1, boards.boards.size)
+        assertEquals("Home Ops", boards.boards[0].effectiveName)
+        assertEquals("default", boards.current)
+
+        val boardRaw = """
+            {
+              "columns": [
+                {
+                  "name": "review",
+                  "tasks": [
+                    {
+                      "id": "task-101",
+                      "title": "Audit backup retention",
+                      "status": "review",
+                      "priority": 1,
+                      "assignee": "default",
+                      "latest_summary": "Pruned 12 stale snapshots",
+                      "progress": {"done": 2, "total": 3},
+                      "comment_count": 2,
+                      "link_counts": {"parents": 0, "children": 1},
+                      "warnings": {"count": 1, "highest_severity": "warn"}
+                    }
+                  ]
+                }
+              ],
+              "tenants": ["default"],
+              "assignees": ["default", "voice"],
+              "latest_event_id": 42,
+              "now": 1764178800
+            }
+        """.trimIndent()
+        val board = HermesJson.decodeFromString(KanbanBoardResponse.serializer(), boardRaw)
+        assertEquals(42L, board.latestEventId)
+        assertEquals(1, board.columns.size)
+        assertEquals("review", board.columns[0].name)
+        assertEquals("task-101", board.columns[0].tasks[0].id)
+        assertEquals(2, board.columns[0].tasks[0].progress?.done)
+        assertEquals(1, board.columns[0].tasks[0].linkCounts?.children)
+        assertEquals(1, board.columns[0].tasks[0].warnings?.count)
+
+        val detailRaw = """
+            {
+              "task": {
+                "id": "task-101",
+                "title": "Audit backup retention",
+                "status": "review",
+                "priority": 1,
+                "assignee": "default",
+                "latest_summary": "Pruned 12 stale snapshots",
+                "body": "## Plan\n- Check ZFS pool\n- Verify restic"
+              },
+              "comments": [
+                {"id": 1, "task_id": "task-101", "author": "default", "body": "Ready for final review", "created_at": 1764178700}
+              ],
+              "runs": [
+                {"id": 10, "task_id": "task-101", "status": "completed", "outcome": "ok", "started_at": 1764178600, "summary": "Checked snapshots"}
+              ]
+            }
+        """.trimIndent()
+        val detail = HermesJson.decodeFromString(KanbanTaskDetailResponse.serializer(), detailRaw)
+        assertEquals("task-101", detail.task?.id)
+        assertEquals(1, detail.comments.size)
+        assertEquals("Ready for final review", detail.comments[0].body)
+        assertEquals(1, detail.runs.size)
     }
 }

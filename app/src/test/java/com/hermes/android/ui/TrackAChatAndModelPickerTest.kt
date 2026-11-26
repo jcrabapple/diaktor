@@ -18,9 +18,17 @@ import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.database.entity.TimelineItemEntity
+import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.protocol.model.KanbanBoardSummary
+import com.hermes.android.protocol.model.KanbanColumnGroup
+import com.hermes.android.protocol.model.KanbanTaskDetailResponse
+import com.hermes.android.protocol.model.KanbanTaskSummary
 import com.hermes.android.ui.chat.MarkdownBlock
 import com.hermes.android.ui.chat.parseMarkdownBlocks
 import com.hermes.android.ui.chat.splitInlineThinking
+import com.hermes.android.ui.controlplane.ConsoleHomeScreen
+import com.hermes.android.ui.controlplane.KanbanScreen
+import com.hermes.android.ui.controlplane.KanbanUiState
 import com.hermes.android.ui.dock.BottomLiveDockBar
 import com.hermes.android.ui.dock.ModelPickerBottomSheet
 import com.hermes.android.ui.shell.InstrumentDeckShell
@@ -536,5 +544,174 @@ class TrackAChatAndModelPickerTest {
         composeRule.onNodeWithTag("delete_active_chat_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("confirm_delete_active_chat_button").performClick()
         assertEquals("s-chat", deletedId)
+    }
+
+    @Test
+    fun kanbanScreenRendersListAndBoardModesOpensDetailSheetAndCreateSheet() {
+        var movedPair: Pair<String, String>? = null
+        val reviewTask = KanbanTaskSummary(
+            id = "t-review",
+            title = "Approve NAS prune script",
+            status = "review",
+            priority = 1,
+            assignee = "default",
+            latestSummary = "Ready for review",
+        )
+        val runningTask = KanbanTaskSummary(
+            id = "t-run",
+            title = "Index weekly notes",
+            status = "running",
+            priority = 2,
+            assignee = "voice",
+        )
+        val readyTask = KanbanTaskSummary(
+            id = "t-ready",
+            title = "Rotate backup key",
+            status = "ready",
+            priority = 3,
+            assignee = "default",
+        )
+        var kanbanState by mutableStateOf(
+            KanbanUiState(
+                boards = listOf(KanbanBoardSummary(slug = "default", name = "Home Ops", total = 3)),
+                activeBoardSlug = "default",
+                assignees = listOf("default", "voice"),
+                columns = listOf(
+                    KanbanColumnGroup(name = "review", tasks = listOf(reviewTask)),
+                    KanbanColumnGroup(name = "running", tasks = listOf(runningTask)),
+                    KanbanColumnGroup(name = "ready", tasks = listOf(readyTask)),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                KanbanScreen(
+                    state = kanbanState,
+                    availableProfiles = listOf("default", "voice"),
+                    onRefresh = {},
+                    onSelectBoard = {},
+                    onToggleArchived = {},
+                    onOpenTask = { id ->
+                        if (id == "t-review") {
+                            kanbanState = kanbanState.copy(
+                                selectedTaskId = id,
+                                selectedTaskDetail = KanbanTaskDetailResponse(task = reviewTask),
+                            )
+                        }
+                    },
+                    onDismissTask = {
+                        kanbanState = kanbanState.copy(selectedTaskId = null, selectedTaskDetail = null)
+                    },
+                    onCreateTask = { _, _, _, _, _ -> },
+                    onMoveTaskStatus = { id, status -> movedPair = id to status },
+                    onReassignTask = { _, _ -> },
+                    onAddComment = { _, _ -> },
+                    onReclaimTask = {},
+                    onDeleteTask = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // List view semantic sections
+        composeRule.onNodeWithTag("kanban_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("kanban_list_view").assertIsDisplayed()
+        composeRule.onNodeWithText("NEEDS YOUR ATTENTION").assertIsDisplayed()
+        composeRule.onNodeWithText("WORKING NOW").assertIsDisplayed()
+        composeRule.onNodeWithText("QUEUED").assertIsDisplayed()
+        composeRule.onNodeWithText("Approve NAS prune script").assertIsDisplayed()
+
+        // Open task detail sheet & trigger 1-tap workflow move
+        composeRule.onNodeWithTag("kanban_task_t-review").performClick()
+        composeRule.onNodeWithTag("kanban_task_detail_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("kanban_move_done").performClick()
+        assertEquals("t-review" to "done", movedPair)
+
+        // Dismiss detail sheet, switch to Board mode, verify peeking columns
+        kanbanState = kanbanState.copy(selectedTaskId = null, selectedTaskDetail = null)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("kanban_tab_board").performClick()
+        composeRule.onNodeWithTag("kanban_board_view").assertIsDisplayed()
+        composeRule.onNodeWithTag("kanban_board_card_t-review").assertIsDisplayed()
+
+        // Open Create Task sheet
+        composeRule.onNodeWithTag("kanban_add_task_button").performClick()
+        composeRule.onNodeWithTag("kanban_create_task_sheet").assertIsDisplayed()
+    }
+
+    @Test
+    fun consoleHomeScreenRendersNowBotsKanbanAndCronBentoCards() {
+        var navigatedDest: WorkspaceDestination? = null
+        var newChatClicked = false
+        val profiles = listOf(
+            ProfileEntity(serverId = "s1", name = "default", displayName = "Default", model = "claude-sonnet-4"),
+            ProfileEntity(serverId = "s1", name = "voice", displayName = "Voice Ops", model = "gpt-5"),
+        )
+        val runningSession = SessionEntity(
+            serverId = "s1",
+            profileName = "default",
+            sessionId = "sess-live",
+            storedSessionId = "sess-live",
+            title = "Checking docker health",
+            isRunning = true,
+            startedAt = 1000L,
+            lastActiveAt = System.currentTimeMillis(),
+        )
+        val kanban = KanbanUiState(
+            columns = listOf(
+                KanbanColumnGroup(
+                    name = "running",
+                    tasks = listOf(KanbanTaskSummary(id = "t1", title = "Sync feeds", status = "running")),
+                ),
+                KanbanColumnGroup(
+                    name = "review",
+                    tasks = listOf(KanbanTaskSummary(id = "t2", title = "Verify backups", status = "review")),
+                ),
+            ),
+        )
+        val crons = listOf(
+            CronJobSummary(
+                id = "c1",
+                name = "Morning Digest",
+                scheduleDisplay = "07:00 daily",
+                enabled = true,
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                ConsoleHomeScreen(
+                    serverName = "homelab",
+                    isOnline = true,
+                    activeProfileName = "default",
+                    profiles = profiles,
+                    sessions = listOf(runningSession),
+                    kanban = kanban,
+                    cronJobs = crons,
+                    pendingApprovalCount = 0,
+                    onRefresh = {},
+                    onOpenSession = {},
+                    onOpenBotChat = {},
+                    onOpenDestination = { navigatedDest = it },
+                    onNewChat = { newChatClicked = true },
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("console_home_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("console_home_now_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("console_home_kanban_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("console_home_cron_card").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("console_home_kanban_card").performClick()
+        assertEquals(WorkspaceDestination.KANBAN, navigatedDest)
+
+        composeRule.onNodeWithTag("console_home_cron_card").performClick()
+        assertEquals(WorkspaceDestination.CRON, navigatedDest)
+
+        composeRule.onNodeWithTag("console_home_new_chat_button").performClick()
+        assertTrue(newChatClicked)
     }
 }

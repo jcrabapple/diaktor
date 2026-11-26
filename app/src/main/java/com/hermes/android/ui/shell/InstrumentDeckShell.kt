@@ -61,7 +61,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -82,7 +85,9 @@ import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.ui.controlplane.AnalyticsScreen
 import com.hermes.android.ui.controlplane.ConnectorsAndWebhooksScreen
+import com.hermes.android.ui.controlplane.ConsoleHomeScreen
 import com.hermes.android.ui.controlplane.CronJobsScreen
+import com.hermes.android.ui.controlplane.KanbanScreen
 import com.hermes.android.ui.controlplane.MemoryScreen
 import com.hermes.android.ui.controlplane.SearchableSettingsScreen
 import com.hermes.android.ui.controlplane.SkillsMcpPluginsScreen
@@ -107,6 +112,8 @@ import com.hermes.android.ui.workspace.CommandCenterScreen
 import com.hermes.android.ui.workspace.FilesAndGitScreen
 import com.hermes.android.ui.workspace.TerminalOutputScreen
 import com.hermes.android.ui.workspace.UnifiedDiffSheet
+import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -208,6 +215,18 @@ fun InstrumentDeckShell(
     onDrawerOpened: (() -> Unit)? = null,
     onOpenSkillDetail: ((String) -> Unit)? = null,
     onDismissSkillDetail: (() -> Unit)? = null,
+    onRefreshHome: () -> Unit = {},
+    onRefreshKanban: () -> Unit = {},
+    onSelectKanbanBoard: (String) -> Unit = {},
+    onToggleKanbanArchived: () -> Unit = {},
+    onOpenKanbanTask: (String) -> Unit = {},
+    onDismissKanbanTask: () -> Unit = {},
+    onCreateKanbanTask: (String, String?, String?, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onMoveKanbanTaskStatus: (String, String) -> Unit = { _, _ -> },
+    onReassignKanbanTask: (String, String?) -> Unit = { _, _ -> },
+    onAddKanbanComment: (String, String) -> Unit = { _, _ -> },
+    onReclaimKanbanTask: (String) -> Unit = {},
+    onDeleteKanbanTask: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -412,6 +431,53 @@ fun InstrumentDeckShell(
                                 onSelectDestination = { dest -> onNavigateWorkspace(dest) },
                                 onDismiss = { onOpenWorkspaceHub(false) },
                                 modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.HOME -> {
+                            ConsoleHomeScreen(
+                                serverName = state.activeServer?.serverName ?: "Hermes",
+                                isOnline = state.connectionState is ConnectionState.Connected,
+                                activeProfileName = state.activeProfileName,
+                                profiles = state.profiles,
+                                sessions = state.sessions,
+                                kanban = state.controlPlane.kanban,
+                                cronJobs = state.controlPlane.cronJobs,
+                                pendingApprovalCount = state.totalCrossProfileOpenRequests,
+                                onRefresh = onRefreshHome,
+                                onOpenSession = { sid ->
+                                    onSelectSession(sid)
+                                    onNavigateWorkspace(null)
+                                },
+                                onOpenBotChat = { profile ->
+                                    onOpenBotChat(profile)
+                                    onNavigateWorkspace(null)
+                                },
+                                onOpenDestination = { dest -> onNavigateWorkspace(dest) },
+                                onNewChat = {
+                                    onNewChat()
+                                    onNavigateWorkspace(null)
+                                },
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.KANBAN -> {
+                            KanbanScreen(
+                                state = state.controlPlane.kanban,
+                                availableProfiles = state.profiles.map { it.name },
+                                onRefresh = onRefreshKanban,
+                                onSelectBoard = onSelectKanbanBoard,
+                                onToggleArchived = onToggleKanbanArchived,
+                                onOpenTask = onOpenKanbanTask,
+                                onDismissTask = onDismissKanbanTask,
+                                onCreateTask = onCreateKanbanTask,
+                                onMoveTaskStatus = onMoveKanbanTaskStatus,
+                                onReassignTask = onReassignKanbanTask,
+                                onAddComment = onAddKanbanComment,
+                                onReclaimTask = onReclaimKanbanTask,
+                                onDeleteTask = onDeleteKanbanTask,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                         state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS -> {
@@ -678,6 +744,7 @@ fun InstrumentDeckShell(
                         onSelectCompletion = onSelectCompletion,
                         onRemoveAttachment = onRemoveAttachment,
                         onOpenModelPicker = onOpenModelPicker,
+                        onOpenUsageModal = onOpenUsageModal,
                         onSend = onSendDraft,
                         onQueuePrompt = onQueuePrompt,
                         onStopGenerating = onStopGenerating,
@@ -973,6 +1040,44 @@ private fun InstrumentDeckTopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+                if (state.isGenerating && state.activeWorkspaceDestination == null) {
+                    var elapsedSec by remember { mutableLongStateOf(0L) }
+                    LaunchedEffect(state.isGenerating) {
+                        elapsedSec = 0L
+                        while (true) {
+                            delay(1000L)
+                            elapsedSec += 1L
+                        }
+                    }
+                    val mins = elapsedSec / 60L
+                    val secs = elapsedSec % 60L
+                    Surface(
+                        color = cs.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("top_bar_live_timer_pill"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.primary),
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%d:%02d", mins, secs),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
                 if (state.contextPaneState.activeSubagentCount > 0) {

@@ -536,3 +536,140 @@ data class SessionListResponse(
     val items: List<SessionListItem>
         get() = if (sessions.isNotEmpty()) sessions else data
 }
+
+// ── Hermes Kanban Plugin (/api/plugins/kanban/*) ────────────────────────────
+
+@Serializable
+data class KanbanBoardSummary(
+    val slug: String = "default",
+    val name: String = "",
+    val description: String? = null,
+    @SerialName("is_current") val isCurrent: Boolean = false,
+    val total: Int = 0,
+    val counts: Map<String, Int> = emptyMap(),
+    @SerialName("project_name") val projectName: String? = null,
+) {
+    val effectiveName: String
+        get() = name.ifBlank { slug.replaceFirstChar { it.uppercase() } }
+}
+
+@Serializable
+data class KanbanBoardsResponse(
+    val boards: List<KanbanBoardSummary> = emptyList(),
+    val current: String = "default",
+)
+
+@Serializable
+data class KanbanTaskProgress(
+    val done: Int = 0,
+    val total: Int = 0,
+)
+
+@Serializable
+data class KanbanLinkCounts(
+    val parents: Int = 0,
+    val children: Int = 0,
+)
+
+@Serializable
+data class KanbanTaskWarnings(
+    val count: Int = 0,
+    @SerialName("highest_severity") val highestSeverity: String? = null,
+)
+
+@Serializable
+data class KanbanTaskSummary(
+    val id: String = "",
+    val title: String = "",
+    val body: String? = null,
+    val assignee: String? = null,
+    val status: String = "todo",
+    val priority: Int = 0,
+    @SerialName("created_by") val createdBy: String? = null,
+    @SerialName("created_at") val createdAt: Long? = null,
+    @SerialName("started_at") val startedAt: Long? = null,
+    @SerialName("completed_at") val completedAt: Long? = null,
+    @SerialName("current_run_started_at") val currentRunStartedAt: Long? = null,
+    @SerialName("latest_summary") val latestSummary: String? = null,
+    val result: String? = null,
+    @SerialName("last_failure_error") val lastFailureError: String? = null,
+    @SerialName("block_kind") val blockKind: String? = null,
+    @SerialName("comment_count") val commentCount: Int = 0,
+    val progress: KanbanTaskProgress? = null,
+    @SerialName("link_counts") val linkCounts: KanbanLinkCounts? = null,
+    val warnings: KanbanTaskWarnings? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+)
+
+@Serializable
+data class KanbanColumnGroup(
+    val name: String = "",
+    val tasks: List<KanbanTaskSummary> = emptyList(),
+)
+
+@Serializable
+data class KanbanBoardResponse(
+    val columns: List<KanbanColumnGroup> = emptyList(),
+    val tenants: List<String> = emptyList(),
+    val assignees: List<String> = emptyList(),
+    @SerialName("latest_event_id") val latestEventId: Long = 0L,
+    val now: Long = 0L,
+)
+
+@Serializable
+data class KanbanComment(
+    val id: Long = 0L,
+    @SerialName("task_id") val taskId: String = "",
+    val author: String = "",
+    val body: String = "",
+    @SerialName("created_at") val createdAt: Long? = null,
+)
+
+@Serializable
+data class KanbanRunSummary(
+    val id: Long = 0L,
+    @SerialName("task_id") val taskId: String = "",
+    val status: String? = null,
+    val outcome: String? = null,
+    @SerialName("started_at") val startedAt: Long? = null,
+    @SerialName("finished_at") val finishedAt: Long? = null,
+    val summary: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class KanbanTaskDetailResponse(
+    val task: KanbanTaskSummary? = null,
+    val comments: List<KanbanComment> = emptyList(),
+    val runs: List<KanbanRunSummary> = emptyList(),
+)
+
+@Serializable
+data class KanbanCreateTaskRequest(
+    val title: String,
+    val body: String? = null,
+    val assignee: String? = null,
+    val priority: Int = 0,
+    val triage: Boolean = false,
+)
+
+@Serializable
+data class KanbanPatchTaskRequest(
+    val status: String? = null,
+    val assignee: String? = null,
+    val priority: Int? = null,
+    val title: String? = null,
+    val body: String? = null,
+)
+
+@Serializable
+data class KanbanCommentRequest(
+    val body: String,
+    val author: String = "diaktor",
+)
+
+@Serializable
+data class KanbanTaskMutationResponse(
+    val task: KanbanTaskSummary? = null,
+    val warning: String? = null,
+)

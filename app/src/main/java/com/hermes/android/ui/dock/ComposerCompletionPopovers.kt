@@ -164,6 +164,7 @@ fun ComposerCompletionPopover(
 fun ContextWindowProgressBar(
     usedTokens: Long,
     maxTokens: Long,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (maxTokens <= 0L) return
@@ -179,6 +180,13 @@ fun ContextWindowProgressBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .testTag("context_window_bar"),
         verticalArrangement = Arrangement.spacedBy(3.dp),
