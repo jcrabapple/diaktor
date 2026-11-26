@@ -1,9 +1,11 @@
 package com.hermes.android.ui.shell
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,33 +19,69 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CallSplit
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.chat.MarkdownContent
+import com.hermes.android.ui.chat.splitInlineThinking
 import com.hermes.android.ui.state.GoneSessionRescue
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
+import java.util.Locale
+import kotlinx.coroutines.delay
 
 @Composable
 fun ConnectionStatusStrip(
@@ -175,14 +213,53 @@ fun ConnectionStatusStrip(
     }
 }
 
+private sealed interface GroupedTimelineRow {
+    val key: String
+
+    data class SingleItem(val item: TimelineItemEntity) : GroupedTimelineRow {
+        override val key: String get() = item.itemId
+    }
+
+    data class ToolBurst(
+        override val key: String,
+        val tools: List<TimelineItemEntity>,
+    ) : GroupedTimelineRow
+}
+
+private fun groupTimelineItems(items: List<TimelineItemEntity>): List<GroupedTimelineRow> {
+    val result = mutableListOf<GroupedTimelineRow>()
+    var i = 0
+    while (i < items.size) {
+        val item = items[i]
+        val isCompletedTool = (item.itemKind == "tool_call" || item.role == "tool") && item.status != "streaming"
+        if (isCompletedTool) {
+            val burst = mutableListOf<TimelineItemEntity>()
+            while (i < items.size) {
+                val cur = items[i]
+                if ((cur.itemKind == "tool_call" || cur.role == "tool") && cur.status != "streaming") {
+                    burst.add(cur)
+                    i++
+                } else {
+                    break
+                }
+            }
+            result.add(GroupedTimelineRow.ToolBurst(key = "tools:${burst.first().itemId}", tools = burst))
+        } else {
+            result.add(GroupedTimelineRow.SingleItem(item))
+            i++
+        }
+    }
+    return result
+}
+
 /**
- * Bubble-less Instrument Deck timeline (`docs/DESIGN.md` §2):
- * - Assistant prose renders directly on `background` (zero shadow, zero bubble chrome) with a 2.dp
- *   vertical left accent rule while streaming.
- * - User prompts sit in compact right-aligned tonal pills (`surfaceContainerHigh`, `1.dp` hairline).
- * - Tool rows render as compact inline monospace telemetry strips prefixed by `skin.toolPrefix`.
+ * Bubble-less Instrument Deck timeline (`docs/DESIGN.md` §2) elevated with Track A polish:
+ * - Rich Markdown prose + syntax-highlighted code cards + 1-tap Copy
+ * - Collapsible `Reasoning >` disclosures and grouped `Ran N tools >` pills with detail sheet
+ * - Per-message footer (`Copy`, `Read Aloud`, `Branch`)
+ * - Modern right-aligned user bubbles with voice transcript badges
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun InstrumentDeckTimeline(
     items: List<TimelineItemEntity>,
@@ -191,11 +268,15 @@ fun InstrumentDeckTimeline(
     horizontalPadding: Dp,
     onStarterPrompt: (String) -> Unit,
     onStartVoice: () -> Unit,
+    onCopyText: (String) -> Unit = {},
+    onReadAloud: ((String) -> Unit)? = null,
+    onBranchMessage: ((TimelineItemEntity) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val branding = LocalHermesBranding.current
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    var inspectedTool by remember { mutableStateOf<TimelineItemEntity?>(null) }
 
     if (items.isEmpty()) {
         Box(
@@ -210,23 +291,28 @@ fun InstrumentDeckTimeline(
                 modifier = Modifier.widthIn(max = 520.dp),
             ) {
                 Text(
-                    text = branding.agentName,
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = "Diaktor",
+                    style = MaterialTheme.typography.headlineMedium,
                     color = cs.onBackground,
+                )
+                Text(
+                    text = "${branding.agentName} · $activeProfile",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
                 )
                 Surface(
                     color = cs.surfaceContainer,
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, cs.outlineVariant),
                 ) {
                     Text(
-                        text = "$activeModel · $activeProfile",
+                        text = activeModel,
                         style = MaterialTheme.typography.labelMedium,
                         color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -240,7 +326,17 @@ fun InstrumentDeckTimeline(
         return
     }
 
+    val grouped = remember(items) { groupTimelineItems(items) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(grouped.size) {
+        if (grouped.isNotEmpty()) {
+            listState.animateScrollToItem(grouped.lastIndex)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("timeline_list"),
@@ -252,98 +348,601 @@ fun InstrumentDeckTimeline(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(items, key = { it.itemId }) { item ->
-            when {
-                item.itemKind == "tool_call" || item.role == "tool" -> {
-                    ToolTelemetryRow(
+        items(grouped, key = { it.key }) { row ->
+            when (row) {
+                is GroupedTimelineRow.ToolBurst -> {
+                    GroupedToolBurstPill(
+                        tools = row.tools,
                         toolPrefix = branding.toolPrefix,
-                        toolName = item.toolName ?: "tool",
-                        summary = item.toolResultSummary ?: item.content,
-                        isRunning = item.status == "streaming",
                         accentColor = hermesColors.toolAccent,
+                        okColor = hermesColors.ok,
+                        onInspectTool = { inspectedTool = it },
                     )
                 }
-                item.role == "user" -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        Surface(
-                            color = cs.surfaceContainerHigh,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, cs.outlineVariant),
-                            shadowElevation = 0.dp,
-                            modifier = Modifier.widthIn(max = 560.dp),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                if (item.itemKind == "voice_transcript") {
-                                    Text(
-                                        text = "VOICE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.primary,
-                                    )
-                                }
-                                Text(
-                                    text = item.content,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = cs.onSurface,
-                                )
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    val isStreaming = item.status == "streaming"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (isStreaming) {
-                                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                    ) {
-                        if (isStreaming) {
-                            Box(
-                                modifier = Modifier
-                                    .width(2.dp)
-                                    .heightIn(min = 24.dp)
-                                    .background(cs.primary),
+                is GroupedTimelineRow.SingleItem -> {
+                    val item = row.item
+                    when {
+                        item.itemKind == "tool_call" || item.role == "tool" -> {
+                            ToolTelemetryRow(
+                                toolPrefix = branding.toolPrefix,
+                                toolName = item.toolName ?: "tool",
+                                summary = item.toolResultSummary ?: item.content,
+                                isRunning = item.status == "streaming",
+                                accentColor = hermesColors.toolAccent,
+                                okColor = hermesColors.ok,
+                                onClick = { inspectedTool = item },
                             )
-                            Spacer(Modifier.width(10.dp))
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = branding.responseLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.primary,
-                                )
-                                if (item.itemKind == "voice_transcript") {
-                                    Text(
-                                        text = "SPOKEN",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = item.content,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = cs.onBackground,
+                        item.itemKind == "reasoning" -> {
+                            CollapsibleReasoningPill(
+                                reasoningText = item.content,
+                                isStreaming = item.status == "streaming",
                             )
-                            Spacer(Modifier.height(8.dp))
-                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                        }
+                        item.role == "user" -> {
+                            UserMessageBubble(
+                                item = item,
+                                onCopy = { onCopyText(item.content) },
+                            )
+                        }
+                        else -> {
+                            AssistantMessageBlock(
+                                item = item,
+                                responseLabel = branding.responseLabel,
+                                onCopyText = onCopyText,
+                                onReadAloud = onReadAloud,
+                                onBranchMessage = onBranchMessage,
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+
+    inspectedTool?.let { tool ->
+        ModalBottomSheet(
+            onDismissRequest = { inspectedTool = null },
+            containerColor = cs.surfaceContainerLow,
+        ) {
+            ToolPayloadSheetContent(
+                tool = tool,
+                onCopy = onCopyText,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UserMessageBubble(
+    item: TimelineItemEntity,
+    onCopy: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Surface(
+            color = cs.primaryContainer,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.25f)),
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .clickable(onClick = onCopy),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (item.itemKind == "voice_transcript") {
+                    Text(
+                        text = "VOICE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.primary,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+                Text(
+                    text = item.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = cs.onPrimaryContainer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantMessageBlock(
+    item: TimelineItemEntity,
+    responseLabel: String,
+    onCopyText: (String) -> Unit,
+    onReadAloud: ((String) -> Unit)?,
+    onBranchMessage: ((TimelineItemEntity) -> Unit)?,
+) {
+    val cs = MaterialTheme.colorScheme
+    val isStreaming = item.status == "streaming"
+    val (inlineThink, cleanBody) = remember(item.content) { splitInlineThinking(item.content) }
+    var copiedMessage by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedMessage) {
+        if (copiedMessage) {
+            delay(1_800L)
+            copiedMessage = false
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isStreaming) {
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        if (isStreaming) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .heightIn(min = 24.dp)
+                    .background(cs.primary),
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = responseLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                )
+                if (item.itemKind == "voice_transcript") {
+                    Text(
+                        text = "SPOKEN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                if (item.interrupted) {
+                    Text(
+                        text = "STOPPED",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.error,
+                    )
+                }
+            }
+
+            if (!inlineThink.isNullOrBlank()) {
+                CollapsibleReasoningPill(
+                    reasoningText = inlineThink,
+                    isStreaming = isStreaming,
+                )
+            }
+
+            if (cleanBody.isNotBlank()) {
+                MarkdownContent(
+                    text = cleanBody,
+                    onCopyCode = onCopyText,
+                )
+            }
+
+            // Message action footer for committed responses
+            if (!isStreaming && cleanBody.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (onBranchMessage != null) {
+                        IconButton(
+                            onClick = { onBranchMessage(item) },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("message_branch_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CallSplit,
+                                contentDescription = "Branch into new chat",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (onReadAloud != null) {
+                        IconButton(
+                            onClick = { onReadAloud(cleanBody) },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("message_speak_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                                contentDescription = "Read response aloud",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            onCopyText(cleanBody)
+                            copiedMessage = true
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("message_copy_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (copiedMessage) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy response",
+                            tint = if (copiedMessage) cs.primary else cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.5f))
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleReasoningPill(
+    reasoningText: String,
+    isStreaming: Boolean,
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reasoning_disclosure"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Psychology,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = if (isStreaming) "Thinking…" else "Reasoning",
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Surface(
+                color = cs.surfaceContainerLow,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            ) {
+                Text(
+                    text = reasoningText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupedToolBurstPill(
+    tools: List<TimelineItemEntity>,
+    toolPrefix: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    okColor: androidx.compose.ui.graphics.Color,
+    onInspectTool: (TimelineItemEntity) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    val count = tools.size
+    val label = if (count == 1) {
+        "Ran ${tools.first().toolName ?: "tool"}"
+    } else {
+        "Ran $count tools"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("grouped_tool_pill"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            color = cs.surfaceContainer,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, cs.outlineVariant),
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable {
+                    if (count == 1) {
+                        onInspectTool(tools.first())
+                    } else {
+                        expanded = !expanded
+                    }
+                },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Terminal,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurface,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                    contentDescription = if (expanded) "Collapse tools" else "Expand tools",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (tool in tools) {
+                    ToolTelemetryRow(
+                        toolPrefix = toolPrefix,
+                        toolName = tool.toolName ?: "tool",
+                        summary = tool.toolResultSummary ?: tool.content,
+                        isRunning = false,
+                        accentColor = accentColor,
+                        okColor = okColor,
+                        onClick = { onInspectTool(tool) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolPayloadSheetContent(
+    tool: TimelineItemEntity,
+    onCopy: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Outlined.Build, contentDescription = null, tint = cs.primary)
+                Text(
+                    text = tool.toolName ?: "Tool Call",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = cs.onSurface,
+                )
+            }
+            TextButton(
+                onClick = {
+                    val dump = buildString {
+                        appendLine("Tool: ${tool.toolName ?: "tool"}")
+                        tool.toolArgsJson?.takeIf { it.isNotBlank() }?.let { appendLine("Args:\n$it") }
+                        val out = tool.toolResultSummary ?: tool.content
+                        if (out.isNotBlank()) appendLine("Output:\n$out")
+                    }
+                    onCopy(dump)
+                },
+            ) {
+                Text("Copy All")
+            }
+        }
+
+        tool.toolArgsJson?.takeIf { it.isNotBlank() }?.let { args ->
+            Text("ARGUMENTS", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = args,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = cs.onSurface,
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(10.dp),
+                )
+            }
+        }
+
+        val result = (tool.toolResultSummary ?: tool.content).trim()
+        if (result.isNotBlank()) {
+            Text("RESULT", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = result,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = cs.onSurface,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
+
+        tool.inlineDiff?.takeIf { it.isNotBlank() }?.let { diff ->
+            Text("DIFF", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = diff,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = cs.onSurface,
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(10.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Live Working Status Card pinned directly above the composer while Hermes is executing a turn or tool
+ * (inspired by Kyllene's `working.jpg`).
+ */
+@Composable
+fun LiveWorkingStatusCard(
+    activeToolName: String?,
+    activeToolSummary: String?,
+    onStopGenerating: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    var elapsedSeconds by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        val start = System.currentTimeMillis()
+        while (true) {
+            elapsedSeconds = ((System.currentTimeMillis() - start) / 1000L).coerceAtLeast(0L)
+            delay(1_000L)
+        }
+    }
+
+    val elapsedLabel = String.format(Locale.US, "%d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)
+    val headline = if (!activeToolName.isNullOrBlank()) {
+        "Running $activeToolName"
+    } else {
+        "Hermes is working…"
+    }
+
+    Surface(
+        color = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("live_working_status_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = cs.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!activeToolSummary.isNullOrBlank()) {
+                        Text(
+                            text = activeToolSummary,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = cs.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    text = elapsedLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    color = cs.onSurfaceVariant,
+                )
+                Surface(
+                    color = cs.errorContainer,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onStopGenerating)
+                        .semantics { contentDescription = "Stop current task" }
+                        .testTag("working_card_stop_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Stop,
+                            contentDescription = null,
+                            tint = cs.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            LinearProgressIndicator(
+                color = cs.primary,
+                trackColor = cs.surfaceContainerHighest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+            )
         }
     }
 }
@@ -353,16 +952,16 @@ private fun StarterChip(label: String, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Surface(
         color = cs.surfaceContainer,
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(999.dp),
         border = BorderStroke(1.dp, cs.outlineVariant),
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(MaterialTheme.shapes.small)
+            .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick),
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             Text(
                 text = label,
@@ -380,17 +979,35 @@ private fun ToolTelemetryRow(
     summary: String,
     isRunning: Boolean,
     accentColor: androidx.compose.ui.graphics.Color,
+    okColor: androidx.compose.ui.graphics.Color = accentColor,
+    onClick: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(cs.surfaceContainer, MaterialTheme.shapes.small)
-            .border(1.dp, cs.outlineVariant, MaterialTheme.shapes.small)
+            .clip(RoundedCornerShape(10.dp))
+            .background(cs.surfaceContainer, RoundedCornerShape(10.dp))
+            .border(1.dp, cs.outlineVariant, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (isRunning) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = accentColor,
+                modifier = Modifier.size(14.dp),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                tint = okColor,
+                modifier = Modifier.size(15.dp),
+            )
+        }
         Text(
             text = toolPrefix,
             style = MaterialTheme.typography.labelMedium,
@@ -398,7 +1015,7 @@ private fun ToolTelemetryRow(
         )
         Text(
             text = toolName,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
             color = cs.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -408,7 +1025,7 @@ private fun ToolTelemetryRow(
                 text = summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )

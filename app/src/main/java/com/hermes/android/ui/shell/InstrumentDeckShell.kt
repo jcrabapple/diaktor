@@ -74,6 +74,7 @@ import com.hermes.android.ui.controlplane.SkillsMcpPluginsScreen
 import com.hermes.android.ui.controlplane.StarmapScreen
 import com.hermes.android.ui.dock.BottomLiveDockBar
 import com.hermes.android.ui.dock.FullScreenVoiceStage
+import com.hermes.android.ui.dock.ModelPickerBottomSheet
 import com.hermes.android.ui.interruptions.LaneACardStack
 import com.hermes.android.ui.interruptions.LaneBPrivacyCurtainOverlay
 import com.hermes.android.ui.pairing.PairingScreen
@@ -175,6 +176,13 @@ fun InstrumentDeckShell(
     onRegisterPushEndpoint: (String) -> Unit = {},
     onRequestUnifiedPushDistributor: () -> Unit = {},
     onDismissVoiceBanner: () -> Unit = {},
+    onOpenModelPicker: () -> Unit = {},
+    onDismissModelPicker: () -> Unit = {},
+    onSelectModel: (model: String, provider: String?) -> Unit = { _, _ -> },
+    onSelectReasoning: (label: String?, wire: String?) -> Unit = { _, _ -> },
+    onToggleStarModel: (String) -> Unit = {},
+    onReadAloud: ((String) -> Unit)? = null,
+    onBranchMessage: ((com.hermes.android.database.entity.TimelineItemEntity) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -468,6 +476,9 @@ fun InstrumentDeckShell(
                                     onSendDraft()
                                 },
                                 onStartVoice = onStartVoice,
+                                onCopyText = onCopyText,
+                                onReadAloud = onReadAloud,
+                                onBranchMessage = onBranchMessage,
                                 modifier = contentModifier,
                             )
                         }
@@ -526,6 +537,18 @@ fun InstrumentDeckShell(
                     )
                 }
 
+                // Live Working Status Card pinned directly above composer while Hermes is generating/running tools
+                val runningTool = state.timeline.lastOrNull {
+                    (it.itemKind == "tool_call" || it.role == "tool") && it.status == "streaming"
+                }
+                if ((state.isGenerating || runningTool != null) && !state.showPairingScreen && state.activeWorkspaceDestination == null) {
+                    LiveWorkingStatusCard(
+                        activeToolName = runningTool?.toolName,
+                        activeToolSummary = runningTool?.toolResultSummary ?: runningTool?.content,
+                        onStopGenerating = onStopGenerating,
+                    )
+                }
+
                 // Morphing Bottom Live Dock — ALWAYS outside navigation / Workspace Hub overlays!
                 val showDock = !state.showPairingScreen || state.dockState == LiveDockState.ACTIVE_MINI_BAR
                 if (showDock) {
@@ -545,6 +568,8 @@ fun InstrumentDeckShell(
                         activeModelLabel = state.activeModelLabel,
                         reasoningEffort = state.reasoningEffort,
                         reasoningEffortWire = state.reasoningEffortWire,
+                        contextUsedTokens = state.contextUsedTokens,
+                        contextMaxTokens = state.contextMaxTokens,
                         attachments = state.attachments,
                         slashCompletions = state.slashCompletions,
                         pathCompletions = state.pathCompletions,
@@ -553,6 +578,7 @@ fun InstrumentDeckShell(
                         onDraftChange = onDraftChange,
                         onSelectCompletion = onSelectCompletion,
                         onRemoveAttachment = onRemoveAttachment,
+                        onOpenModelPicker = onOpenModelPicker,
                         onSend = onSendDraft,
                         onQueuePrompt = onQueuePrompt,
                         onStopGenerating = onStopGenerating,
@@ -695,6 +721,21 @@ fun InstrumentDeckShell(
                     if (!state.inlineVoiceKeyboardOpen) onToggleInlineVoiceKeyboard()
                 },
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (state.modelPickerOpen) {
+            ModelPickerBottomSheet(
+                activeModel = state.activeModelLabel,
+                activeProvider = state.activeProviderName,
+                activeReasoningWire = state.reasoningEffortWire,
+                models = state.availableModelOptions,
+                starredModels = state.starredModels,
+                isLoading = state.isLoadingModels,
+                onSelectModel = onSelectModel,
+                onSelectReasoning = onSelectReasoning,
+                onToggleStar = onToggleStarModel,
+                onDismiss = onDismissModelPicker,
             )
         }
     }

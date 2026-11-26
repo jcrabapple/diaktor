@@ -30,6 +30,8 @@ import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.MobilePasswordPairRequest
 import com.hermes.android.protocol.model.MobilePushRegisterRequest
 import com.hermes.android.protocol.model.MobilePushRegisterResponse
+import com.hermes.android.protocol.model.ModelInfoResponse
+import com.hermes.android.protocol.model.ModelOptionsResponse
 import com.hermes.android.protocol.model.NativeTokenExchangeRequest
 import com.hermes.android.protocol.model.NativeTokenExchangeResponse
 import com.hermes.android.protocol.model.PluginHubResponse
@@ -930,6 +932,32 @@ class HermesRestClient(
         },
         allowInsecureLan = allowInsecureLan,
     ) { HermesJson.decodeFromString(UsageAnalyticsResponse.serializer(), it) }
+
+    suspend fun getModelInfo(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): ModelInfoResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/model/info",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(ModelInfoResponse.serializer(), it) }
+
+    suspend fun getModelOptions(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): ModelOptionsResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/model/options",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(ModelOptionsResponse.serializer(), it) }
 
     private suspend fun <T> authenticatedGet(
         serverId: String,

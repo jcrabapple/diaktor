@@ -21,6 +21,7 @@ import com.hermes.android.protocol.auth.DeviceCredentialStore
 import com.hermes.android.protocol.client.HermesRestClient
 import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.model.ApprovalRespondParams
+import com.hermes.android.protocol.model.CanonicalModelOverride
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
@@ -47,6 +48,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Primary application state controller unifying `:core:protocol`, `:core:database`, and `:core:audio`
@@ -68,6 +73,8 @@ class HermesShellViewModel(
     // Tracks (profileName -> Set<sessionId>) currently subscribed via session.create / session.resume
     // on the active WS connection; cleared whenever the WS disconnects so re-attach runs on reconnect.
     private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
+    // Preserves unsent composer drafts per conversation across chat/profile switches.
+    private val perSessionDrafts = ConcurrentHashMap<String, String>()
 
     private val coordinator = GatewaySessionCoordinator(
         store = store,
@@ -133,6 +140,7 @@ class HermesShellViewModel(
                 }
                 if (conn is ConnectionState.Connected) {
                     refreshProfilesAndFlushOutbox(conn.serverId)
+                    refreshActiveModelInfo()
                 } else {
                     subscribedServerSessions.clear()
                 }
@@ -201,7 +209,30 @@ class HermesShellViewModel(
             is GatewayEvent.SubagentEvent -> {
                 refreshCommandCenter()
             }
+            is GatewayEvent.SessionUsage -> {
+                applyUsageObject(event.payload)
+            }
+            is GatewayEvent.MessageComplete -> {
+                event.payload.usage?.let { applyUsageObject(it) }
+            }
             else -> Unit
+        }
+    }
+
+    private fun applyUsageObject(usage: JsonObject) {
+        val used = (usage["context_tokens"] as? JsonPrimitive)?.longOrNull
+            ?: (usage["input_tokens"] as? JsonPrimitive)?.longOrNull
+            ?: (usage["prompt_tokens"] as? JsonPrimitive)?.longOrNull
+            ?: (usage["total_tokens"] as? JsonPrimitive)?.longOrNull
+            ?: return
+        val max = (usage["context_length"] as? JsonPrimitive)?.longOrNull
+            ?: (usage["max_context_tokens"] as? JsonPrimitive)?.longOrNull
+            ?: (usage["context_window"] as? JsonPrimitive)?.longOrNull
+        _uiState.update { current ->
+            current.copy(
+                contextUsedTokens = used.coerceAtLeast(0L),
+                contextMaxTokens = max?.takeIf { it > 0L } ?: current.contextMaxTokens,
+            )
         }
     }
 
@@ -655,13 +686,24 @@ class HermesShellViewModel(
                 nowMs = nowMs,
             )
 
+            val modelOverride = if (state.modelOverrideActive || !state.reasoningEffortWire.isNullOrBlank()) {
+                CanonicalModelOverride(
+                    model = state.activeModelLabel,
+                    provider = state.activeProviderName,
+                    reasoning = state.reasoningEffortWire,
+                )
+            } else {
+                null
+            }
             val params = PromptSubmitParams(
                 sessionId = sessionId,
                 profile = profileName,
                 text = text,
                 submissionId = submissionId,
                 queued = if (queued) true else null,
+                modelOverride = modelOverride,
             )
+            perSessionDrafts.remove(sessionId)
             val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), params)
             store.enqueueOutboundAction(
                 PendingOutboundActionEntity(
@@ -738,16 +780,27 @@ class HermesShellViewModel(
     }
 
     fun selectSession(sessionId: String) {
-        val serverId = _uiState.value.activeServer?.serverId ?: return
-        val profileName = _uiState.value.activeProfileName
+        val current = _uiState.value
+        val serverId = current.activeServer?.serverId ?: return
+        val profileName = current.activeProfileName
+        current.activeSessionId?.let { prevId ->
+            if (current.composerDraft.isNotBlank()) {
+                perSessionDrafts[prevId] = current.composerDraft
+            } else {
+                perSessionDrafts.remove(prevId)
+            }
+        }
+        val restoredDraft = perSessionDrafts[sessionId].orEmpty()
         _uiState.update {
             it.copy(
                 activeSessionId = sessionId,
                 activeWorkspaceDestination = null,
                 goneSessionRescue = null,
+                composerDraft = restoredDraft,
             )
         }
         observeTimelineFor(SessionKey(serverId, profileName, sessionId))
+        hydrateServerSessionHistoryIfConnected(serverId, profileName, sessionId)
     }
 
     /**
@@ -756,6 +809,14 @@ class HermesShellViewModel(
      */
     fun openCanonicalBotChat(profile: ProfileEntity) {
         viewModelScope.launch {
+            val prevState = _uiState.value
+            prevState.activeSessionId?.let { prevId ->
+                if (prevState.composerDraft.isNotBlank()) {
+                    perSessionDrafts[prevId] = prevState.composerDraft
+                } else {
+                    perSessionDrafts.remove(prevId)
+                }
+            }
             val serverId = profile.serverId
             val allProfileSessions = store.database.sessionDao().listSessions(serverId, profile.name)
             val resolvedBotId = CanonicalBotRosterResolver.resolveFromEntities(
@@ -768,17 +829,208 @@ class HermesShellViewModel(
                 title = CanonicalBotRosterResolver.CANONICAL_BOT_CHAT_TITLE,
                 isCanonicalBotChat = true,
             )
+            val restoredDraft = perSessionDrafts[resolvedBotId].orEmpty()
 
             _uiState.update {
                 it.copy(
                     activeProfileName = profile.name,
                     activeSessionId = resolvedBotId,
+                    activeModelLabel = profile.model?.takeIf { m -> m.isNotBlank() } ?: it.activeModelLabel,
+                    activeProviderName = profile.provider?.takeIf { p -> p.isNotBlank() } ?: it.activeProviderName,
+                    modelOverrideActive = false,
                     activeWorkspaceDestination = null,
                     goneSessionRescue = null,
+                    composerDraft = restoredDraft,
                 )
             }
             attachSessionObservers(serverId, profile.name)
             observeTimelineFor(SessionKey(serverId, profile.name, resolvedBotId))
+            hydrateServerSessionHistoryIfConnected(serverId, profile.name, resolvedBotId)
+            refreshActiveModelInfo()
+        }
+    }
+
+    private fun hydrateServerSessionHistoryIfConnected(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+    ) {
+        if (sessionId.startsWith("local-")) return
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            val snapshot = runCatching {
+                gatewayClient.resumeSession(
+                    sessionId = sessionId,
+                    profile = profileName,
+                    omitMessages = false,
+                )
+            }.getOrNull() ?: return@launch
+            subscribedServerSessions
+                .computeIfAbsent(profileName) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
+                .add(snapshot.sessionId)
+            snapshot.info?.let { info ->
+                val model = (info["model"] as? JsonPrimitive)?.contentOrNull
+                val ctxUsed = (info["context_tokens"] as? JsonPrimitive)?.longOrNull
+                    ?: (info["input_tokens"] as? JsonPrimitive)?.longOrNull
+                val ctxMax = (info["context_length"] as? JsonPrimitive)?.longOrNull
+                    ?: (info["effective_context_length"] as? JsonPrimitive)?.longOrNull
+                _uiState.update { cur ->
+                    cur.copy(
+                        activeModelLabel = model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
+                        contextUsedTokens = ctxUsed ?: cur.contextUsedTokens,
+                        contextMaxTokens = ctxMax?.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                    )
+                }
+            }
+            coordinator.ingestSessionSnapshot(
+                serverId = serverId,
+                profileName = profileName,
+                snapshot = snapshot,
+            )
+        }
+    }
+
+    fun stopCurrentGeneration() {
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        if (sid.startsWith("local-") || state.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.interruptSession(sessionId = sid, profile = state.activeProfileName)
+            }
+        }
+    }
+
+    fun branchFromMessage(item: com.hermes.android.database.entity.TimelineItemEntity) {
+        val excerpt = item.content.trim().take(280).replace("\n", "\n> ")
+        createNewChat(carryDraft = "Continuing from previous answer:\n> $excerpt\n\n")
+    }
+
+    fun openModelPicker() {
+        _uiState.update { it.copy(modelPickerOpen = true) }
+        refreshModelOptionsCatalog()
+    }
+
+    fun dismissModelPicker() {
+        _uiState.update { it.copy(modelPickerOpen = false) }
+    }
+
+    fun selectModelForChat(model: String, provider: String?) {
+        _uiState.update {
+            it.copy(
+                activeModelLabel = model,
+                activeProviderName = provider ?: it.activeProviderName,
+                modelOverrideActive = true,
+            )
+        }
+    }
+
+    fun selectReasoningForChat(label: String?, wire: String?) {
+        _uiState.update {
+            it.copy(
+                reasoningEffort = label,
+                reasoningEffortWire = wire,
+            )
+        }
+    }
+
+    fun toggleStarModel(modelId: String) {
+        _uiState.update { cur ->
+            val next = if (modelId in cur.starredModels) {
+                cur.starredModels - modelId
+            } else {
+                cur.starredModels + modelId
+            }
+            cur.copy(starredModels = next)
+        }
+    }
+
+    fun refreshActiveModelInfo() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val info = runCatching {
+                restClient.getModelInfo(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.getOrNull() ?: return@launch
+            _uiState.update { cur ->
+                cur.copy(
+                    activeModelLabel = if (!cur.modelOverrideActive && info.model.isNotBlank()) info.model else cur.activeModelLabel,
+                    activeProviderName = if (!cur.modelOverrideActive && info.provider.isNotBlank()) info.provider else cur.activeProviderName,
+                    contextMaxTokens = info.effectiveContextLength.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                )
+            }
+        }
+    }
+
+    fun refreshModelOptionsCatalog() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(isLoadingModels = true) }
+            val resp = runCatching {
+                restClient.getModelOptions(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.getOrNull()
+            if (resp == null) {
+                _uiState.update { cur ->
+                    val fallback = cur.availableModelOptions.ifEmpty {
+                        listOf(
+                            ModelChoiceItem(
+                                modelId = cur.activeModelLabel,
+                                displayName = cur.activeModelLabel,
+                                providerId = cur.activeProviderName.orEmpty(),
+                                providerLabel = cur.activeProviderName.orEmpty().ifBlank { "Active" },
+                            )
+                        )
+                    }
+                    cur.copy(availableModelOptions = fallback, isLoadingModels = false)
+                }
+                return@launch
+            }
+            val parsed = buildList {
+                for (prov in resp.providers) {
+                    val provId = prov.effectiveId
+                    val provLabel = prov.effectiveLabel
+                    for (entry in prov.models) {
+                        when (entry) {
+                            is JsonPrimitive -> {
+                                val id = entry.contentOrNull?.trim().orEmpty()
+                                if (id.isNotEmpty()) {
+                                    add(ModelChoiceItem(id, id.substringAfterLast('/'), provId, provLabel))
+                                }
+                            }
+                            is JsonObject -> {
+                                val id = (entry["id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                                    ?: (entry["model"] as? JsonPrimitive)?.contentOrNull?.trim()
+                                    ?: ""
+                                val name = (entry["name"] as? JsonPrimitive)?.contentOrNull?.trim()
+                                    ?: (entry["label"] as? JsonPrimitive)?.contentOrNull?.trim()
+                                    ?: id.substringAfterLast('/')
+                                if (id.isNotEmpty()) {
+                                    add(ModelChoiceItem(id, name.ifBlank { id }, provId, provLabel))
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }.distinctBy { "${it.providerId}:${it.modelId}" }
+
+            _uiState.update { cur ->
+                val resolved = parsed.ifEmpty {
+                    listOf(
+                        ModelChoiceItem(
+                            modelId = resp.model.ifBlank { cur.activeModelLabel },
+                            displayName = resp.model.ifBlank { cur.activeModelLabel },
+                            providerId = resp.provider,
+                            providerLabel = resp.provider.ifBlank { "Active" },
+                        )
+                    )
+                }
+                cur.copy(
+                    availableModelOptions = resolved,
+                    activeModelLabel = if (!cur.modelOverrideActive && resp.model.isNotBlank()) resp.model else cur.activeModelLabel,
+                    activeProviderName = if (!cur.modelOverrideActive && resp.provider.isNotBlank()) resp.provider else cur.activeProviderName,
+                    isLoadingModels = false,
+                )
+            }
         }
     }
 

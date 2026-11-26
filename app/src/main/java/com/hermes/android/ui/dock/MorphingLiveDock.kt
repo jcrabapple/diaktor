@@ -95,6 +95,8 @@ fun BottomLiveDockBar(
     activeModelLabel: String,
     reasoningEffort: String? = null,
     reasoningEffortWire: String? = null,
+    contextUsedTokens: Long = 0L,
+    contextMaxTokens: Long = 0L,
     attachments: List<ComposerAttachmentChip> = emptyList(),
     slashCompletions: List<CompletionItem> = ComposerTriggerDetector.defaultBuiltinSlashItems,
     pathCompletions: List<CompletionItem> = emptyList(),
@@ -103,6 +105,7 @@ fun BottomLiveDockBar(
     onDraftChange: (String) -> Unit,
     onSelectCompletion: (CompletionItem) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
+    onOpenModelPicker: (() -> Unit)? = null,
     onSend: () -> Unit,
     onQueuePrompt: () -> Unit = onSend,
     onStopGenerating: () -> Unit,
@@ -130,6 +133,13 @@ fun BottomLiveDockBar(
                     )
                 }
 
+                if (contextMaxTokens > 0L) {
+                    ContextWindowProgressBar(
+                        usedTokens = contextUsedTokens,
+                        maxTokens = contextMaxTokens,
+                    )
+                }
+
                 TextReadyComposerDock(
                     draft = draft,
                     isGenerating = isGenerating,
@@ -140,6 +150,7 @@ fun BottomLiveDockBar(
                     attachments = attachments,
                     onDraftChange = onDraftChange,
                     onRemoveAttachment = onRemoveAttachment,
+                    onOpenModelPicker = onOpenModelPicker,
                     onSend = onSend,
                     onQueuePrompt = onQueuePrompt,
                     onStopGenerating = onStopGenerating,
@@ -181,6 +192,7 @@ private fun TextReadyComposerDock(
     attachments: List<ComposerAttachmentChip>,
     onDraftChange: (String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onOpenModelPicker: (() -> Unit)? = null,
     onSend: () -> Unit,
     onQueuePrompt: () -> Unit,
     onStopGenerating: () -> Unit,
@@ -212,6 +224,7 @@ private fun TextReadyComposerDock(
                     queuedPromptCount = queuedPromptCount,
                     attachments = attachments,
                     onRemoveAttachment = onRemoveAttachment,
+                    onOpenModelPicker = onOpenModelPicker,
                 )
             }
 

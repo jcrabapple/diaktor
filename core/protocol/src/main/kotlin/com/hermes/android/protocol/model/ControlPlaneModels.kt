@@ -285,3 +285,34 @@ data class DecryptedPushPayload(
     val title: String = "Hermes Alert",
     val preview: String = "",
 )
+
+// ── Model Info & Picker Catalog (/api/model/info, /api/model/options) ───────
+
+@Serializable
+data class ModelInfoResponse(
+    val model: String = "",
+    val provider: String = "",
+    @SerialName("auto_context_length") val autoContextLength: Long = 0L,
+    @SerialName("config_context_length") val configContextLength: Long = 0L,
+    @SerialName("effective_context_length") val effectiveContextLength: Long = 0L,
+)
+
+@Serializable
+data class ModelProviderOptionRow(
+    val id: String = "",
+    val slug: String = "",
+    val name: String = "",
+    val label: String = "",
+    val models: List<kotlinx.serialization.json.JsonElement> = emptyList(),
+    val authenticated: Boolean = true,
+) {
+    val effectiveId: String get() = slug.ifBlank { id.ifBlank { name } }
+    val effectiveLabel: String get() = label.ifBlank { name.ifBlank { effectiveId } }
+}
+
+@Serializable
+data class ModelOptionsResponse(
+    val model: String = "",
+    val provider: String = "",
+    val providers: List<ModelProviderOptionRow> = emptyList(),
+)

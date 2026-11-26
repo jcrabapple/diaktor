@@ -328,6 +328,12 @@ data class SessionResumeParams(
 data class SessionSnapshotResult(
     @SerialName("session_id") val sessionId: String,
     @SerialName("stored_session_id") val storedSessionId: String? = null,
+    val messages: List<JsonObject> = emptyList(),
+    @SerialName("display_messages") val displayMessages: List<JsonObject> = emptyList(),
+    val running: Boolean = false,
+    @SerialName("replay_epoch") val replayEpoch: String? = null,
+    @SerialName("last_sequence") val lastSequence: Long = 0L,
+    val info: JsonObject? = null,
 )
 
 @Serializable

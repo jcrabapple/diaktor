@@ -79,6 +79,35 @@ class HermesApplication : Application() {
         getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
     }
 
+    private val readAloudPlayer: AndroidMediaPlayerVoicePlayer by lazy {
+        AndroidMediaPlayerVoicePlayer(this)
+    }
+
+    fun speakMessageAloud(text: String) {
+        val clean = com.hermes.android.audio.chained.stripMarkdownForSpeech(text).take(1_600)
+        if (clean.isBlank()) return
+        appScope.launch {
+            runCatching {
+                val server = database.serverDao().getActiveServer()
+                    ?: database.serverDao().listServers().firstOrNull()
+                    ?: return@launch
+                val epEntity = database.serverDao().getEndpoints(server.serverId).firstOrNull()
+                    ?: return@launch
+                val resp = restClient.speakText(
+                    serverId = server.serverId,
+                    endpoint = EndpointDescriptor(epEntity.url, EndpointKind(epEntity.kind), epEntity.spkiSha256),
+                    text = clean,
+                    profile = activeVoiceProfile,
+                    allowInsecureLan = epEntity.allowInsecureLan,
+                )
+                val audio = decodeDataUrlAudio(resp.dataUrl, resp.mimeType) ?: return@launch
+                readAloudPlayer.play(audio)
+            }.onFailure { err ->
+                Log.w("HermesVoice", "Read aloud failed: ${err.message}")
+            }
+        }
+    }
+
     @Volatile
     var activeVoiceProfile: String = "default"
 
@@ -409,8 +438,8 @@ class HermesApplication : Application() {
                 action = ACTION_START_VOICE_STAGE
             }
             val shortcut = ShortcutInfoCompat.Builder(this, SHORTCUT_ID_VOICE_STAGE)
-                .setShortLabel("Hermes Voice")
-                .setLongLabel("Start Hermes Live Voice")
+                .setShortLabel("Diaktor Voice")
+                .setLongLabel("Start Diaktor Live Voice")
                 .setIcon(IconCompat.createWithResource(this, android.R.drawable.ic_btn_speak_now))
                 .setIntent(voiceIntent)
                 .build()

@@ -7,28 +7,36 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.CompletionItem
+import java.util.Locale
 
 data class ComposerAttachmentChip(
     val id: String,
@@ -153,6 +161,63 @@ fun ComposerCompletionPopover(
  * and queued `@ref`/attachment chips with `48.dp` remove hit targets.
  */
 @Composable
+fun ContextWindowProgressBar(
+    usedTokens: Long,
+    maxTokens: Long,
+    modifier: Modifier = Modifier,
+) {
+    if (maxTokens <= 0L) return
+    val cs = MaterialTheme.colorScheme
+    val ratio = (usedTokens.toFloat() / maxTokens.toFloat()).coerceIn(0f, 1f)
+    val pct = (ratio * 100f).toInt()
+    val barColor = when {
+        ratio >= 0.85f -> cs.error
+        ratio >= 0.65f -> cs.tertiary
+        else -> cs.primary
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("context_window_bar"),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${formatCompactTokenCount(usedTokens)} / ${formatCompactTokenCount(maxTokens)} context",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = cs.onSurfaceVariant,
+            )
+            Text(
+                text = "$pct%",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = barColor,
+            )
+        }
+        LinearProgressIndicator(
+            progress = { ratio },
+            color = barColor,
+            trackColor = cs.surfaceContainerHighest,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp)),
+        )
+    }
+}
+
+private fun formatCompactTokenCount(tokens: Long): String = when {
+    tokens >= 1_000_000L -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+    tokens >= 1_000L -> String.format(Locale.US, "%.1fk", tokens / 1_000.0)
+    else -> tokens.toString()
+}
+
+@Composable
 fun ComposerTopContextStrip(
     activeModelLabel: String,
     reasoningEffort: String?,
@@ -160,6 +225,7 @@ fun ComposerTopContextStrip(
     queuedPromptCount: Int,
     attachments: List<ComposerAttachmentChip>,
     onRemoveAttachment: (String) -> Unit,
+    onOpenModelPicker: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -185,18 +251,40 @@ fun ComposerTopContextStrip(
         if (modelDisplay.isNotBlank()) {
             Surface(
                 color = cs.surfaceContainer,
-                shape = MaterialTheme.shapes.extraSmall,
+                shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, cs.outlineVariant),
-                modifier = Modifier.testTag("composer_model_pill"),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .then(
+                        if (onOpenModelPicker != null) {
+                            Modifier.clickable(onClick = onOpenModelPicker)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("composer_model_pill"),
             ) {
-                Text(
-                    text = modelDisplay,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = modelDisplay,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onOpenModelPicker != null) {
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Choose model and thinking level",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
 

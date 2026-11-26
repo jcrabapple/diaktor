@@ -1,10 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M30,30h48v48h-48z" />
+    <!-- Primary sweeping upper wing blade -->
+    <path android:pathData="M27,79 L41,47 L81,27 C78,34 73,40 66,43.5 L45.5,53.5 L34.5,76.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="27"
+                android:startY="79"
+                android:endX="81"
+                android:endY="27"
+                android:startColor="#D97A18"
+                android:centerColor="#F2A72C"
+                android:endColor="#FCE07A" />
+        </aapt:attr>
+    </path>
+    <!-- Middle aerodynamic feather blade -->
+    <path android:pathData="M45.5,58.5 L75.5,43.5 C72.5,50 67.5,55 60.5,58.5 L42,67.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="42"
+                android:startY="68"
+                android:endX="75.5"
+                android:endY="43.5"
+                android:startColor="#D97A18"
+                android:endColor="#F7C74C" />
+        </aapt:attr>
+    </path>
+    <!-- Lower precision wing blade -->
+    <path android:pathData="M39,73.5 L69,58.5 C66,64.5 61,69 54,72 L36.5,79 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="36.5"
+                android:startY="79"
+                android:endX="69"
+                android:endY="58.5"
+                android:startColor="#C96D12"
+                android:endColor="#F2A72C" />
+        </aapt:attr>
+    </path>
 </vector>

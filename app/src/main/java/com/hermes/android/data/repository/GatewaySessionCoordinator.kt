@@ -6,6 +6,7 @@ import com.hermes.android.database.entity.PendingServerRequestEntity
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.database.security.DatabaseSecretGuard
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.model.CanonicalPendingPrompt
@@ -13,12 +14,16 @@ import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.ProfileRow
 import com.hermes.android.protocol.model.ProfilesListResult
 import com.hermes.android.protocol.model.ServerRequestPayload
+import com.hermes.android.protocol.model.SessionSnapshotResult
 import com.hermes.android.protocol.model.SkinPayload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Resolves a profile's canonical `"Bot Chat"` target dynamically (`docs/DESIGN.md` §5.3):
@@ -474,6 +479,117 @@ class GatewaySessionCoordinator(
         if (requestId == null || _activeLaneBPrompt.value?.requestId == requestId) {
             _activeLaneBPrompt.value = null
         }
+    }
+
+    /**
+     * Hydrates a resumed session's historical messages from `session.resume(omit_messages = false)`
+     * into Room so opening an existing conversation shows its real server transcript immediately.
+     */
+    suspend fun ingestSessionSnapshot(
+        serverId: String,
+        profileName: String,
+        snapshot: SessionSnapshotResult,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val rawRows = snapshot.displayMessages.ifEmpty { snapshot.messages }
+        if (rawRows.isEmpty()) return
+        val key = SessionKey(serverId, profileName, snapshot.sessionId)
+        ensureSessionExists(key, nowMs)
+
+        val baseTime = (nowMs - rawRows.size * 1000L).coerceAtLeast(1L)
+        val items = mutableListOf<TimelineItemEntity>()
+        rawRows.forEachIndexed { idx, row ->
+            val role = (row["role"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+            if (role !in setOf("user", "assistant", "tool")) return@forEachIndexed
+            val rowId = (row["row_id"] as? JsonPrimitive)?.longOrNull
+                ?: (row["_row_id"] as? JsonPrimitive)?.longOrNull
+            val createdAt = baseTime + idx * 1000L
+
+            val reasoning = (row["reasoning"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (row["reasoning_content"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (role == "assistant" && !reasoning.isNullOrBlank()) {
+                items.add(
+                    TimelineItemEntity(
+                        serverId = serverId,
+                        profileName = profileName,
+                        sessionId = snapshot.sessionId,
+                        itemId = "hist-reason:${rowId ?: idx}",
+                        role = "assistant",
+                        itemKind = "reasoning",
+                        content = DatabaseSecretGuard.redactSecrets(reasoning),
+                        status = "committed",
+                        createdAt = createdAt - 1L,
+                        updatedAt = createdAt,
+                    )
+                )
+            }
+
+            val textContent = extractMessageText(row["content"])
+                ?: (row["text"] as? JsonPrimitive)?.contentOrNull
+                ?: ""
+
+            if (role == "tool") {
+                val tName = (row["name"] as? JsonPrimitive)?.contentOrNull
+                    ?: (row["tool_name"] as? JsonPrimitive)?.contentOrNull
+                    ?: "tool"
+                val tCallId = (row["tool_call_id"] as? JsonPrimitive)?.contentOrNull
+                items.add(
+                    TimelineItemEntity(
+                        serverId = serverId,
+                        profileName = profileName,
+                        sessionId = snapshot.sessionId,
+                        itemId = "hist-tool:${rowId ?: tCallId ?: idx}",
+                        serverRowId = rowId,
+                        role = "tool",
+                        itemKind = "tool_call",
+                        content = DatabaseSecretGuard.redactSecrets(textContent.take(2_000)),
+                        toolName = tName,
+                        toolCallId = tCallId,
+                        toolResultSummary = DatabaseSecretGuard.redactSecrets(textContent.take(2_000)),
+                        status = "committed",
+                        createdAt = createdAt,
+                        updatedAt = createdAt,
+                    )
+                )
+            } else if (textContent.isNotBlank()) {
+                items.add(
+                    TimelineItemEntity(
+                        serverId = serverId,
+                        profileName = profileName,
+                        sessionId = snapshot.sessionId,
+                        itemId = if (rowId != null) "row:$rowId" else "hist-$role:$idx",
+                        serverRowId = rowId,
+                        role = role,
+                        itemKind = "text",
+                        content = DatabaseSecretGuard.redactSecrets(textContent),
+                        status = "committed",
+                        createdAt = createdAt,
+                        updatedAt = createdAt,
+                    )
+                )
+            }
+        }
+
+        if (items.isNotEmpty()) {
+            store.handleReplayGap(
+                key = key,
+                newEpoch = snapshot.replayEpoch,
+                replacementItems = items,
+                nowMs = nowMs,
+            )
+        }
+    }
+
+    private fun extractMessageText(element: kotlinx.serialization.json.JsonElement?): String? = when (element) {
+        is JsonPrimitive -> element.contentOrNull
+        is JsonArray -> element.mapNotNull { part ->
+            when (part) {
+                is JsonPrimitive -> part.contentOrNull
+                is JsonObject -> (part["text"] as? JsonPrimitive)?.contentOrNull
+                else -> null
+            }
+        }.joinToString("\n").takeIf { it.isNotBlank() }
+        else -> null
     }
 
     private fun sessionKeyOrNull(

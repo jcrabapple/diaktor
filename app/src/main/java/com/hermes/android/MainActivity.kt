@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                     themePolarity = settings.themePolarity,
                     onDraftChange = shellViewModel::updateComposerDraft,
                     onSendDraft = shellViewModel::sendCurrentDraft,
-                    onStopGenerating = {},
+                    onStopGenerating = shellViewModel::stopCurrentGeneration,
                     onSearchQueryChange = shellViewModel::updateSessionSearchQuery,
                     onNewChat = { shellViewModel.createNewChat() },
                     onSelectSession = shellViewModel::selectSession,
@@ -202,6 +202,13 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onDismissVoiceBanner = shellViewModel::dismissVoiceDisconnectedBanner,
+                    onOpenModelPicker = shellViewModel::openModelPicker,
+                    onDismissModelPicker = shellViewModel::dismissModelPicker,
+                    onSelectModel = shellViewModel::selectModelForChat,
+                    onSelectReasoning = shellViewModel::selectReasoningForChat,
+                    onToggleStarModel = shellViewModel::toggleStarModel,
+                    onReadAloud = app::speakMessageAloud,
+                    onBranchMessage = shellViewModel::branchFromMessage,
                 )
             }
         }

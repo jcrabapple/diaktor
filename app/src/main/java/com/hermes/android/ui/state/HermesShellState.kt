@@ -55,6 +55,13 @@ data class GoneSessionRescue(
     val reason: String,
 )
 
+data class ModelChoiceItem(
+    val modelId: String,
+    val displayName: String,
+    val providerId: String = "",
+    val providerLabel: String = "",
+)
+
 /**
  * Held above tablet collapse conditionals so hiding the Right Context Pane never cancels or loses
  * streaming subagent/terminal/artifact state (`docs/DESIGN.md` §5.2).
@@ -79,8 +86,16 @@ data class HermesShellUiState(
     val isGenerating: Boolean = false,
     val queuedPromptCount: Int = 0,
     val activeModelLabel: String = "hermes-agent",
+    val activeProviderName: String? = null,
+    val modelOverrideActive: Boolean = false,
     val reasoningEffort: String? = null,
     val reasoningEffortWire: String? = null,
+    val contextUsedTokens: Long = 0L,
+    val contextMaxTokens: Long = 0L,
+    val availableModelOptions: List<ModelChoiceItem> = emptyList(),
+    val starredModels: Set<String> = emptySet(),
+    val modelPickerOpen: Boolean = false,
+    val isLoadingModels: Boolean = false,
     val composerDraft: String = "",
     val attachments: List<ComposerAttachmentChip> = emptyList(),
     val slashCompletions: List<CompletionItem> = ComposerTriggerDetector.defaultBuiltinSlashItems,
