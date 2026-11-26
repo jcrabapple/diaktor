@@ -156,7 +156,11 @@ private fun ControlPlaneTopBar(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = cs.onSurface,
+                    )
                 }
                 Text(
                     text = title,
@@ -180,6 +184,7 @@ private fun ControlPlaneTopBar(
                         Icon(
                             imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
                             contentDescription = if (searchOpen) "Close search" else "Search $title",
+                            tint = cs.onSurfaceVariant,
                         )
                     }
                 }
@@ -190,7 +195,11 @@ private fun ControlPlaneTopBar(
                             .size(48.dp)
                             .testTag("${testTagPrefix}_refresh"),
                     ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh $title")
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Refresh $title",
+                            tint = cs.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1411,7 +1420,11 @@ fun SearchableSettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = "Back",
+                    tint = cs.onSurface,
+                )
             }
             Text("Settings", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
         }
@@ -1421,7 +1434,7 @@ fun SearchableSettingsScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             singleLine = true,
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = cs.onSurfaceVariant) },
             placeholder = { Text("Search settings, push, skins, cron, MCP…") },
             modifier = Modifier
                 .fillMaxWidth()

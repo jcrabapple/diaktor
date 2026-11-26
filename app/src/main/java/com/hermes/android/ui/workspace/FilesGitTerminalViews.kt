@@ -112,7 +112,11 @@ fun FilesAndGitScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onBack != null) {
                         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back",
+                                tint = cs.onSurface,
+                            )
                         }
                     }
                     Text(
@@ -123,7 +127,11 @@ fun FilesAndGitScreen(
                     )
                 }
                 IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh files and git")
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh files and git",
+                        tint = cs.onSurfaceVariant,
+                    )
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
@@ -171,10 +179,10 @@ fun FilesAndGitScreen(
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = { onCopyText(state.previewFileContent) }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy file content")
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy file content", tint = cs.onSurfaceVariant)
                     }
                     IconButton(onClick = onDismissDiffOrPreview, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close preview")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close preview", tint = cs.onSurface)
                     }
                 }
                 Surface(
@@ -392,7 +400,7 @@ fun TerminalOutputScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = cs.onSurface)
                 }
                 Text("Terminal Output", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
             }
@@ -405,7 +413,7 @@ fun TerminalOutputScreen(
                 )
                 if (activeStream != null) {
                     IconButton(onClick = { onCopy(activeStream.output) }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy terminal output")
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy terminal output", tint = cs.onSurfaceVariant)
                     }
                 }
             }

@@ -154,7 +154,11 @@ fun StarmapScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            tint = cs.onSurface,
+                        )
                     }
                     Column {
                         Text(
@@ -190,7 +194,11 @@ fun StarmapScreen(
                             .size(48.dp)
                             .testTag("starmap_refresh"),
                     ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Starmap")
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Refresh Starmap",
+                            tint = cs.onSurfaceVariant,
+                        )
                     }
                 }
             }

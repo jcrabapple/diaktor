@@ -917,7 +917,10 @@ private fun BotProfileCard(
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     val avatarColor = BOT_AVATAR_PALETTE[abs(profile.name.hashCode()) % BOT_AVATAR_PALETTE.size]
-    val isWorking = !profile.workerSessionId.isNullOrBlank()
+    val nowMs = System.currentTimeMillis()
+    val isWorking = !profile.workerSessionId.isNullOrBlank() &&
+        profile.updatedAt > 0L &&
+        (nowMs - profile.updatedAt) in -60_000L..180_000L
     val needsApproval = profile.openRequestCount > 0
 
     Surface(

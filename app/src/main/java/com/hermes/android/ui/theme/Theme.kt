@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -87,7 +88,11 @@ fun HermesTheme(
             colorScheme = bundle.colorScheme,
             typography = HermesTypography,
             shapes = HermesShapes,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides bundle.colorScheme.onBackground,
+                content = content,
+            )
+        }
     }
 }

@@ -90,6 +90,13 @@ class GatewaySessionCoordinator(
         for (row in result.profiles) {
             val existingSessions = store.database.sessionDao().listSessions(serverId, row.name)
             val canonicalId = CanonicalBotRosterResolver.resolveFromProfileRow(row, existingSessions)
+            val activeWorkerId = row.workerSession
+                ?.takeIf { ws ->
+                    if (ws.id.isBlank() || ws.lastActive <= 0.0) return@takeIf false
+                    val ageMs = nowMs - (ws.lastActive * 1000.0).toLong()
+                    ageMs in -60_000L..120_000L
+                }
+                ?.id
             store.upsertProfile(
                 ProfileEntity(
                     serverId = serverId,
@@ -101,7 +108,7 @@ class GatewaySessionCoordinator(
                     isDefault = row.isDefault,
                     hasAvatar = row.hasAvatar,
                     canonicalBotSessionId = canonicalId,
-                    workerSessionId = row.workerSession?.id,
+                    workerSessionId = activeWorkerId,
                     updatedAt = nowMs,
                 )
             )

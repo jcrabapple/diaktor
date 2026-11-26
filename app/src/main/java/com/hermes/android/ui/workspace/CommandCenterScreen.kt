@@ -110,7 +110,11 @@ fun CommandCenterScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onBack != null) {
                         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back",
+                                tint = cs.onSurface,
+                            )
                         }
                     }
                     Text(
@@ -126,7 +130,11 @@ fun CommandCenterScreen(
                         .size(48.dp)
                         .testTag("command_center_refresh"),
                 ) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh subagents")
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh subagents",
+                        tint = cs.onSurfaceVariant,
+                    )
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)

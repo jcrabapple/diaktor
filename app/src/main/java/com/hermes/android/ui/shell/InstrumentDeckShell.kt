@@ -944,14 +944,6 @@ private fun InstrumentDeckTopBar(
         !state.workspaceHubOpen &&
         (onOpenUsageModal != null || onCompressSession != null || onArchiveActiveChat != null || onDeleteActiveChat != null)
 
-    val healthColor = when (state.connectionState) {
-        is ConnectionState.Connected -> hermesColors.ok
-        is ConnectionState.Reconnecting,
-        is ConnectionState.Connecting,
-        is ConnectionState.ProbingEndpoints -> hermesColors.warn
-        else -> cs.error
-    }
-
     val badgeCount = if (state.totalCrossProfileOpenRequests > 0) {
         state.totalCrossProfileOpenRequests
     } else {
@@ -969,7 +961,7 @@ private fun InstrumentDeckTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Left Slot (48dp min touch target): Crisp hamburger menu + live health dot + badge
+            // Left Slot (48dp min touch target): Clean hamburger menu + badge only when unread/pending approvals exist
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -985,21 +977,12 @@ private fun InstrumentDeckTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Menu,
-                            contentDescription = null,
-                            tint = cs.onSurface,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .align(Alignment.TopEnd)
-                                .clip(CircleShape)
-                                .background(healthColor),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Menu,
+                        contentDescription = null,
+                        tint = cs.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
                     if (badgeCount > 0) {
                         Surface(
                             color = if (state.totalCrossProfileOpenRequests > 0) cs.errorContainer else cs.primaryContainer,

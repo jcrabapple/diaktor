@@ -714,4 +714,39 @@ class TrackAChatAndModelPickerTest {
         composeRule.onNodeWithTag("console_home_new_chat_button").performClick()
         assertTrue(newChatClicked)
     }
+
+    @Test
+    fun staleWorkerSessionDoesNotShowIdleBotAsWorking() {
+        val staleWorkerBot = ProfileEntity(
+            serverId = "s1",
+            name = "ops",
+            displayName = "Ops Bot",
+            model = "anthropic/claude-sonnet-4",
+            workerSessionId = "old-worker-1",
+            updatedAt = System.currentTimeMillis() - 600_000L, // 10 minutes stale
+        )
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                ConsoleHomeScreen(
+                    serverName = "homelab",
+                    isOnline = true,
+                    activeProfileName = "default",
+                    profiles = listOf(staleWorkerBot),
+                    sessions = emptyList(),
+                    kanban = KanbanUiState(),
+                    cronJobs = emptyList(),
+                    pendingApprovalCount = 0,
+                    onRefresh = {},
+                    onOpenSession = {},
+                    onOpenBotChat = {},
+                    onOpenDestination = {},
+                    onNewChat = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Ops Bot").assertIsDisplayed()
+        composeRule.onNodeWithText("claude-sonnet-4").assertIsDisplayed()
+        composeRule.onNodeWithText("● Working").assertDoesNotExist()
+    }
 }

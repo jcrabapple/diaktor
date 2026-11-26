@@ -109,7 +109,11 @@ fun ConsoleHomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to chat")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back to chat",
+                        tint = cs.onSurface,
+                    )
                 }
                 Column {
                     Text(
@@ -311,7 +315,20 @@ fun ConsoleHomeScreen(
             // 2. "Bots" Roster Card
             if (profiles.isNotEmpty()) {
                 item(key = "bots_card") {
-                    val workingBots = profiles.count { !it.workerSessionId.isNullOrBlank() }
+                    val nowMs = System.currentTimeMillis()
+                    fun isProfileWorking(profile: ProfileEntity): Boolean {
+                        val hasRunningSession = sessions.any {
+                            !it.isArchived && it.isRunning && it.profileName == profile.name
+                        }
+                        val hasRunningKanban = kanban.allTasks.any {
+                            it.status == "running" && it.assignee.equals(profile.name, ignoreCase = true)
+                        }
+                        val hasFreshWorker = !profile.workerSessionId.isNullOrBlank() &&
+                            profile.updatedAt > 0L &&
+                            (nowMs - profile.updatedAt) in -60_000L..180_000L
+                        return hasRunningSession || hasRunningKanban || hasFreshWorker
+                    }
+                    val workingBots = profiles.count { isProfileWorking(it) }
                     Surface(
                         color = cs.surfaceContainer,
                         shape = RoundedCornerShape(20.dp),
@@ -360,7 +377,7 @@ fun ConsoleHomeScreen(
 
                             profiles.take(5).forEachIndexed { idx, profile ->
                                 val avatarColor = HOME_AVATAR_PALETTE[abs(profile.name.hashCode()) % HOME_AVATAR_PALETTE.size]
-                                val working = !profile.workerSessionId.isNullOrBlank()
+                                val working = isProfileWorking(profile)
                                 val needsYou = profile.openRequestCount > 0
                                 Row(
                                     modifier = Modifier
