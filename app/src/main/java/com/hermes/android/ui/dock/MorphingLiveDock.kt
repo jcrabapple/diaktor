@@ -1,0 +1,843 @@
+package com.hermes.android.ui.dock
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.hermes.android.audio.VoicePhase
+import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.routing.AudioRouteType
+import com.hermes.android.ui.state.LiveDockState
+import com.hermes.android.ui.theme.LocalHermesBranding
+import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReducedMotion
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlinx.coroutines.delay
+
+/**
+ * State 1 & State 2 of the 3-State Morphing Bottom Live Dock (`docs/DESIGN.md` §6),
+ * mounted OUTSIDE `NavHost` and Workspace Hub overlays so Voice never drops across navigation.
+ */
+@Composable
+fun BottomLiveDockBar(
+    dockState: LiveDockState,
+    draft: String,
+    isGenerating: Boolean,
+    queuedPromptCount: Int,
+    activeModelLabel: String,
+    voiceState: VoiceSessionState,
+    inlineKeyboardOpen: Boolean,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onStopGenerating: () -> Unit,
+    onInsertSlash: () -> Unit,
+    onStartVoice: () -> Unit,
+    onExpandVoiceStage: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleInlineKeyboard: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (dockState) {
+        LiveDockState.TEXT_COMPOSER -> {
+            TextReadyComposerDock(
+                draft = draft,
+                isGenerating = isGenerating,
+                queuedPromptCount = queuedPromptCount,
+                activeModelLabel = activeModelLabel,
+                onDraftChange = onDraftChange,
+                onSend = onSend,
+                onStopGenerating = onStopGenerating,
+                onInsertSlash = onInsertSlash,
+                onStartVoice = onStartVoice,
+                modifier = modifier,
+            )
+        }
+        LiveDockState.ACTIVE_MINI_BAR -> {
+            Column(modifier = modifier.fillMaxWidth()) {
+                if (inlineKeyboardOpen) {
+                    InlineVoiceTextBar(
+                        draft = draft,
+                        onDraftChange = onDraftChange,
+                        onSend = onSend,
+                    )
+                }
+                ActiveLiveMiniDock(
+                    voiceState = voiceState,
+                    onExpandStage = onExpandVoiceStage,
+                    onToggleMute = onToggleMute,
+                    onToggleKeyboard = onToggleInlineKeyboard,
+                )
+            }
+        }
+        LiveDockState.FULL_VOICE_STAGE -> Unit
+    }
+}
+
+@Composable
+private fun TextReadyComposerDock(
+    draft: String,
+    isGenerating: Boolean,
+    queuedPromptCount: Int,
+    activeModelLabel: String,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onStopGenerating: () -> Unit,
+    onInsertSlash: () -> Unit,
+    onStartVoice: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val branding = LocalHermesBranding.current
+
+    Surface(
+        color = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        shadowElevation = 3.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("text_composer_dock"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact context strip when model pill or queued prompts exist
+            if (activeModelLabel.isNotBlank() || queuedPromptCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = activeModelLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (queuedPromptCount > 0) {
+                        Surface(
+                            color = cs.secondaryContainer,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = "$queuedPromptCount queued",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = onInsertSlash,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("composer_attach_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Attach or insert command",
+                        tint = cs.onSurfaceVariant,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "Message ${branding.agentName}… (/ for commands)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = onDraftChange,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                        cursorBrush = SolidColor(cs.primary),
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("composer_input"),
+                    )
+                }
+
+                when {
+                    isGenerating && draft.isBlank() -> {
+                        Surface(
+                            color = cs.errorContainer,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onStopGenerating)
+                                .semantics { contentDescription = "Stop generating" }
+                                .testTag("composer_stop_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.Stop, contentDescription = null, tint = cs.onErrorContainer)
+                            }
+                        }
+                    }
+                    draft.isNotBlank() -> {
+                        Surface(
+                            color = cs.primary,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onSend)
+                                .semantics { contentDescription = "Send message" }
+                                .testTag("composer_send_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = cs.onPrimary)
+                            }
+                        }
+                    }
+                    else -> {
+                        // Foreground gesture required by Android 15 to launch HermesVoiceService.
+                        Surface(
+                            color = cs.primaryContainer,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable(onClick = onStartVoice)
+                                .semantics { contentDescription = "Start Gemini Live voice" }
+                                .testTag("live_waveform_pill"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    tint = cs.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineVoiceTextBar(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainer,
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("inline_voice_keyboard_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (draft.isEmpty()) {
+                    Text(
+                        text = "Type silently without ending voice…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            IconButton(
+                onClick = onSend,
+                enabled = draft.isNotBlank(),
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Send typed message", tint = cs.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveLiveMiniDock(
+    voiceState: VoiceSessionState,
+    onExpandStage: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleKeyboard: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
+
+    val ringColor = when {
+        voiceState.privacyCurtainActive || voiceState.isMuted -> cs.outline
+        voiceState.phase == VoicePhase.SPEAKING -> hermesColors.ok
+        voiceState.phase == VoicePhase.THINKING -> cs.tertiary
+        else -> cs.primary
+    }
+    val statusWord = when {
+        voiceState.privacyCurtainActive -> "CURTAIN · MUTED"
+        voiceState.isMuted -> "MUTED"
+        voiceState.phase == VoicePhase.SPEAKING -> "SPEAKING"
+        voiceState.phase == VoicePhase.THINKING -> "THINKING"
+        voiceState.phase == VoicePhase.ROTATING -> "ROTATING"
+        else -> "LISTENING"
+    }
+    val routeBadge = when (voiceState.activeRoute.type) {
+        AudioRouteType.BLE_HEADSET, AudioRouteType.BLUETOOTH_SCO -> "BT"
+        AudioRouteType.WIRED_HEADSET -> "HDST"
+        AudioRouteType.EARPIECE -> "EAR"
+        AudioRouteType.SPEAKER -> "SPK"
+    }
+    val caption = voiceState.assistantCaption.ifBlank {
+        voiceState.userCaption.ifBlank { "Tap to open Voice Stage" }
+    }
+
+    Surface(
+        color = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        border = BorderStroke(1.dp, if (voiceState.isMuted) cs.outlineVariant else cs.primary),
+        shadowElevation = 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .testTag("active_live_dock"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onExpandStage,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("dock_expand_button"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .border(2.dp, ringColor, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = "Expand voice stage",
+                        tint = ringColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onExpandStage),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = "LIVE · $statusWord · $routeBadge",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ringColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = caption,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+
+            Surface(
+                color = if (voiceState.isMuted) cs.errorContainer else cs.surfaceContainerHighest,
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleMute)
+                    .semantics {
+                        contentDescription = if (voiceState.isMuted) "Unmute microphone" else "Mute microphone"
+                    }
+                    .testTag("dock_mute_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (voiceState.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                        contentDescription = null,
+                        tint = if (voiceState.isMuted) cs.onErrorContainer else cs.onSurface,
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onToggleKeyboard,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("dock_keyboard_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Keyboard,
+                    contentDescription = "Type message while on voice",
+                    tint = cs.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * State 3: Always dark-first Full-Screen Voice Stage (`docs/DESIGN.md` §6.3).
+ * Primary transport controls enforce `>= 56.dp` (Mute `72.dp`) for eyes-free / vehicle safety.
+ */
+@Composable
+fun FullScreenVoiceStage(
+    sessionTitle: String,
+    profileName: String,
+    voiceState: VoiceSessionState,
+    needsManualConnectButton: Boolean,
+    laneASlot: (@Composable () -> Unit)?,
+    onCollapseToMiniBar: () -> Unit,
+    onSelectAudioRoute: (String) -> Unit,
+    onConnectNow: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEndVoice: () -> Unit,
+    onSwitchToType: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val hermesColors = LocalHermesColors.current
+    val cs = MaterialTheme.colorScheme
+    val reducedMotion = LocalReducedMotion.current
+
+    var routeMenuOpen by remember { mutableStateOf(false) }
+    var elapsedSeconds by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(voiceState.startedAtMs) {
+        val start = voiceState.startedAtMs ?: return@LaunchedEffect
+        while (true) {
+            elapsedSeconds = ((System.currentTimeMillis() - start) / 1000L).coerceAtLeast(0L)
+            delay(1_000L)
+        }
+    }
+
+    val elapsedText = String.format(Locale.US, "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)
+    val stageInk = Color(0xFFF2F4F8)
+    val stageMuted = Color(0xFFA7B0BE)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(hermesColors.voiceStageBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("full_voice_stage"),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 560.dp)
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // 1. Top Strip (56dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(
+                    onClick = onCollapseToMiniBar,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("voice_stage_collapse_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Collapse to mini bar",
+                        tint = stageInk,
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = sessionTitle.ifBlank { "Hermes Voice" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = stageInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = profileName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = stageMuted,
+                        maxLines = 1,
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { routeMenuOpen = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_stage_route_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                            contentDescription = "Audio route: ${voiceState.activeRoute.label}",
+                            tint = stageInk,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = routeMenuOpen,
+                        onDismissRequest = { routeMenuOpen = false },
+                    ) {
+                        voiceState.availableRoutes.forEach { route ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (route.isSelected) "✓ ${route.label}" else route.label)
+                                },
+                                onClick = {
+                                    routeMenuOpen = false
+                                    onSelectAudioRoute(route.id)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = elapsedText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = stageInk,
+                    modifier = Modifier.testTag("voice_stage_timer"),
+                )
+            }
+
+            // 2. Delegation & Tool Activity Strip
+            if (voiceState.activeTools.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (tool in voiceState.activeTools) {
+                        Surface(
+                            color = hermesColors.voiceStageSurface,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, hermesColors.voiceStagePrimary),
+                        ) {
+                            Text(
+                                text = tool,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = hermesColors.voiceStagePrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // 3. Spatial Voice Ring (or manual Tap to Connect fallback for shortcut launch)
+            if (needsManualConnectButton) {
+                Button(
+                    onClick = onConnectNow,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = hermesColors.voiceStagePrimary,
+                        contentColor = Color(0xFF0B0D12),
+                    ),
+                    modifier = Modifier
+                        .height(72.dp)
+                        .testTag("voice_stage_tap_to_connect"),
+                ) {
+                    Text("Tap to Connect Voice", style = MaterialTheme.typography.titleMedium)
+                }
+            } else {
+                val activeAmplitude = when {
+                    voiceState.isMuted -> 0f
+                    voiceState.phase == VoicePhase.SPEAKING -> voiceState.outputRms
+                    else -> voiceState.inputRms
+                }
+                val ringAccent = when {
+                    voiceState.isMuted -> stageMuted
+                    voiceState.phase == VoicePhase.SPEAKING -> hermesColors.ok
+                    else -> hermesColors.voiceStagePrimary
+                }
+                SpatialVoiceRing(
+                    amplitude = if (reducedMotion) 0f else activeAmplitude,
+                    isActive = !voiceState.isMuted && voiceState.phase != VoicePhase.IDLE,
+                    ringColor = ringAccent,
+                    modifier = Modifier
+                        .size(180.dp)
+                        .semantics { contentDescription = "Voice activity indicator: ${voiceState.phase.name}" },
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // 4. Dual Live Captions
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+            ) {
+                if (voiceState.userCaption.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(hermesColors.voiceStageSurface, MaterialTheme.shapes.medium)
+                            .padding(12.dp),
+                    ) {
+                        Text("YOU", style = MaterialTheme.typography.labelSmall, color = stageMuted)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = voiceState.userCaption,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = stageMuted,
+                        )
+                    }
+                }
+
+                Text(
+                    text = voiceState.assistantCaption.ifBlank {
+                        if (voiceState.isMuted) "Microphone muted" else "Listening…"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = stageInk,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+
+            // 5. Optional Lane A Interlock Slot
+            laneASlot?.invoke()
+
+            // 6. Bottom Transport Bar (56dp Type, 72dp Mute, 56dp End)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                Surface(
+                    color = hermesColors.voiceStageSurface,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onSwitchToType)
+                        .semantics { contentDescription = "Switch to typing" }
+                        .testTag("voice_stage_type_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Keyboard, contentDescription = null, tint = stageInk)
+                    }
+                }
+
+                Surface(
+                    color = if (voiceState.isMuted) cs.errorContainer else hermesColors.voiceStagePrimary,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleMute)
+                        .semantics {
+                            contentDescription = if (voiceState.isMuted) "Unmute microphone" else "Mute microphone"
+                        }
+                        .testTag("voice_stage_mute_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (voiceState.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                            contentDescription = null,
+                            tint = if (voiceState.isMuted) cs.onErrorContainer else Color(0xFF0B0D12),
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                }
+
+                Surface(
+                    color = cs.errorContainer,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onEndVoice)
+                        .semantics { contentDescription = "End voice session" }
+                        .testTag("voice_stage_end_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.CallEnd, contentDescription = null, tint = cs.onErrorContainer)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpatialVoiceRing(
+    amplitude: Float,
+    isActive: Boolean,
+    ringColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val baseRadius = size.minDimension * 0.34f
+        val dynamicRadius = baseRadius + (amplitude.coerceIn(0f, 1f) * size.minDimension * 0.10f)
+        val strokeWidth = if (isActive) 4.dp.toPx() else 2.dp.toPx()
+
+        drawCircle(
+            color = ringColor.copy(alpha = 0.25f),
+            radius = dynamicRadius + 10.dp.toPx(),
+            center = center,
+            style = Stroke(width = 1.5.dp.toPx()),
+        )
+        drawCircle(
+            color = ringColor,
+            radius = dynamicRadius,
+            center = center,
+            style = Stroke(width = strokeWidth),
+        )
+
+        // 24 radial instrument tick marks around the acoustic dial
+        val tickCount = 24
+        for (i in 0 until tickCount) {
+            val angleRad = Math.toRadians((i * 360.0) / tickCount)
+            val tickLen = (if (i % 3 == 0) 10.dp else 5.dp).toPx() * (1f + amplitude * 0.6f)
+            val inner = dynamicRadius + 14.dp.toPx()
+            val outer = inner + tickLen
+            val start = Offset(
+                x = center.x + (cos(angleRad) * inner).toFloat(),
+                y = center.y + (sin(angleRad) * inner).toFloat(),
+            )
+            val end = Offset(
+                x = center.x + (cos(angleRad) * outer).toFloat(),
+                y = center.y + (sin(angleRad) * outer).toFloat(),
+            )
+            drawLine(
+                color = ringColor.copy(alpha = if (i % 3 == 0) 0.85f else 0.45f),
+                start = start,
+                end = end,
+                strokeWidth = 1.5.dp.toPx(),
+            )
+        }
+    }
+}

@@ -1,0 +1,675 @@
+package com.hermes.android.ui.shell
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.hermes.android.database.entity.ProfileEntity
+import com.hermes.android.protocol.client.PairOutcome
+import com.hermes.android.protocol.model.SkinPayload
+import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.dock.BottomLiveDockBar
+import com.hermes.android.ui.dock.FullScreenVoiceStage
+import com.hermes.android.ui.interruptions.LaneACardStack
+import com.hermes.android.ui.interruptions.LaneBPrivacyCurtainOverlay
+import com.hermes.android.ui.pairing.PairingScreen
+import com.hermes.android.ui.state.ContextPaneTab
+import com.hermes.android.ui.state.HermesShellUiState
+import com.hermes.android.ui.state.LiveDockState
+import com.hermes.android.ui.state.WorkspaceDestination
+import com.hermes.android.ui.theme.LocalHermesBranding
+import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.ThemePolarity
+import com.hermes.android.ui.theme.ThemeSource
+import kotlinx.coroutines.launch
+
+/**
+ * Root adaptive Instrument Deck shell (`docs/DESIGN.md` §§5–7):
+ * - Phone (`< 600.dp`, verified at `320.dp` & `390.dp`): Top Bar + Left Drawer + Workspace Hub.
+ * - Medium Tablet (`600.dp..839.dp`): Left `80.dp` `NavigationRail` + Center Stage + toggleable Right Context Pane.
+ * - Expanded Tablet (`>= 840.dp`): Persistent `260.dp` Sidebar (1-tap collapsible) + Center Stage + Right Context Pane.
+ * - Bottom Live Dock is mounted outside navigation/Workspace Hub so State 2 audio never drops.
+ * - Lane B Privacy Curtain takes absolute Z-order priority, concealing underlying chat semantics and setting `FLAG_SECURE`.
+ */
+@Composable
+fun InstrumentDeckShell(
+    state: HermesShellUiState,
+    themeSource: ThemeSource,
+    themePolarity: ThemePolarity,
+    onDraftChange: (String) -> Unit,
+    onSendDraft: () -> Unit,
+    onStopGenerating: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onOpenBotChat: (ProfileEntity) -> Unit,
+    onRetryConnection: () -> Unit,
+    onContinueGoneSession: () -> Unit,
+    onDismissGoneSession: () -> Unit,
+    onRespondLaneAApproval: (requestId: String, choice: String, reason: String?) -> Unit,
+    onRespondLaneAClarify: (requestId: String, answerText: String) -> Unit,
+    onCancelLaneAClarify: (requestId: String) -> Unit,
+    onLaneBCurtainLifecycle: (active: Boolean) -> Unit,
+    onLaneBFlagSecureChanged: ((Boolean) -> Unit)? = null,
+    onSubmitLaneBSecret: (requestId: String, secretChars: CharArray) -> Unit,
+    onCancelLaneBSecret: (requestId: String) -> Unit,
+    onStartVoice: () -> Unit,
+    onExpandVoiceStage: () -> Unit,
+    onCollapseVoiceStage: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEndVoice: () -> Unit,
+    onToggleInlineVoiceKeyboard: () -> Unit,
+    onSelectAudioRoute: (String) -> Unit,
+    onOpenWorkspaceHub: (Boolean) -> Unit,
+    onNavigateWorkspace: (WorkspaceDestination?) -> Unit,
+    onToggleRightContextPane: () -> Unit,
+    onSelectContextPaneTab: (ContextPaneTab) -> Unit,
+    onSelectThemeSource: (ThemeSource) -> Unit,
+    onSelectThemePolarity: (ThemePolarity) -> Unit,
+    onSelectPreviewSkin: (SkinPayload) -> Unit,
+    onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
+    onClosePairing: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
+    // chat/voice UI and semantics completely (`docs/DESIGN.md` §7.2 & §11.6).
+    val laneB = state.activeLaneBPrompt
+    if (laneB != null) {
+        LaneBPrivacyCurtainOverlay(
+            prompt = laneB,
+            onCurtainLifecycle = onLaneBCurtainLifecycle,
+            onFlagSecureChanged = onLaneBFlagSecureChanged,
+            onSubmitSecret = onSubmitLaneBSecret,
+            onCancel = onCancelLaneBSecret,
+            modifier = modifier,
+        )
+        return
+    }
+
+    // State 3 Full-Screen Voice Stage (dark-first canvas)
+    if (state.dockState == LiveDockState.FULL_VOICE_STAGE) {
+        FullScreenVoiceStage(
+            sessionTitle = state.activeSession?.title ?: "New Chat",
+            profileName = state.activeProfile?.displayName ?: state.activeProfileName,
+            voiceState = state.voiceState,
+            needsManualConnectButton = state.launchedFromVoiceShortcut && !state.voiceState.isActive,
+            laneASlot = if (state.foregroundLaneARequests.isNotEmpty()) {
+                {
+                    LaneACardStack(
+                        requests = state.foregroundLaneARequests,
+                        onRespondApproval = onRespondLaneAApproval,
+                        onRespondClarify = onRespondLaneAClarify,
+                        onCancelClarify = onCancelLaneAClarify,
+                    )
+                }
+            } else {
+                null
+            },
+            onCollapseToMiniBar = onCollapseVoiceStage,
+            onSelectAudioRoute = onSelectAudioRoute,
+            onConnectNow = onStartVoice,
+            onToggleMute = onToggleMute,
+            onEndVoice = onEndVoice,
+            onSwitchToType = {
+                onCollapseVoiceStage()
+                if (!state.inlineVoiceKeyboardOpen) onToggleInlineVoiceKeyboard()
+            },
+            modifier = modifier,
+        )
+        return
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding(),
+    ) {
+        val screenWidth = maxWidth
+        val isTablet = screenWidth >= 600.dp
+        val isExpandedTablet = screenWidth >= 840.dp
+        val horizontalPadding = if (screenWidth < 360.dp) 12.dp else 16.dp
+
+        val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+        val drawerScope = rememberCoroutineScope()
+        var sidebarExpanded by remember(isExpandedTablet) { mutableStateOf(isExpandedTablet) }
+
+        val drawerBody: @Composable () -> Unit = {
+            SessionAndBotRosterContent(
+                activeServer = state.activeServer,
+                profiles = state.profiles,
+                activeProfileName = state.activeProfileName,
+                sessions = state.sessions,
+                activeSessionId = state.activeSessionId,
+                searchQuery = state.sessionSearchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                onNewChat = {
+                    onNewChat()
+                    drawerScope.launch { drawerState.close() }
+                },
+                onSelectSession = { sid ->
+                    onSelectSession(sid)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onOpenBotChat = { profile ->
+                    onOpenBotChat(profile)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onOpenPairing = {
+                    onNavigateWorkspace(WorkspaceDestination.PAIRING)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onOpenSettings = {
+                    onNavigateWorkspace(WorkspaceDestination.SETTINGS)
+                    drawerScope.launch { drawerState.close() }
+                },
+            )
+        }
+
+        val centerStageWithDock: @Composable (Modifier) -> Unit = { stageModifier ->
+            Column(
+                modifier = stageModifier
+                    .fillMaxHeight()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                InstrumentDeckTopBar(
+                    screenWidth = screenWidth,
+                    isTablet = isTablet,
+                    state = state,
+                    onProfileClick = {
+                        if (isTablet) {
+                            sidebarExpanded = !sidebarExpanded
+                        } else {
+                            drawerScope.launch { drawerState.open() }
+                        }
+                    },
+                    onHubOrPaneClick = {
+                        if (isTablet) {
+                            onToggleRightContextPane()
+                        } else {
+                            onOpenWorkspaceHub(!state.workspaceHubOpen)
+                        }
+                    },
+                    onSubagentPillClick = {
+                        if (isTablet) {
+                            onSelectContextPaneTab(ContextPaneTab.AGENTS)
+                            if (!state.rightContextPaneOpen) onToggleRightContextPane()
+                        } else {
+                            onNavigateWorkspace(WorkspaceDestination.COMMAND_CENTER)
+                        }
+                    },
+                )
+
+                ConnectionStatusStrip(
+                    connectionState = state.connectionState,
+                    serverName = state.activeServer?.serverName ?: "Hermes",
+                    onRetry = onRetryConnection,
+                )
+
+                // Main content slot (Chat timeline, Workspace Hub, Settings, Pairing, or Workspace screen)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    val contentModifier = if (isTablet) {
+                        Modifier
+                            .fillMaxHeight()
+                            .widthIn(max = 720.dp)
+                            .fillMaxWidth()
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+
+                    when {
+                        state.showPairingScreen || state.activeWorkspaceDestination == WorkspaceDestination.PAIRING -> {
+                            PairingScreen(
+                                onPairHost = onPairHost,
+                                onDone = onClosePairing,
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.workspaceHubOpen -> {
+                            WorkspaceHubOverlay(
+                                onSelectDestination = { dest -> onNavigateWorkspace(dest) },
+                                onDismiss = { onOpenWorkspaceHub(false) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS -> {
+                            SettingsDestinationView(
+                                themeSource = themeSource,
+                                themePolarity = themePolarity,
+                                activeSkin = state.activeSkin,
+                                onSelectThemeSource = onSelectThemeSource,
+                                onSelectThemePolarity = onSelectThemePolarity,
+                                onSelectPreviewSkin = onSelectPreviewSkin,
+                                onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination != null -> {
+                            WorkspacePlaceholderDestination(
+                                destination = state.activeWorkspaceDestination,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        else -> {
+                            InstrumentDeckTimeline(
+                                items = state.timeline,
+                                activeModel = state.activeModelLabel,
+                                activeProfile = state.activeProfile?.displayName ?: state.activeProfileName,
+                                horizontalPadding = horizontalPadding,
+                                onStarterPrompt = { prompt ->
+                                    onDraftChange(prompt)
+                                    onSendDraft()
+                                },
+                                onStartVoice = onStartVoice,
+                                modifier = contentModifier,
+                            )
+                        }
+                    }
+                }
+
+                // Gone-Session Draft Rescue card directly above composer (preserves composer draft!)
+                state.goneSessionRescue?.let { rescue ->
+                    GoneSessionDraftRescueCard(
+                        rescue = rescue,
+                        onContinueInNewSession = onContinueGoneSession,
+                        onDismiss = onDismissGoneSession,
+                    )
+                }
+
+                // Lane A Pinned CardStack (foreground session approvals / clarify, imePadding()-aware)
+                if (state.foregroundLaneARequests.isNotEmpty() && !state.showPairingScreen) {
+                    LaneACardStack(
+                        requests = state.foregroundLaneARequests,
+                        onRespondApproval = onRespondLaneAApproval,
+                        onRespondClarify = onRespondLaneAClarify,
+                        onCancelClarify = onCancelLaneAClarify,
+                    )
+                }
+
+                // Morphing Bottom Live Dock — ALWAYS outside navigation / Workspace Hub overlays!
+                val showDock = !state.showPairingScreen || state.dockState == LiveDockState.ACTIVE_MINI_BAR
+                if (showDock) {
+                    val dockModifier = if (isTablet) {
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .widthIn(max = 720.dp)
+                            .padding(horizontal = 16.dp)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+                    BottomLiveDockBar(
+                        dockState = state.dockState,
+                        draft = state.composerDraft,
+                        isGenerating = state.isGenerating,
+                        queuedPromptCount = state.queuedPromptCount,
+                        activeModelLabel = state.activeModelLabel,
+                        voiceState = state.voiceState,
+                        inlineKeyboardOpen = state.inlineVoiceKeyboardOpen,
+                        onDraftChange = onDraftChange,
+                        onSend = onSendDraft,
+                        onStopGenerating = onStopGenerating,
+                        onInsertSlash = {
+                            if (!state.composerDraft.startsWith("/")) {
+                                onDraftChange("/" + state.composerDraft)
+                            }
+                        },
+                        onStartVoice = onStartVoice,
+                        onExpandVoiceStage = onExpandVoiceStage,
+                        onToggleMute = onToggleMute,
+                        onToggleInlineKeyboard = onToggleInlineVoiceKeyboard,
+                        modifier = dockModifier,
+                    )
+                }
+            }
+        }
+
+        if (!isTablet) {
+            // Phone (< 600dp): ModalNavigationDrawer + Full-Width Stage
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet(
+                        modifier = Modifier.width((screenWidth - 56.dp).coerceAtMost(304.dp)),
+                    ) {
+                        drawerBody()
+                    }
+                },
+            ) {
+                centerStageWithDock(Modifier.fillMaxSize())
+            }
+        } else {
+            // Tablet / Unfolded (>= 600dp): Left Rail or Persistent Sidebar + Center Stage + Toggleable Right Context Pane
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (sidebarExpanded && isExpandedTablet) {
+                    Box(
+                        modifier = Modifier
+                            .width(260.dp)
+                            .fillMaxHeight()
+                            .testTag("tablet_expanded_sidebar"),
+                    ) {
+                        drawerBody()
+                    }
+                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                } else {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .width(80.dp)
+                            .fillMaxHeight()
+                            .testTag("tablet_navigation_rail"),
+                    ) {
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = {
+                                if (isExpandedTablet) {
+                                    sidebarExpanded = true
+                                } else {
+                                    drawerScope.launch { drawerState.open() }
+                                }
+                            },
+                            icon = { Icon(Icons.Outlined.Menu, contentDescription = "Sessions & Bot Roster") },
+                            label = { Text("Roster") },
+                        )
+                        NavigationRailItem(
+                            selected = state.activeWorkspaceDestination == null && !state.workspaceHubOpen,
+                            onClick = { onNavigateWorkspace(null) },
+                            icon = { Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Chat") },
+                            label = { Text("Chat") },
+                        )
+                        NavigationRailItem(
+                            selected = state.workspaceHubOpen,
+                            onClick = { onOpenWorkspaceHub(!state.workspaceHubOpen) },
+                            icon = { Icon(Icons.Outlined.GridView, contentDescription = "Workspace Hub") },
+                            label = { Text("Hub") },
+                        )
+                        NavigationRailItem(
+                            selected = state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS,
+                            onClick = { onNavigateWorkspace(WorkspaceDestination.SETTINGS) },
+                            icon = { Icon(Icons.Outlined.Settings, contentDescription = "Settings") },
+                            label = { Text("Settings") },
+                        )
+                    }
+                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
+
+                centerStageWithDock(Modifier.weight(1f))
+
+                // Toggleable Right Context Pane (stream state lives in state.contextPaneState above this conditional!)
+                if (state.rightContextPaneOpen) {
+                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    TabletRightContextPane(
+                        state = state.contextPaneState,
+                        onSelectTab = onSelectContextPaneTab,
+                        modifier = Modifier
+                            .width(if (isExpandedTablet) 340.dp else 280.dp)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstrumentDeckTopBar(
+    screenWidth: Dp,
+    isTablet: Boolean,
+    state: HermesShellUiState,
+    onProfileClick: () -> Unit,
+    onHubOrPaneClick: () -> Unit,
+    onSubagentPillClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
+    val branding = LocalHermesBranding.current
+
+    val healthColor = when (state.connectionState) {
+        is ConnectionState.Connected -> hermesColors.ok
+        is ConnectionState.Reconnecting,
+        is ConnectionState.Connecting,
+        is ConnectionState.ProbingEndpoints -> hermesColors.warn
+        else -> cs.error
+    }
+
+    val badgeCount = if (state.totalCrossProfileOpenRequests > 0) {
+        state.totalCrossProfileOpenRequests
+    } else {
+        state.totalCrossProfileUnread
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .background(cs.surfaceContainerLow)
+                .padding(horizontal = 8.dp)
+                .testTag("instrument_top_bar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Left Slot (48dp min touch target): Profile avatar + health dot + badge
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onProfileClick)
+                    .padding(horizontal = 4.dp)
+                    .semantics { contentDescription = "Open profiles and sessions" }
+                    .testTag("top_bar_profile_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(modifier = Modifier.size(32.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .align(Alignment.Center)
+                            .clip(CircleShape)
+                            .background(cs.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = state.activeProfile?.displayName?.take(1)?.uppercase()
+                                ?: branding.welcomeGlyph,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .align(Alignment.BottomEnd)
+                            .clip(CircleShape)
+                            .background(healthColor),
+                    )
+                }
+
+                // Omit profile text label below 360dp so 320dp phones keep full title budget!
+                if (screenWidth >= 360.dp) {
+                    Text(
+                        text = state.activeProfile?.displayName ?: state.activeProfileName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 84.dp),
+                    )
+                }
+
+                if (badgeCount > 0) {
+                    Surface(
+                        color = if (state.totalCrossProfileOpenRequests > 0) cs.errorContainer else cs.primaryContainer,
+                        shape = MaterialTheme.shapes.extraSmall,
+                    ) {
+                        Text(
+                            text = badgeCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.totalCrossProfileOpenRequests > 0) cs.onErrorContainer else cs.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+
+            // Center Slot: Session title + optional [N⚡] subagent pill
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (state.contextPaneState.activeSubagentCount > 0) {
+                    Surface(
+                        color = cs.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.extraSmall,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable(onClick = onSubagentPillClick),
+                    ) {
+                        Text(
+                            text = "${state.contextPaneState.activeSubagentCount}⚡",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = hermesColors.toolAccent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            // Right Slot (48dp x 48dp): Workspace Hub (phone) or Right Context Pane toggle (tablet)
+            IconButton(
+                onClick = onHubOrPaneClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag(if (isTablet) "top_bar_pane_toggle" else "top_bar_hub_button"),
+            ) {
+                Icon(
+                    imageVector = if (isTablet) Icons.AutoMirrored.Outlined.ViewSidebar else Icons.Outlined.GridView,
+                    contentDescription = if (isTablet) "Toggle context pane" else "Workspace Hub",
+                    tint = cs.onSurface,
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+    }
+}
+
+@Composable
+private fun WorkspacePlaceholderDestination(
+    destination: WorkspaceDestination,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .testTag("workspace_destination_${destination.name}"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Text(destination.title, style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+                Text(destination.subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onBack),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                    Text("Back to Chat", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+        Text(
+            text = when (destination) {
+                WorkspaceDestination.COMMAND_CENTER -> "No active subagents or background processes in this session."
+                WorkspaceDestination.STARMAP -> "No skills or memories mapped yet for this profile."
+                else -> "${destination.title} ready for live session telemetry."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+        )
+    }
+}

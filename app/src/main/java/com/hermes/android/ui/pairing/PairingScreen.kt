@@ -1,0 +1,575 @@
+package com.hermes.android.ui.pairing
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FlashlightOff
+import androidx.compose.material.icons.outlined.FlashlightOn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.hermes.android.protocol.client.PairOutcome
+import com.hermes.android.protocol.model.MobilePairResponse
+import com.hermes.android.protocol.pairing.ParsedPairUri
+import com.hermes.android.protocol.security.LanSecurityPolicy
+import java.util.concurrent.Executors
+import kotlinx.coroutines.launch
+
+enum class PairingMode {
+    SCAN_QR,
+    MANUAL_ENTRY,
+}
+
+enum class CleartextClassification {
+    HTTPS_OR_EMPTY,
+    PRIVATE_LAN_OR_TAILSCALE_HTTP,
+    PUBLIC_HTTP_BLOCKED,
+}
+
+fun classifyPairingUrl(rawUrl: String): CleartextClassification {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("https://", ignoreCase = true)) {
+        return CleartextClassification.HTTPS_OR_EMPTY
+    }
+    if (!trimmed.startsWith("http://", ignoreCase = true)) {
+        return CleartextClassification.HTTPS_OR_EMPTY
+    }
+    val allowedWithOptIn = runCatching {
+        LanSecurityPolicy.validateUrl(trimmed, allowInsecureLan = true, allowLoopbackCleartext = false)
+    }.isSuccess
+    return if (allowedWithOptIn) {
+        CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP
+    } else {
+        CleartextClassification.PUBLIC_HTTP_BLOCKED
+    }
+}
+
+/**
+ * Device Pairing Screen (`docs/DESIGN.md` §9):
+ * - 2-segment `Scan QR` (`CameraX` + `zxing-cpp`, zero Play Services ML Kit) | `Manual Entry`.
+ * - Enforces explicit per-connection `allowInsecureLan` opt-in for RFC1918/Tailscale `http://`
+ *   and hard-blocks public `http://`.
+ * - Shows SPKI SHA-256 certificate trust dialog before pairing pinned self-signed hosts.
+ */
+@Composable
+fun PairingScreen(
+    onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
+    onDone: () -> Unit,
+    initialMode: PairingMode = PairingMode.MANUAL_ENTRY,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+
+    var mode by remember { mutableStateOf(initialMode) }
+    var hostUrl by remember { mutableStateOf("") }
+    var pairCode by remember { mutableStateOf("") }
+    var deviceName by remember { mutableStateOf(Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Device") }
+    var allowInsecureLan by remember { mutableStateOf(false) }
+    var spkiPin by remember { mutableStateOf<String?>(null) }
+
+    var pendingSpkiTrust by remember { mutableStateOf<ParsedPairUri?>(null) }
+    var pairingInFlight by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var pairedSuccess by remember { mutableStateOf<MobilePairResponse?>(null) }
+
+    var cameraGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        cameraGranted = granted
+    }
+
+    fun executePair(
+        url: String,
+        code: String,
+        devName: String,
+        spki: String?,
+        insecureLan: Boolean,
+    ) {
+        if (pairingInFlight) return
+        pairingInFlight = true
+        errorMessage = null
+        scope.launch {
+            val outcome = onPairHost(url, code, devName, spki, insecureLan)
+            pairingInFlight = false
+            when (outcome) {
+                is PairOutcome.Success -> pairedSuccess = outcome.response
+                is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Invalid or expired pair code."
+                is PairOutcome.RateLimited -> errorMessage =
+                    "Too many pairing attempts. Retry in ${outcome.retryAfterSeconds}s."
+                is PairOutcome.Failure -> errorMessage = outcome.message
+            }
+        }
+    }
+
+    // Self-Signed SPKI Certificate Pinning Dialog
+    pendingSpkiTrust?.let { parsed ->
+        val formattedPin = parsed.spkiSha256.orEmpty().chunked(4).joinToString(" ")
+        AlertDialog(
+            onDismissRequest = { pendingSpkiTrust = null },
+            title = { Text("Trust Self-Signed Certificate?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Host: ${parsed.primaryUrl}", style = MaterialTheme.typography.bodySmall)
+                    Text("SHA-256 SPKI Fingerprint:", style = MaterialTheme.typography.labelSmall)
+                    Text(formattedPin, style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingSpkiTrust = null
+                        val isHttp = parsed.primaryUrl.startsWith("http://", ignoreCase = true)
+                        executePair(
+                            url = parsed.primaryUrl,
+                            code = parsed.pairCode,
+                            devName = deviceName,
+                            spki = parsed.spkiSha256,
+                            insecureLan = isHttp && classifyPairingUrl(parsed.primaryUrl) == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP,
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Trust Certificate")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { pendingSpkiTrust = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .testTag("pairing_screen"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Connect to Hermes Host", style = MaterialTheme.typography.headlineSmall, color = cs.onBackground)
+        Text(
+            text = "Run hermes mobile pair on your host to display a QR code or pair code.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+        )
+
+        // Paired Confirmation Card
+        pairedSuccess?.let { response ->
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, cs.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pairing_success_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Paired with ${response.serverName}", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    Text(
+                        text = "Scope: ${if (response.profileScope == "host") "All profiles" else response.profileScope}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        response.endpoints.forEach { ep ->
+                            Surface(
+                                color = cs.primaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall,
+                            ) {
+                                Text(
+                                    text = ep.kind.raw.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = onDone,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Open Chat")
+                    }
+                }
+            }
+            return
+        }
+
+        // Mode Switcher (48dp height)
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = mode == PairingMode.SCAN_QR,
+                onClick = {
+                    mode = PairingMode.SCAN_QR
+                    if (!cameraGranted) {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("pairing_tab_qr"),
+            ) {
+                Text("Scan QR")
+            }
+            SegmentedButton(
+                selected = mode == PairingMode.MANUAL_ENTRY,
+                onClick = { mode = PairingMode.MANUAL_ENTRY },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("pairing_tab_manual"),
+            ) {
+                Text("Manual Entry")
+            }
+        }
+
+        if (mode == PairingMode.SCAN_QR) {
+            if (cameraGranted) {
+                QrScannerViewfinder(
+                    onPairUriDecoded = { parsed ->
+                        hostUrl = parsed.primaryUrl
+                        pairCode = parsed.pairCode
+                        spkiPin = parsed.spkiSha256
+                        if (!parsed.spkiSha256.isNullOrBlank()) {
+                            pendingSpkiTrust = parsed
+                        } else {
+                            val urlClass = classifyPairingUrl(parsed.primaryUrl)
+                            if (urlClass == CleartextClassification.HTTPS_OR_EMPTY) {
+                                executePair(parsed.primaryUrl, parsed.pairCode, deviceName, null, false)
+                            } else {
+                                // Switch to manual so user explicitly confirms LAN cleartext opt-in.
+                                mode = PairingMode.MANUAL_ENTRY
+                            }
+                        }
+                    },
+                    onInvalidQr = { msg -> errorMessage = msg },
+                    onSwitchToManual = { mode = PairingMode.MANUAL_ENTRY },
+                )
+            } else {
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Camera permission is needed to scan a pairing QR code.", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val intent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null),
+                                    )
+                                    runCatching { context.startActivity(intent) }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Open App Settings")
+                            }
+                            OutlinedButton(
+                                onClick = { mode = PairingMode.MANUAL_ENTRY },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Enter Code Manually")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            val urlClass = classifyPairingUrl(hostUrl)
+            val canSubmit = hostUrl.isNotBlank() &&
+                pairCode.isNotBlank() &&
+                !pairingInFlight &&
+                when (urlClass) {
+                    CleartextClassification.HTTPS_OR_EMPTY -> true
+                    CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP -> allowInsecureLan
+                    CleartextClassification.PUBLIC_HTTP_BLOCKED -> false
+                }
+
+            OutlinedTextField(
+                value = hostUrl,
+                onValueChange = {
+                    hostUrl = it
+                    errorMessage = null
+                },
+                label = { Text("Host URL") },
+                placeholder = { Text("https://node.tailnet.ts.net") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pairing_host_url_input"),
+            )
+
+            // Cleartext Guardrail (`docs/DESIGN.md` §9)
+            when (urlClass) {
+                CleartextClassification.PUBLIC_HTTP_BLOCKED -> {
+                    Text(
+                        text = "Plain HTTP is blocked for public hosts. Use https:// or Tailscale Serve.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.error,
+                        modifier = Modifier.testTag("pairing_public_http_error"),
+                    )
+                }
+                CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { allowInsecureLan = !allowInsecureLan }
+                            .testTag("pairing_allow_lan_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = allowInsecureLan,
+                            onCheckedChange = { allowInsecureLan = it },
+                            modifier = Modifier.testTag("pairing_allow_lan_checkbox"),
+                        )
+                        Text(
+                            text = "Allow unencrypted HTTP on this local/Tailscale address only",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurface,
+                        )
+                    }
+                }
+                CleartextClassification.HTTPS_OR_EMPTY -> Unit
+            }
+
+            OutlinedTextField(
+                value = pairCode,
+                onValueChange = {
+                    pairCode = it.uppercase()
+                    errorMessage = null
+                },
+                label = { Text("Pair Code") },
+                placeholder = { Text("ABCD-EFGH") },
+                textStyle = MaterialTheme.typography.bodySmall,
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pairing_code_input"),
+            )
+
+            OutlinedTextField(
+                value = deviceName,
+                onValueChange = { deviceName = it },
+                label = { Text("Device Name") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pairing_device_name_input"),
+            )
+
+            errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.error,
+                    modifier = Modifier.testTag("pairing_error_text"),
+                )
+            }
+
+            Button(
+                onClick = {
+                    executePair(
+                        url = hostUrl,
+                        code = pairCode,
+                        devName = deviceName,
+                        spki = spkiPin,
+                        insecureLan = urlClass == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP && allowInsecureLan,
+                    )
+                },
+                enabled = canSubmit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("pairing_submit_button"),
+            ) {
+                if (pairingInFlight) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.height(20.dp))
+                } else {
+                    Text("Pair Device")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrScannerViewfinder(
+    onPairUriDecoded: (ParsedPairUri) -> Unit,
+    onInvalidQr: (String) -> Unit,
+    onSwitchToManual: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val cs = MaterialTheme.colorScheme
+
+    var torchEnabled by remember { mutableStateOf(false) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val analyzer = remember(onPairUriDecoded, onInvalidQr) {
+        HermesQrAnalyzer(onPairUriDecoded = onPairUriDecoded, onInvalidQr = onInvalidQr)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            analysisExecutor.shutdown()
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(MaterialTheme.shapes.large)
+                .background(cs.surfaceContainerLowest)
+                .border(2.dp, cs.primary, MaterialTheme.shapes.large),
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    val previewView = PreviewView(ctx)
+                    val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                    cameraProviderFuture.addListener(
+                        {
+                            runCatching {
+                                val provider = cameraProviderFuture.get()
+                                val preview = Preview.Builder().build().also {
+                                    it.surfaceProvider = previewView.surfaceProvider
+                                }
+                                val analysis = ImageAnalysis.Builder()
+                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                    .build()
+                                    .also { it.setAnalyzer(analysisExecutor, analyzer) }
+
+                                provider.unbindAll()
+                                boundCamera = provider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    analysis,
+                                )
+                            }
+                        },
+                        ContextCompat.getMainExecutor(ctx),
+                    )
+                    previewView
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = {
+                    val next = !torchEnabled
+                    torchEnabled = next
+                    boundCamera?.cameraControl?.enableTorch(next)
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Icon(
+                    imageVector = if (torchEnabled) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+                    contentDescription = if (torchEnabled) "Turn off torch" else "Turn on torch",
+                )
+            }
+            TextButton(
+                onClick = onSwitchToManual,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Switch to Manual Code")
+            }
+        }
+    }
+}

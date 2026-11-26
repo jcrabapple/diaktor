@@ -7,17 +7,19 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.hermes.android.ui.theme.ThemePolarity
+import com.hermes.android.ui.theme.ThemeSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 /**
- * UI & connection appearance preferences (`WAVE2_ANDROID_SPEC.md` §§4.5, 5.1, 7.1).
+ * UI & appearance preferences (`docs/DESIGN.md` §3.2, `WAVE2_ANDROID_SPEC.md` §4.5).
  *
- * Security invariant: plain-text `password` persistence is removed in Wave 2A; paired device
- * bearer tokens live exclusively in [com.hermes.android.security.AndroidKeystoreTokenStore].
- * Any legacy `"password"` preference key from v0 builds is scrubbed on write and never read back.
+ * Security invariant: plain-text `password` persistence is prohibited; paired device bearer tokens
+ * live exclusively in [com.hermes.android.security.AndroidKeystoreTokenStore]. Any legacy v0
+ * `"password"` key is scrubbed on write and never read back.
  */
 class SettingsRepository(
     private val dataStore: DataStore<Preferences>,
@@ -30,17 +32,39 @@ class SettingsRepository(
         private val SELECTED_MODEL = stringPreferencesKey("selected_model")
         private val DARK_THEME = booleanPreferencesKey("dark_theme")
         private val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        private val THEME_SOURCE = stringPreferencesKey("theme_source")
+        private val THEME_POLARITY = stringPreferencesKey("theme_polarity")
         private val ALLOW_INSECURE_LAN = booleanPreferencesKey("allow_insecure_lan")
+        private val SOFT_WRAP_DIFFS = booleanPreferencesKey("soft_wrap_diffs")
+        private val PREVIEW_SKIN_NAME = stringPreferencesKey("preview_skin_name")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
+        val legacyDynamic = prefs[DYNAMIC_COLOR] ?: false
+        val resolvedSource = prefs[THEME_SOURCE]?.let { raw ->
+            runCatching { ThemeSource.valueOf(raw) }.getOrNull()
+        } ?: if (legacyDynamic) ThemeSource.SYSTEM_WALLPAPER else ThemeSource.SYNC_WITH_SERVER
+
+        val legacyDark = prefs[DARK_THEME]
+        val resolvedPolarity = prefs[THEME_POLARITY]?.let { raw ->
+            runCatching { ThemePolarity.valueOf(raw) }.getOrNull()
+        } ?: when (legacyDark) {
+            true -> ThemePolarity.DARK
+            false -> ThemePolarity.LIGHT
+            null -> ThemePolarity.SYSTEM
+        }
+
         Settings(
-            baseUrl = prefs[BASE_URL] ?: "https://hermes-webui.snakepit.us/v1",
+            baseUrl = prefs[BASE_URL] ?: "",
             password = "",
             selectedModel = prefs[SELECTED_MODEL] ?: "hermes-agent",
-            isDarkTheme = prefs[DARK_THEME] ?: true,
-            dynamicColor = prefs[DYNAMIC_COLOR] ?: false,
+            isDarkTheme = resolvedPolarity != ThemePolarity.LIGHT,
+            dynamicColor = resolvedSource == ThemeSource.SYSTEM_WALLPAPER,
+            themeSource = resolvedSource,
+            themePolarity = resolvedPolarity,
             allowInsecureLan = prefs[ALLOW_INSECURE_LAN] ?: false,
+            softWrapDiffs = prefs[SOFT_WRAP_DIFFS] ?: true,
+            previewSkinName = prefs[PREVIEW_SKIN_NAME],
         )
     }
 
@@ -52,7 +76,6 @@ class SettingsRepository(
         dynamicColor: Boolean = false,
         allowInsecureLan: Boolean = false,
     ) {
-        // Intentional no-op on `password`: Wave 2A forbids plain-text credential storage in DataStore.
         if (password.isNotEmpty()) Unit
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -60,7 +83,33 @@ class SettingsRepository(
             prefs[SELECTED_MODEL] = selectedModel
             prefs[DARK_THEME] = isDarkTheme
             prefs[DYNAMIC_COLOR] = dynamicColor
+            prefs[THEME_SOURCE] = if (dynamicColor) ThemeSource.SYSTEM_WALLPAPER.name else ThemeSource.SYNC_WITH_SERVER.name
+            prefs[THEME_POLARITY] = if (isDarkTheme) ThemePolarity.DARK.name else ThemePolarity.LIGHT.name
             prefs[ALLOW_INSECURE_LAN] = allowInsecureLan
+        }
+    }
+
+    suspend fun setThemeSource(source: ThemeSource) {
+        dataStore.edit { prefs ->
+            prefs[THEME_SOURCE] = source.name
+            prefs[DYNAMIC_COLOR] = source == ThemeSource.SYSTEM_WALLPAPER
+        }
+    }
+
+    suspend fun setThemePolarity(polarity: ThemePolarity) {
+        dataStore.edit { prefs ->
+            prefs[THEME_POLARITY] = polarity.name
+            prefs[DARK_THEME] = polarity != ThemePolarity.LIGHT
+        }
+    }
+
+    suspend fun setSoftWrapDiffs(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[SOFT_WRAP_DIFFS] = enabled }
+    }
+
+    suspend fun setPreviewSkinName(name: String?) {
+        dataStore.edit { prefs ->
+            if (name.isNullOrBlank()) prefs.remove(PREVIEW_SKIN_NAME) else prefs[PREVIEW_SKIN_NAME] = name
         }
     }
 
@@ -70,24 +119,16 @@ class SettingsRepository(
         }
     }
 
-    suspend fun setDarkTheme(isDark: Boolean) {
-        dataStore.edit { prefs -> prefs[DARK_THEME] = isDark }
-    }
-
-    suspend fun setDynamicColor(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[DYNAMIC_COLOR] = enabled }
-    }
-
-    suspend fun setAllowInsecureLan(allowed: Boolean) {
-        dataStore.edit { prefs -> prefs[ALLOW_INSECURE_LAN] = allowed }
-    }
-
     data class Settings(
         val baseUrl: String,
         val password: String = "",
         val selectedModel: String,
         val isDarkTheme: Boolean = true,
         val dynamicColor: Boolean = false,
+        val themeSource: ThemeSource = ThemeSource.SYNC_WITH_SERVER,
+        val themePolarity: ThemePolarity = ThemePolarity.SYSTEM,
         val allowInsecureLan: Boolean = false,
+        val softWrapDiffs: Boolean = true,
+        val previewSkinName: String? = null,
     )
 }

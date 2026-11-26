@@ -1,131 +1,199 @@
 package com.hermes.android
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import com.hermes.android.ui.chat.ChatScreen
-import com.hermes.android.ui.chat.ChatViewModelFactory
-import com.hermes.android.ui.history.HistoryScreen
-import com.hermes.android.ui.history.HistoryViewModelFactory
-import com.hermes.android.ui.settings.SettingsScreen
-import com.hermes.android.ui.settings.SettingsViewModelFactory
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
+import com.hermes.android.audio.VoicePhase
+import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.service.HermesVoiceService
+import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.ui.shell.InstrumentDeckShell
+import com.hermes.android.ui.state.HermesShellViewModel
+import com.hermes.android.ui.state.HermesShellViewModelFactory
+import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.theme.HermesTheme
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private lateinit var shellViewModel: HermesShellViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val app = application as HermesApplication
-        val settingsRepo = app.settingsRepository
+        shellViewModel = ViewModelProvider(
+            this,
+            HermesShellViewModelFactory(
+                store = app.databaseStore,
+                credentialStore = app.credentialStore,
+                restClient = app.restClient,
+                gatewayClient = app.gatewayClient,
+                settingsRepository = app.settingsRepository,
+                onPrivacyCurtainChanged = { active ->
+                    dispatchVoiceCurtainIntent(active)
+                },
+            ),
+        )[HermesShellViewModel::class.java]
 
-        val initialDark = runBlocking {
-            try {
-                settingsRepo.settings.first().isDarkTheme
-            } catch (_: Exception) {
-                true
-            }
-        }
+        handleLaunchIntent(intent)
 
         setContent {
-            val currentSettings by settingsRepo.settings.collectAsState(initial = runBlocking {
-                settingsRepo.settings.first()
-            })
+            val uiState by shellViewModel.uiState.collectAsState()
+            val settings by app.settingsRepository.settings.collectAsState(
+                initial = SettingsRepository.Settings(baseUrl = "", selectedModel = "hermes-agent")
+            )
+            val scope = rememberCoroutineScope()
 
-            HermesTheme(darkTheme = currentSettings.isDarkTheme) {
-                val navController = rememberNavController()
-
-                NavHost(
-                    navController = navController,
-                    startDestination = "chat",
-                    enterTransition = {
-                        androidx.compose.animation.slideInHorizontally(
-                            animationSpec = tween(300)
-                        ) { fullWidth -> fullWidth } + fadeIn(tween(300))
-                    },
-                    exitTransition = {
-                        androidx.compose.animation.slideOutHorizontally(
-                            animationSpec = tween(300)
-                        ) { fullWidth -> -fullWidth / 3 } + fadeOut(tween(200))
-                    },
-                    popEnterTransition = {
-                        androidx.compose.animation.slideInHorizontally(
-                            animationSpec = tween(300)
-                        ) { fullWidth -> -fullWidth / 3 } + fadeIn(tween(300))
-                    },
-                    popExitTransition = {
-                        androidx.compose.animation.slideOutHorizontally(
-                            animationSpec = tween(300)
-                        ) { fullWidth -> fullWidth } + fadeOut(tween(200))
-                    }
-                ) {
-                    composable("chat") {
-                        ChatScreen(
-                            viewModel = viewModel(
-                                factory = ChatViewModelFactory(
-                                    app.conversationRepository,
-                                    app.settingsRepository
-                                )
-                            ),
-                            onNavigateToSettings = { navController.navigate("settings") },
-                            onNavigateToHistory = { navController.navigate("history") }
-                        )
-                    }
-
-                    composable("settings") {
-                        SettingsScreen(
-                            viewModel = viewModel(
-                                factory = SettingsViewModelFactory(app.settingsRepository)
-                            ),
-                            onNavigateBack = { navController.popBackStack() }
-                        )
-                    }
-
-                    composable("history") {
-                        HistoryScreen(
-                            viewModel = viewModel(
-                                factory = HistoryViewModelFactory(app.conversationRepository)
-                            ),
-                            onConversationSelected = { id -> navController.navigate("chat/$id") },
-                            onNavigateBack = { navController.popBackStack() }
-                        )
-                    }
-
-                    composable("chat/{conversationId}") { backStackEntry ->
-                        val convId = backStackEntry.arguments?.getString("conversationId")?.toLongOrNull()
-                        val vm = viewModel<com.hermes.android.ui.chat.ChatViewModel>(
-                            factory = ChatViewModelFactory(
-                                app.conversationRepository,
-                                app.settingsRepository
-                            )
-                        )
-                        ChatScreen(
-                            viewModel = vm,
-                            onNavigateToSettings = { navController.navigate("settings") },
-                            onNavigateToHistory = { navController.navigate("history") }
-                        )
-                        LaunchedEffect(convId) {
-                            convId?.let { vm.loadConversation(it) }
-                        }
-                    }
+            val micPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                if (granted) {
+                    startLiveVoiceForeground()
                 }
             }
+
+            LaunchedEffect(uiState.servers) {
+                if (uiState.servers.isNotEmpty() && uiState.connectionState is com.hermes.android.protocol.ws.ConnectionState.Disconnected) {
+                    shellViewModel.retryConnection()
+                }
+            }
+
+            HermesTheme(
+                skin = uiState.activeSkin,
+                themeSource = settings.themeSource,
+                polarity = settings.themePolarity,
+                forceDarkStatusBarIcons = uiState.dockState == LiveDockState.FULL_VOICE_STAGE,
+            ) {
+                InstrumentDeckShell(
+                    state = uiState,
+                    themeSource = settings.themeSource,
+                    themePolarity = settings.themePolarity,
+                    onDraftChange = shellViewModel::updateComposerDraft,
+                    onSendDraft = shellViewModel::sendCurrentDraft,
+                    onStopGenerating = {},
+                    onSearchQueryChange = shellViewModel::updateSessionSearchQuery,
+                    onNewChat = { shellViewModel.createNewChat() },
+                    onSelectSession = shellViewModel::selectSession,
+                    onOpenBotChat = shellViewModel::openCanonicalBotChat,
+                    onRetryConnection = shellViewModel::retryConnection,
+                    onContinueGoneSession = shellViewModel::continueGoneSessionInNewChat,
+                    onDismissGoneSession = shellViewModel::dismissGoneSessionRescue,
+                    onRespondLaneAApproval = shellViewModel::respondToLaneAApproval,
+                    onRespondLaneAClarify = { id, ans -> shellViewModel.respondToLaneAApproval(id, ans) },
+                    onCancelLaneAClarify = { id -> shellViewModel.respondToLaneAApproval(id, "cancel") },
+                    onLaneBCurtainLifecycle = { active -> dispatchVoiceCurtainIntent(active) },
+                    onSubmitLaneBSecret = shellViewModel::submitLaneBSecret,
+                    onCancelLaneBSecret = shellViewModel::cancelLaneBSecret,
+                    onStartVoice = {
+                        if (hasRecordAudioPermission()) {
+                            startLiveVoiceForeground()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
+                    onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },
+                    onToggleMute = {
+                        val nextMuted = !uiState.voiceState.isMuted
+                        shellViewModel.updateVoiceState(
+                            uiState.voiceState.copy(
+                                isMuted = nextMuted,
+                                phase = if (nextMuted) VoicePhase.MUTED else VoicePhase.LISTENING,
+                            )
+                        )
+                        startService(
+                            Intent(this, HermesVoiceService::class.java)
+                                .setAction(HermesVoiceService.ACTION_TOGGLE_MUTE)
+                        )
+                    },
+                    onEndVoice = {
+                        shellViewModel.updateVoiceState(VoiceSessionState(phase = VoicePhase.IDLE))
+                        shellViewModel.setDockState(LiveDockState.TEXT_COMPOSER)
+                        startService(
+                            Intent(this, HermesVoiceService::class.java)
+                                .setAction(HermesVoiceService.ACTION_STOP_VOICE)
+                        )
+                    },
+                    onToggleInlineVoiceKeyboard = shellViewModel::toggleInlineVoiceKeyboard,
+                    onSelectAudioRoute = {},
+                    onOpenWorkspaceHub = shellViewModel::openWorkspaceHub,
+                    onNavigateWorkspace = shellViewModel::navigateToWorkspace,
+                    onToggleRightContextPane = shellViewModel::toggleRightContextPane,
+                    onSelectContextPaneTab = shellViewModel::selectContextPaneTab,
+                    onSelectThemeSource = { src ->
+                        scope.launch { app.settingsRepository.setThemeSource(src) }
+                    },
+                    onSelectThemePolarity = { pol ->
+                        scope.launch { app.settingsRepository.setThemePolarity(pol) }
+                    },
+                    onSelectPreviewSkin = shellViewModel::previewSkin,
+                    onPairHost = shellViewModel::pairHost,
+                    onClosePairing = {
+                        shellViewModel.setPairingVisible(false)
+                        shellViewModel.navigateToWorkspace(null)
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.action == HermesApplication.ACTION_START_VOICE_STAGE) {
+            val micGranted = hasRecordAudioPermission()
+            shellViewModel.handleVoiceShortcutLaunch(micPermissionGranted = micGranted)
+            if (micGranted) {
+                startLiveVoiceForeground()
+            }
+        }
+    }
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun startLiveVoiceForeground() {
+        val sessionId = shellViewModel.uiState.value.activeSessionId ?: "live"
+        val displayName = shellViewModel.uiState.value.activeProfile?.displayName ?: "Hermes Voice"
+        val startIntent = Intent(this, HermesVoiceService::class.java).apply {
+            action = HermesVoiceService.ACTION_START_VOICE
+            putExtra(HermesVoiceService.EXTRA_SESSION_ID, sessionId)
+            putExtra(HermesVoiceService.EXTRA_DISPLAY_NAME, displayName)
+        }
+        ContextCompat.startForegroundService(this, startIntent)
+        shellViewModel.updateVoiceState(
+            VoiceSessionState(
+                phase = VoicePhase.LISTENING,
+                startedAtMs = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    private fun dispatchVoiceCurtainIntent(active: Boolean) {
+        if (!shellViewModel.uiState.value.voiceState.isActive) return
+        val action = if (active) {
+            HermesVoiceService.ACTION_ENTER_PRIVACY_CURTAIN
+        } else {
+            HermesVoiceService.ACTION_EXIT_PRIVACY_CURTAIN
+        }
+        runCatching {
+            startService(Intent(this, HermesVoiceService::class.java).setAction(action))
         }
     }
 }

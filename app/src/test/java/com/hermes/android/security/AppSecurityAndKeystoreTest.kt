@@ -7,7 +7,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.hermes.android.R
-import com.hermes.android.data.repository.ConversationRepository
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
@@ -181,16 +180,8 @@ class AppSecurityAndKeystoreTest {
         try {
             val store = HermesDatabaseStore(db)
             val coordinator = GatewaySessionCoordinator(store)
-            val repo = ConversationRepository(store)
 
-            // 1. Legacy v0 ConversationRepository compat round-trip backed by HermesDatabase v2
-            val convId = repo.createConversation("Wave 2B Compat")
-            repo.addMessage(convId, "user", "Hello v2")
-            val compatMsgs = repo.getMessagesList(convId)
-            assertEquals(1, compatMsgs.size)
-            assertEquals("Hello v2", compatMsgs.single().content)
-
-            // 2. GatewayEvent MessageDelta stays in overlay until MessageComplete commits
+            // 1. GatewayEvent MessageDelta stays in overlay until MessageComplete commits
             val key = SessionKey("srv-bridge", "coder", "sess-bridge")
             coordinator.onGatewayEvent(
                 serverId = key.serverId,

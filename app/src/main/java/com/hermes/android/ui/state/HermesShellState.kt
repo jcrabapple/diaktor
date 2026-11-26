@@ -1,0 +1,111 @@
+package com.hermes.android.ui.state
+
+import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.data.repository.GatewaySessionCoordinator
+import com.hermes.android.database.entity.PendingServerRequestEntity
+import com.hermes.android.database.entity.ProfileEntity
+import com.hermes.android.database.entity.ServerEntity
+import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.database.entity.TimelineItemEntity
+import com.hermes.android.protocol.model.SkinPayload
+import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.theme.BuiltinSkins
+
+enum class LiveDockState {
+    TEXT_COMPOSER,
+    ACTIVE_MINI_BAR,
+    FULL_VOICE_STAGE,
+}
+
+enum class WorkspaceDestination(
+    val title: String,
+    val subtitle: String,
+    val isSessionAttached: Boolean,
+) {
+    COMMAND_CENTER("Command Center", "Subagents & workers", true),
+    FILES_GIT("Files & Git", "Workspace browser", true),
+    ARTIFACTS("Artifacts & Diffs", "Outputs & patches", true),
+    TERMINAL("Terminal Output", "Live command streams", true),
+    STARMAP("Starmap", "Skills & memory graph", false),
+    CRON("Cron Jobs", "Scheduled runs", false),
+    SKILLS_MCP("Skills & MCP", "Tools & servers", false),
+    MEMORY("Memory", "Persistent knowledge", false),
+    CONNECTORS("Connectors", "Messaging & webhooks", false),
+    ANALYTICS("Analytics", "Usage & billing", false),
+    SETTINGS("Settings", "Theme, hosts & privacy", false),
+    PAIRING("Pair Host", "QR & manual code", false),
+}
+
+enum class ContextPaneTab(val label: String) {
+    AGENTS("Agents"),
+    FILES("Files"),
+    MAP("Map"),
+}
+
+data class GoneSessionRescue(
+    val sessionId: String,
+    val reason: String,
+)
+
+/**
+ * Held above tablet collapse conditionals so hiding the Right Context Pane never cancels or loses
+ * streaming subagent/terminal/artifact state (`docs/DESIGN.md` §5.2).
+ */
+data class ContextPaneState(
+    val selectedTab: ContextPaneTab = ContextPaneTab.AGENTS,
+    val activeSubagentCount: Int = 0,
+    val liveStreamLines: List<String> = emptyList(),
+    val selectedArtifactPath: String? = null,
+)
+
+data class HermesShellUiState(
+    val activeSkin: SkinPayload = BuiltinSkins.default,
+    val connectionState: ConnectionState = ConnectionState.Disconnected,
+    val activeServer: ServerEntity? = null,
+    val servers: List<ServerEntity> = emptyList(),
+    val profiles: List<ProfileEntity> = emptyList(),
+    val activeProfileName: String = "default",
+    val sessions: List<SessionEntity> = emptyList(),
+    val activeSessionId: String? = null,
+    val timeline: List<TimelineItemEntity> = emptyList(),
+    val isGenerating: Boolean = false,
+    val queuedPromptCount: Int = 0,
+    val activeModelLabel: String = "hermes-agent",
+    val composerDraft: String = "",
+    val sessionSearchQuery: String = "",
+    val goneSessionRescue: GoneSessionRescue? = null,
+    val roamingMessage: String? = null,
+    val voiceDisconnectedBanner: String? = null,
+    val dockState: LiveDockState = LiveDockState.TEXT_COMPOSER,
+    val inlineVoiceKeyboardOpen: Boolean = false,
+    val voiceState: VoiceSessionState = VoiceSessionState(),
+    val pendingLaneARequests: List<PendingServerRequestEntity> = emptyList(),
+    val activeLaneBPrompt: GatewaySessionCoordinator.VolatileLaneBPrompt? = null,
+    val activeWorkspaceDestination: WorkspaceDestination? = null,
+    val workspaceHubOpen: Boolean = false,
+    val rightContextPaneOpen: Boolean = true,
+    val contextPaneState: ContextPaneState = ContextPaneState(),
+    val showPairingScreen: Boolean = false,
+    val launchedFromVoiceShortcut: Boolean = false,
+    val micPermissionGranted: Boolean = false,
+) {
+    val activeProfile: ProfileEntity?
+        get() = profiles.firstOrNull { it.name == activeProfileName } ?: profiles.firstOrNull()
+
+    val activeSession: SessionEntity?
+        get() = sessions.firstOrNull { it.sessionId == activeSessionId }
+
+    val totalCrossProfileUnread: Int
+        get() = profiles.sumOf { it.unreadCount }
+
+    val totalCrossProfileOpenRequests: Int
+        get() = profiles.sumOf { it.openRequestCount }
+
+    /** Strictly foreground-session Lane A requests for the CardStack (`docs/DESIGN.md` §7.1). */
+    val foregroundLaneARequests: List<PendingServerRequestEntity>
+        get() = pendingLaneARequests.filter {
+            it.status == "pending" &&
+                it.profileName == activeProfileName &&
+                it.sessionId == activeSessionId
+        }
+}

@@ -1,212 +1,59 @@
 package com.hermes.android.data.repository
 
-import com.hermes.android.data.db.ConversationEntity
-import com.hermes.android.data.db.MessageEntity
 import com.hermes.android.database.HermesDatabaseStore
 import com.hermes.android.database.SessionKey
 import com.hermes.android.database.entity.PendingServerRequestEntity
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
-import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.database.security.DatabaseSecretGuard
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.model.CanonicalPendingPrompt
 import com.hermes.android.protocol.model.GatewayEvent
+import com.hermes.android.protocol.model.ProfileRow
 import com.hermes.android.protocol.model.ProfilesListResult
 import com.hermes.android.protocol.model.ServerRequestPayload
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
-import kotlinx.coroutines.flow.Flow
+import com.hermes.android.protocol.model.SkinPayload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * Compatibility adapter over [HermesDatabaseStore] preserving the legacy v0 UI API while backing
- * all persistence onto `:core:database` (`HermesDatabase` v2, `WAVE2_ANDROID_SPEC.md` §5.1).
+ * Resolves a profile's canonical `"Bot Chat"` target dynamically (`docs/DESIGN.md` §5.3):
+ * 1. Prefer `canonical_session.resolved_id` (or `id`) returned by `profiles.list`.
+ * 2. Fallback to the newest non-archived session whose trimmed title equals `"Bot Chat"`.
+ * Never pins stale raw `stored_session_id` values across compression/rotation boundaries.
  */
-class ConversationRepository(
-    val store: HermesDatabaseStore,
-    private val defaultServerId: String = LOCAL_COMPAT_SERVER_ID,
-    private val defaultProfileName: String = DEFAULT_PROFILE_NAME,
-) {
-    private val idCounter = AtomicLong(System.currentTimeMillis())
+object CanonicalBotRosterResolver {
+    const val CANONICAL_BOT_CHAT_TITLE = "Bot Chat"
 
-    val conversations: Flow<List<ConversationEntity>> =
-        store.database.sessionDao()
-            .observeSessions(defaultServerId, defaultProfileName)
-            .map { sessions ->
-                sessions.map { session ->
-                    ConversationEntity(
-                        id = sessionToCompatId(session.sessionId),
-                        title = session.title,
-                        createdAt = session.startedAt,
-                        updatedAt = session.lastActiveAt,
-                    )
-                }
-            }
+    fun resolveFromProfileRow(
+        row: ProfileRow,
+        profileSessions: List<SessionEntity> = emptyList(),
+    ): String? {
+        val fromCanonical = row.canonicalSession?.effectiveSessionId?.takeIf { it.isNotBlank() }
+        if (fromCanonical != null) return fromCanonical
+        return resolveFromEntities(profileName = row.name, canonicalHint = null, sessions = profileSessions)
+    }
 
-    fun getMessages(conversationId: Long): Flow<List<MessageEntity>> {
-        val key = resolveCompatKey(conversationId)
-        return store.observeTimeline(key).map { items ->
-            items.mapIndexed { idx, item -> item.toCompatMessage(conversationId, idx) }
+    fun resolveFromEntities(
+        profileName: String,
+        canonicalHint: String?,
+        sessions: List<SessionEntity>,
+    ): String? {
+        val scoped = sessions.filter { it.profileName == profileName && !it.isArchived }
+        if (!canonicalHint.isNullOrBlank()) {
+            val matching = scoped.firstOrNull { it.sessionId == canonicalHint }
+            if (matching != null) return matching.sessionId
+            // If canonicalHint was returned live by profiles.list, honor it even before local rows load.
+            return canonicalHint
         }
-    }
-
-    suspend fun getMessagesList(conversationId: Long): List<MessageEntity> {
-        val key = resolveCompatKey(conversationId)
-        return store.observeTimeline(key).first().mapIndexed { idx, item ->
-            item.toCompatMessage(conversationId, idx)
-        }
-    }
-
-    suspend fun createConversation(title: String): Long {
-        ensureCompatHostAndProfile()
-        val now = System.currentTimeMillis()
-        val id = idCounter.incrementAndGet()
-        val sessionId = compatSessionId(id)
-        store.upsertSession(
-            SessionEntity(
-                serverId = defaultServerId,
-                profileName = defaultProfileName,
-                sessionId = sessionId,
-                storedSessionId = sessionId,
-                title = DatabaseSecretGuard.redactSecrets(title),
-                startedAt = now,
-                lastActiveAt = now,
-            )
-        )
-        return id
-    }
-
-    suspend fun addMessage(conversationId: Long, role: String, content: String): Long {
-        ensureCompatHostAndProfile()
-        val now = System.currentTimeMillis()
-        val key = resolveCompatKey(conversationId)
-        val existingSession = store.database.sessionDao().getSession(
-            key.serverId,
-            key.profileName,
-            key.sessionId,
-        )
-        if (existingSession == null) {
-            store.upsertSession(
-                SessionEntity(
-                    serverId = key.serverId,
-                    profileName = key.profileName,
-                    sessionId = key.sessionId,
-                    storedSessionId = key.sessionId,
-                    title = "Conversation",
-                    startedAt = now,
-                    lastActiveAt = now,
-                )
-            )
-        }
-        val msgNum = idCounter.incrementAndGet()
-        val itemId = "msg:$msgNum"
-        if (role == "user") {
-            store.commitUserMessage(
-                key = key,
-                itemId = itemId,
-                content = content,
-                nowMs = now,
-            )
-        } else {
-            store.commitMessageComplete(
-                key = key,
-                text = content,
-                turnId = itemId,
-                nowMs = now,
-            )
-        }
-        return msgNum
-    }
-
-    suspend fun renameConversation(id: Long, title: String) {
-        val key = resolveCompatKey(id)
-        store.database.sessionDao().updateTitle(
-            serverId = key.serverId,
-            profileName = key.profileName,
-            sessionId = key.sessionId,
-            title = DatabaseSecretGuard.redactSecrets(title),
-            nowMs = System.currentTimeMillis(),
-        )
-    }
-
-    suspend fun deleteConversation(conversationId: Long) {
-        val key = resolveCompatKey(conversationId)
-        store.overlay.clearSession(key)
-        store.database.sessionDao().deleteSession(
-            serverId = key.serverId,
-            profileName = key.profileName,
-            sessionId = key.sessionId,
-        )
-    }
-
-    private suspend fun ensureCompatHostAndProfile() {
-        val serverDao = store.database.serverDao()
-        if (serverDao.getServer(defaultServerId) == null) {
-            serverDao.upsertServer(
-                ServerEntity(
-                    serverId = defaultServerId,
-                    serverName = "Local Hermes Host",
-                    deviceId = "compat-local",
-                    defaultProfile = defaultProfileName,
-                    profileScope = "host",
-                    isActive = true,
-                    lastConnectedAt = System.currentTimeMillis(),
-                )
-            )
-        }
-        val profileDao = store.database.profileDao()
-        if (profileDao.getProfile(defaultServerId, defaultProfileName) == null) {
-            profileDao.upsertProfile(
-                ProfileEntity(
-                    serverId = defaultServerId,
-                    name = defaultProfileName,
-                    displayName = defaultProfileName,
-                    isDefault = true,
-                    updatedAt = System.currentTimeMillis(),
-                )
-            )
-        }
-    }
-
-    private fun resolveCompatKey(conversationId: Long): SessionKey = SessionKey(
-        serverId = defaultServerId,
-        profileName = defaultProfileName,
-        sessionId = compatSessionId(conversationId),
-    )
-
-    private fun compatSessionId(conversationId: Long): String = "local-$conversationId"
-
-    private fun sessionToCompatId(sessionId: String): Long {
-        val parsed = sessionId.removePrefix("local-").toLongOrNull()
-        if (parsed != null) return parsed
-        val hash = abs(sessionId.hashCode().toLong())
-        return if (hash == 0L) 1L else hash
-    }
-
-    private fun TimelineItemEntity.toCompatMessage(conversationId: Long, index: Int): MessageEntity {
-        val parsedId = itemId.substringAfterLast(':').toLongOrNull()
-            ?: serverRowId
-            ?: (createdAt + index)
-        return MessageEntity(
-            id = if (status == "streaming") Long.MAX_VALUE - index else parsedId,
-            conversationId = conversationId,
-            role = role,
-            content = content,
-            timestamp = createdAt,
-        )
-    }
-
-    companion object {
-        const val LOCAL_COMPAT_SERVER_ID = "local_compat_server"
-        const val DEFAULT_PROFILE_NAME = "default"
+        return scoped
+            .filter { it.title.trim().equals(CANONICAL_BOT_CHAT_TITLE, ignoreCase = false) }
+            .maxByOrNull { it.lastActiveAt }
+            ?.sessionId
     }
 }
 
@@ -217,6 +64,8 @@ class ConversationRepository(
  */
 class GatewaySessionCoordinator(
     private val store: HermesDatabaseStore,
+    private val onSessionReclaimedCallback: ((sessionId: String, reason: String) -> Unit)? = null,
+    private val onSkinUpdatedCallback: ((SkinPayload) -> Unit)? = null,
 ) {
     data class VolatileLaneBPrompt(
         val serverId: String,
@@ -234,7 +83,8 @@ class GatewaySessionCoordinator(
         nowMs: Long = System.currentTimeMillis(),
     ) {
         for (row in result.profiles) {
-            val canonicalId = row.canonicalSession?.effectiveSessionId
+            val existingSessions = store.database.sessionDao().listSessions(serverId, row.name)
+            val canonicalId = CanonicalBotRosterResolver.resolveFromProfileRow(row, existingSessions)
             store.upsertProfile(
                 ProfileEntity(
                     serverId = serverId,
@@ -264,7 +114,9 @@ class GatewaySessionCoordinator(
                         sessionId = canonical.effectiveSessionId,
                         storedSessionId = canonical.id,
                         title = DatabaseSecretGuard.redactSecrets(
-                            canonical.title.ifBlank { canonical.rootTitle.ifBlank { "Bot Chat" } }
+                            canonical.title.ifBlank {
+                                canonical.rootTitle.ifBlank { CanonicalBotRosterResolver.CANONICAL_BOT_CHAT_TITLE }
+                            }
                         ),
                         preview = DatabaseSecretGuard.redactSecrets(canonical.preview),
                         model = row.model,
@@ -288,10 +140,8 @@ class GatewaySessionCoordinator(
     ) {
         when (event) {
             is GatewayEvent.GatewayReady -> {
-                val skinJson = HermesJson.encodeToString(
-                    com.hermes.android.protocol.model.SkinPayload.serializer(),
-                    event.payload.skin,
-                )
+                onSkinUpdatedCallback?.invoke(event.payload.skin)
+                val skinJson = HermesJson.encodeToString(SkinPayload.serializer(), event.payload.skin)
                 store.database.serverDao().updateCachedSkin(
                     serverId = serverId,
                     skinJson = DatabaseSecretGuard.redactSecrets(skinJson),
@@ -299,10 +149,8 @@ class GatewaySessionCoordinator(
             }
 
             is GatewayEvent.SkinChanged -> {
-                val skinJson = HermesJson.encodeToString(
-                    com.hermes.android.protocol.model.SkinPayload.serializer(),
-                    event.payload,
-                )
+                onSkinUpdatedCallback?.invoke(event.payload)
+                val skinJson = HermesJson.encodeToString(SkinPayload.serializer(), event.payload)
                 store.database.serverDao().updateCachedSkin(
                     serverId = serverId,
                     skinJson = DatabaseSecretGuard.redactSecrets(skinJson),
@@ -465,6 +313,11 @@ class GatewaySessionCoordinator(
                         store.advanceReplayCursor(key, event.meta.replayEpoch, event.meta.seq!!, nowMs)
                     }
                 }
+            }
+
+            is GatewayEvent.SessionReclaimed -> {
+                val sid = event.payload.sessionId.ifBlank { event.meta.sessionId }
+                onSessionReclaimedCallback?.invoke(sid, event.payload.reason)
             }
 
             is GatewayEvent.SessionReplayGap -> {
