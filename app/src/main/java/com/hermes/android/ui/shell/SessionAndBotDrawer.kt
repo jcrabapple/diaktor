@@ -1,8 +1,10 @@
 package com.hermes.android.ui.shell
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,36 +16,81 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hermes.android.R
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesColors
+import kotlin.math.abs
+
+private enum class DrawerTab { CHATS, BOTS }
+private enum class SessionFilter { ALL, RUNNING, NEEDS_YOU }
+
+private val BOT_AVATAR_PALETTE = listOf(
+    Color(0xFF3B82F6), // Cobalt
+    Color(0xFFF59E0B), // Amber
+    Color(0xFF8B5CF6), // Violet
+    Color(0xFF06B6D4), // Cyan
+    Color(0xFF10B981), // Emerald
+    Color(0xFFEC4899), // Rose
+)
 
 /**
- * Shared Session Tiles + Canonical Bot Roster content (`docs/DESIGN.md` §§5.1–5.3),
- * used in both Phone `ModalNavigationDrawer` and Tablet persistent sidebar.
+ * Redesigned Diaktor Sidebar / Navigation Drawer (inspired by Kyllene's `sidebar.jpg` & `bots.jpg`):
+ * - Brand header with Diaktor wing badge, live host health dot, and Settings icon
+ * - Segmented `[ Chats ] | [ Bots ]` switcher
+ * - `Chats`: Pill search, 2×3 quick-destination tiles, `All | Running | Needs you` filters, rich session rows
+ * - `Bots`: Triage banner for pending approvals + 2-column Bot Cards grid
+ * - Pinned bottom `+ New chat` pill button + Workspace Hub button
  */
 @Composable
 fun SessionAndBotRosterContent(
@@ -59,17 +106,38 @@ fun SessionAndBotRosterContent(
     onOpenBotChat: (ProfileEntity) -> Unit,
     onOpenPairing: () -> Unit,
     onOpenSettings: () -> Unit,
+    connectionState: ConnectionState = ConnectionState.Disconnected,
+    onNavigateWorkspace: ((WorkspaceDestination) -> Unit)? = null,
+    onOpenWorkspaceHub: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    var activeTab by remember { mutableStateOf(DrawerTab.CHATS) }
+    var sessionFilter by remember { mutableStateOf(SessionFilter.ALL) }
 
-    val filteredSessions = if (searchQuery.isBlank()) {
-        sessions
-    } else {
-        sessions.filter {
-            it.title.contains(searchQuery, ignoreCase = true) ||
-                it.preview.contains(searchQuery, ignoreCase = true)
+    val healthColor = when (connectionState) {
+        is ConnectionState.Connected -> hermesColors.ok
+        is ConnectionState.Connecting,
+        is ConnectionState.Reconnecting,
+        is ConnectionState.ProbingEndpoints -> hermesColors.warn
+        else -> cs.error
+    }
+
+    val totalNeedsYou = profiles.sumOf { it.openRequestCount }
+    val runningSessionsCount = sessions.count { it.isRunning }
+
+    val filteredSessions = remember(sessions, searchQuery, sessionFilter) {
+        sessions.filter { session ->
+            val matchesQuery = searchQuery.isBlank() ||
+                session.title.contains(searchQuery, ignoreCase = true) ||
+                session.preview.contains(searchQuery, ignoreCase = true)
+            val matchesFilter = when (sessionFilter) {
+                SessionFilter.ALL -> true
+                SessionFilter.RUNNING -> session.isRunning
+                SessionFilter.NEEDS_YOU -> session.unread || session.isRunning
+            }
+            matchesQuery && matchesFilter
         }
     }
 
@@ -77,161 +145,406 @@ fun SessionAndBotRosterContent(
         modifier = modifier
             .fillMaxHeight()
             .background(cs.surfaceContainerLow)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        // Host header
+        // 1. Brand Header: Diaktor wing emblem + Host switcher + Settings gear
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(MaterialTheme.shapes.small)
-                .clickable(onClick = onOpenPairing)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = activeServer?.serverName ?: "Unpaired Host",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = activeServer?.profileScope ?: "Tap to pair via QR or code",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0D1017)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "Diaktor",
+                    modifier = Modifier.size(38.dp),
                 )
             }
-            Icon(
-                imageVector = Icons.Outlined.Link,
-                contentDescription = "Switch or Pair Host",
-                tint = cs.primary,
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenPairing)
+                    .padding(vertical = 2.dp),
+            ) {
+                Text(
+                    text = "Diaktor",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                    maxLines = 1,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(healthColor),
+                    )
+                    Text(
+                        text = activeServer?.serverName?.ifBlank { "Hermes" } ?: "Pair a host",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Switch host",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("drawer_settings_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Settings",
+                    tint = cs.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // 2. Segmented [ Chats | Bots ] Pill Switcher
+        if (profiles.isNotEmpty()) {
+            Surface(
+                color = cs.surfaceContainer,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .testTag("drawer_mode_switcher"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    DrawerSegmentTab(
+                        label = "Chats",
+                        selected = activeTab == DrawerTab.CHATS,
+                        onClick = { activeTab = DrawerTab.CHATS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tab_chats"),
+                    )
+                    val botsLabel = if (totalNeedsYou > 0) {
+                        "Bots · $totalNeedsYou"
+                    } else {
+                        "Bots · ${profiles.size}"
+                    }
+                    DrawerSegmentTab(
+                        label = botsLabel,
+                        selected = activeTab == DrawerTab.BOTS,
+                        onClick = { activeTab = DrawerTab.BOTS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tab_bots"),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        // 3. Body Content
+        if (activeTab == DrawerTab.BOTS && profiles.isNotEmpty()) {
+            BotsTabBody(
+                profiles = profiles,
+                activeProfileName = activeProfileName,
+                onOpenBotChat = onOpenBotChat,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            ChatsTabBody(
+                activeProfileName = activeProfileName,
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                sessionFilter = sessionFilter,
+                onSelectFilter = { sessionFilter = it },
+                runningCount = runningSessionsCount,
+                needsYouCount = totalNeedsYou,
+                sessions = filteredSessions,
+                activeSessionId = activeSessionId,
+                onSelectSession = onSelectSession,
+                onNavigateWorkspace = onNavigateWorkspace,
+                modifier = Modifier.weight(1f),
             )
         }
 
-        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
         Spacer(Modifier.height(10.dp))
 
-        // Section 1: Profiles & Canonical Bot Roster
-        if (profiles.isNotEmpty()) {
-            Text(
-                text = "BOT ROSTER & PROFILES",
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            )
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.testTag("bot_roster_section"),
+        // 4. Pinned Bottom Action Bar: Full-width primary "+ New chat" pill + Workspace Hub button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onNewChat,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.primary,
+                    contentColor = cs.onPrimary,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("drawer_new_chat_button"),
             ) {
-                for (profile in profiles) {
-                    val isSelected = profile.name == activeProfileName
-                    Surface(
-                        color = if (isSelected) cs.surfaceContainerHigh else cs.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.small,
-                        border = if (isSelected) BorderStroke(1.dp, cs.outlineVariant) else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            .clickable { onOpenBotChat(profile) }
-                            .testTag("bot_roster_row_${profile.name}"),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(cs.primaryContainer),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = profile.displayName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onPrimaryContainer,
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = profile.displayName.ifBlank { profile.name },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val sub = buildString {
-                                    if (!profile.workerSessionId.isNullOrBlank()) append("Working · ")
-                                    append(profile.model ?: "Bot Chat")
-                                }
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (!profile.workerSessionId.isNullOrBlank()) {
-                                        hermesColors.toolAccent
-                                    } else {
-                                        cs.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (profile.openRequestCount > 0) {
-                                BadgePill(
-                                    count = profile.openRequestCount,
-                                    bg = cs.errorContainer,
-                                    fg = cs.onErrorContainer,
-                                )
-                            } else if (profile.unreadCount > 0) {
-                                BadgePill(
-                                    count = profile.unreadCount,
-                                    bg = cs.primaryContainer,
-                                    fg = cs.onPrimaryContainer,
-                                )
-                            }
-                        }
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "New chat",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
+            if (onOpenWorkspaceHub != null) {
+                Surface(
+                    color = cs.surfaceContainerHigh,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenWorkspaceHub)
+                        .testTag("drawer_hub_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.GridView,
+                            contentDescription = "All workspaces",
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
-            Spacer(Modifier.height(10.dp))
         }
+    }
+}
 
-        // Section 2: Sessions search + New Chat
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            singleLine = true,
-            placeholder = { Text("Filter sessions…", style = MaterialTheme.typography.bodySmall) },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+@Composable
+private fun DrawerSegmentTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = if (selected) cs.surfaceContainerHighest else Color.Transparent,
+        shape = RoundedCornerShape(999.dp),
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (selected) cs.onSurface else cs.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatsTabBody(
+    activeProfileName: String,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    sessionFilter: SessionFilter,
+    onSelectFilter: (SessionFilter) -> Unit,
+    runningCount: Int,
+    needsYouCount: Int,
+    sessions: List<SessionEntity>,
+    activeSessionId: String?,
+    onSelectSession: (String) -> Unit,
+    onNavigateWorkspace: ((WorkspaceDestination) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Sleek Pill Search Field
+        Surface(
+            color = cs.surfaceContainer,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, cs.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp),
-        )
-        Spacer(Modifier.height(8.dp))
-        FilledTonalButton(
-            onClick = onNewChat,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
+                .height(42.dp),
         ) {
-            Icon(Icons.Outlined.Add, contentDescription = null)
-            Spacer(Modifier.size(6.dp))
-            Text("New Chat")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search chats",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
+                        cursorBrush = SolidColor(cs.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Clear search",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { onSearchQueryChange("") },
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(8.dp))
 
-        if (filteredSessions.isEmpty()) {
+        // 2x3 Quick-Destination Control Plane Grid
+        if (onNavigateWorkspace != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QuickDestTile(
+                        icon = Icons.Outlined.Schedule,
+                        label = "Scheduled",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.CRON) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_CRON"),
+                    )
+                    QuickDestTile(
+                        icon = Icons.Outlined.BarChart,
+                        label = "Insights",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.ANALYTICS) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_ANALYTICS"),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QuickDestTile(
+                        icon = Icons.Outlined.Extension,
+                        label = "Skills & MCP",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.SKILLS_MCP) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_SKILLS_MCP"),
+                    )
+                    QuickDestTile(
+                        icon = Icons.Outlined.Memory,
+                        label = "Memory",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.MEMORY) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_MEMORY"),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QuickDestTile(
+                        icon = Icons.Outlined.Folder,
+                        label = "Files & Git",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.FILES_GIT) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_FILES_GIT"),
+                    )
+                    QuickDestTile(
+                        icon = Icons.Outlined.Hub,
+                        label = "Starmap",
+                        onClick = { onNavigateWorkspace(WorkspaceDestination.STARMAP) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tile_STARMAP"),
+                    )
+                }
+            }
+        }
+
+        // Live Status Filter Pills (All | Running | Needs you)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterStatusChip(
+                label = "All",
+                count = null,
+                selected = sessionFilter == SessionFilter.ALL,
+                onClick = { onSelectFilter(SessionFilter.ALL) },
+            )
+            FilterStatusChip(
+                label = "Running",
+                count = runningCount.takeIf { it > 0 },
+                selected = sessionFilter == SessionFilter.RUNNING,
+                onClick = { onSelectFilter(SessionFilter.RUNNING) },
+            )
+            FilterStatusChip(
+                label = "Needs you",
+                count = needsYouCount.takeIf { it > 0 },
+                selected = sessionFilter == SessionFilter.NEEDS_YOU,
+                onClick = { onSelectFilter(SessionFilter.NEEDS_YOU) },
+            )
+        }
+
+        // Session List
+        if (sessions.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -239,7 +552,11 @@ fun SessionAndBotRosterContent(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "No conversations yet on $activeProfileName.",
+                    text = if (searchQuery.isNotBlank()) {
+                        "No matching chats."
+                    } else {
+                        "No conversations yet on $activeProfileName."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -249,77 +566,369 @@ fun SessionAndBotRosterContent(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(filteredSessions, key = { "${it.profileName}:${it.sessionId}" }) { session ->
+                items(sessions, key = { "${it.profileName}:${it.sessionId}" }) { session ->
                     val selected = session.sessionId == activeSessionId
                     Surface(
-                        color = if (selected) cs.surfaceContainerHigh else cs.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.small,
+                        color = if (selected) cs.surfaceContainerHigh else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
                         border = if (selected) BorderStroke(1.dp, cs.outlineVariant) else null,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(MaterialTheme.shapes.small)
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelectSession(session.sessionId) },
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            // Status icon circle
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            session.isRunning -> cs.primary.copy(alpha = 0.16f)
+                                            session.unread -> hermesColors.warnContainer
+                                            else -> cs.surfaceContainerHighest
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (session.isRunning) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = cs.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Chat,
+                                        contentDescription = null,
+                                        tint = if (selected) cs.primary else cs.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = session.title.ifBlank { "Untitled Chat" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = when {
+                                    session.isRunning -> "Running"
+                                    session.preview.isNotBlank() -> session.preview
+                                    else -> null
+                                }
+                                if (subtitle != null) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (session.isRunning) cs.primary else cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             Text(
-                                text = session.title.ifBlank { "Untitled Chat" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${session.messageCount}",
+                                text = formatRelativeAge(session.lastActiveAt),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 8.dp),
                             )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(MaterialTheme.shapes.small)
-                .clickable(onClick = onOpenSettings)
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(Icons.Outlined.Settings, contentDescription = null, tint = cs.onSurfaceVariant)
-            Text("Settings", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+@Composable
+private fun BotsTabBody(
+    profiles: List<ProfileEntity>,
+    activeProfileName: String,
+    onOpenBotChat: (ProfileEntity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
+    val attentionBot = profiles.firstOrNull { it.openRequestCount > 0 }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .testTag("bot_roster_section"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Triage banner if any bot needs approval/attention
+        if (attentionBot != null) {
+            Surface(
+                color = hermesColors.warnContainer,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, hermesColors.warn.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onOpenBotChat(attentionBot) },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = hermesColors.warn,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${attentionBot.displayName.ifBlank { attentionBot.name }} needs you",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = hermesColors.onWarnContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${attentionBot.openRequestCount} pending approval",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = hermesColors.onWarnContainer.copy(alpha = 0.8f),
+                        )
+                    }
+                    Surface(
+                        color = cs.onSurface,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = "Review",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.surface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "BOTS & PROFILES",
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant,
+        )
+
+        // 2-column Bot Cards grid
+        val rows = profiles.chunked(2)
+        for (pair in rows) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (profile in pair) {
+                    BotProfileCard(
+                        profile = profile,
+                        isSelected = profile.name == activeProfileName,
+                        onClick = { onOpenBotChat(profile) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun BadgePill(
-    count: Int,
-    bg: androidx.compose.ui.graphics.Color,
-    fg: androidx.compose.ui.graphics.Color,
+private fun BotProfileCard(
+    profile: ProfileEntity,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
+    val avatarColor = BOT_AVATAR_PALETTE[abs(profile.name.hashCode()) % BOT_AVATAR_PALETTE.size]
+    val isWorking = !profile.workerSessionId.isNullOrBlank()
+    val needsApproval = profile.openRequestCount > 0
+
     Surface(
-        color = bg,
-        shape = MaterialTheme.shapes.extraSmall,
+        color = if (isSelected) cs.surfaceContainerHigh else cs.surfaceContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (isSelected) cs.primary else cs.outlineVariant),
+        modifier = modifier
+            .heightIn(min = 108.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("bot_roster_row_${profile.name}"),
     ) {
-        Text(
-            text = count.toString(),
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(avatarColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = profile.displayName.ifBlank { profile.name }.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                needsApproval -> hermesColors.warn
+                                isWorking -> cs.primary
+                                isSelected -> hermesColors.ok
+                                else -> cs.outlineVariant
+                            }
+                        ),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = profile.displayName.ifBlank { profile.name },
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val statusLabel = when {
+                    needsApproval -> "Needs approval"
+                    isWorking -> "Working…"
+                    !profile.model.isNullOrBlank() -> profile.model!!.substringAfterLast('/')
+                    else -> "Bot Chat"
+                }
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        needsApproval -> hermesColors.warn
+                        isWorking -> cs.primary
+                        else -> cs.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickDestTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilterStatusChip(
+    label: String,
+    count: Int?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = if (selected) cs.onSurface else cs.surfaceContainer,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, if (selected) cs.onSurface else cs.outlineVariant),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (selected) cs.surface else cs.onSurface,
+            )
+            if (count != null) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (selected) cs.surface else cs.primary,
+                )
+            }
+        }
+    }
+}
+
+private fun formatRelativeAge(timestampMs: Long): String {
+    if (timestampMs <= 0L) return ""
+    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1_000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "now"
+        diffSec < 3_600L -> "${diffSec / 60L}m"
+        diffSec < 86_400L -> "${diffSec / 3_600L}h"
+        else -> "${diffSec / 86_400L}d"
     }
 }

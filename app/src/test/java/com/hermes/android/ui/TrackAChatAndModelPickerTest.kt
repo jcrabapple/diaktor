@@ -14,6 +14,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.database.entity.ProfileEntity
+import com.hermes.android.database.entity.ServerEntity
+import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.ui.chat.MarkdownBlock
 import com.hermes.android.ui.chat.parseMarkdownBlocks
@@ -22,8 +25,10 @@ import com.hermes.android.ui.dock.BottomLiveDockBar
 import com.hermes.android.ui.dock.ModelPickerBottomSheet
 import com.hermes.android.ui.shell.InstrumentDeckTimeline
 import com.hermes.android.ui.shell.LiveWorkingStatusCard
+import com.hermes.android.ui.shell.SessionAndBotRosterContent
 import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.state.ModelChoiceItem
+import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -215,5 +220,86 @@ class TrackAChatAndModelPickerTest {
         assertEquals("high", selectedReasoning)
         composeRule.onNodeWithTag("model_option_gpt-5").performClick()
         assertEquals("gpt-5", selectedModel)
+    }
+
+    @Test
+    fun redesignedDrawerSwitchesBetweenChatsAndBotsTabsAndTriggersActions() {
+        var navigatedDest: WorkspaceDestination? = null
+        var openedBotName: String? = null
+        var newChatClicked = false
+
+        val server = ServerEntity(
+            serverId = "srv-1",
+            serverName = "homelab",
+            deviceId = "dev-1",
+        )
+        val profiles = listOf(
+            ProfileEntity(
+                serverId = "srv-1",
+                name = "default",
+                displayName = "Default",
+                model = "anthropic/claude-sonnet-4",
+                openRequestCount = 0,
+            ),
+            ProfileEntity(
+                serverId = "srv-1",
+                name = "voice",
+                displayName = "Voice Ops",
+                model = "openai/gpt-5",
+                openRequestCount = 1,
+            ),
+        )
+        val sessions = listOf(
+            SessionEntity(
+                serverId = "srv-1",
+                profileName = "default",
+                sessionId = "s1",
+                storedSessionId = "s1",
+                title = "Fix NAS backups",
+                preview = "Pruned old snapshots cleanly",
+                isRunning = false,
+                startedAt = 1000L,
+                lastActiveAt = System.currentTimeMillis() - 120_000L,
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme {
+                SessionAndBotRosterContent(
+                    activeServer = server,
+                    profiles = profiles,
+                    activeProfileName = "default",
+                    sessions = sessions,
+                    activeSessionId = "s1",
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    onNewChat = { newChatClicked = true },
+                    onSelectSession = {},
+                    onOpenBotChat = { openedBotName = it.name },
+                    onOpenPairing = {},
+                    onOpenSettings = {},
+                    onNavigateWorkspace = { navigatedDest = it },
+                    onOpenWorkspaceHub = {},
+                )
+            }
+        }
+
+        // Default Chats tab displays Diaktor header, segmented switcher, quick tiles, and sessions
+        composeRule.onNodeWithText("Diaktor").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_mode_switcher").assertIsDisplayed()
+        composeRule.onNodeWithText("Fix NAS backups").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_tile_CRON").performClick()
+        assertEquals(WorkspaceDestination.CRON, navigatedDest)
+
+        // Switch to Bots tab -> shows triage banner + 2-column bot cards
+        composeRule.onNodeWithTag("drawer_tab_bots").performClick()
+        composeRule.onNodeWithTag("bot_roster_section").assertIsDisplayed()
+        composeRule.onNodeWithText("Voice Ops needs you").assertIsDisplayed()
+        composeRule.onNodeWithTag("bot_roster_row_voice").performClick()
+        assertEquals("voice", openedBotName)
+
+        // Pinned bottom + New chat button
+        composeRule.onNodeWithTag("drawer_new_chat_button").performClick()
+        assertTrue(newChatClicked)
     }
 }

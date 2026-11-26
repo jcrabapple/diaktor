@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +28,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
@@ -245,6 +249,15 @@ fun InstrumentDeckShell(
                 },
                 onOpenSettings = {
                     onNavigateWorkspace(WorkspaceDestination.SETTINGS)
+                    drawerScope.launch { drawerState.close() }
+                },
+                connectionState = state.connectionState,
+                onNavigateWorkspace = { dest ->
+                    onNavigateWorkspace(dest)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onOpenWorkspaceHub = {
+                    onOpenWorkspaceHub(true)
                     drawerScope.launch { drawerState.close() }
                 },
             )
@@ -607,7 +620,10 @@ fun InstrumentDeckShell(
                 drawerState = drawerState,
                 drawerContent = {
                     ModalDrawerSheet(
-                        modifier = Modifier.width((screenWidth - 56.dp).coerceAtMost(304.dp)),
+                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                        windowInsets = WindowInsets.navigationBars,
+                        modifier = Modifier.width((screenWidth - 48.dp).coerceAtMost(320.dp)),
                     ) {
                         drawerBody()
                     }
@@ -773,106 +789,100 @@ private fun InstrumentDeckTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .background(cs.surfaceContainerLow)
-                .padding(horizontal = 8.dp)
+                .background(cs.background)
+                .padding(horizontal = 6.dp)
                 .testTag("instrument_top_bar"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Left Slot (48dp min touch target): Profile avatar + health dot + badge
-            Row(
+            // Left Slot (48dp min touch target): Crisp hamburger menu + live health dot + badge
+            Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .widthIn(min = 48.dp)
-                    .clip(MaterialTheme.shapes.small)
+                    .clip(CircleShape)
                     .clickable(onClick = onProfileClick)
-                    .padding(horizontal = 4.dp)
+                    .padding(horizontal = 8.dp)
                     .semantics { contentDescription = "Open profiles and sessions" }
                     .testTag("top_bar_profile_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(modifier = Modifier.size(32.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .align(Alignment.Center)
-                            .clip(CircleShape)
-                            .background(cs.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = state.activeProfile?.displayName?.take(1)?.uppercase()
-                                ?: branding.welcomeGlyph,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.onPrimaryContainer,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Menu,
+                            contentDescription = null,
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(healthColor),
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .align(Alignment.BottomEnd)
-                            .clip(CircleShape)
-                            .background(healthColor),
-                    )
-                }
-
-                // Omit profile text label below 360dp so 320dp phones keep full title budget!
-                if (screenWidth >= 360.dp) {
-                    Text(
-                        text = state.activeProfile?.displayName ?: state.activeProfileName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 84.dp),
-                    )
-                }
-
-                if (badgeCount > 0) {
-                    Surface(
-                        color = if (state.totalCrossProfileOpenRequests > 0) cs.errorContainer else cs.primaryContainer,
-                        shape = MaterialTheme.shapes.extraSmall,
-                    ) {
-                        Text(
-                            text = badgeCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.totalCrossProfileOpenRequests > 0) cs.onErrorContainer else cs.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
+                    if (badgeCount > 0) {
+                        Surface(
+                            color = if (state.totalCrossProfileOpenRequests > 0) cs.errorContainer else cs.primaryContainer,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = badgeCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (state.totalCrossProfileOpenRequests > 0) cs.onErrorContainer else cs.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // Center Slot: Session title + optional [N⚡] subagent pill
+            // Center Slot: Session title + subtle active profile subtitle + optional [N⚡] subagent pill
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val profileSubtitle = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
+                        ?: state.activeProfileName
+                    if (profileSubtitle.isNotBlank()) {
+                        Text(
+                            text = profileSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (state.contextPaneState.activeSubagentCount > 0) {
                     Surface(
                         color = cs.surfaceContainerHigh,
-                        shape = MaterialTheme.shapes.extraSmall,
+                        shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, cs.outlineVariant),
                         modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .clip(MaterialTheme.shapes.extraSmall)
+                            .heightIn(min = 30.dp)
+                            .clip(RoundedCornerShape(999.dp))
                             .clickable(onClick = onSubagentPillClick),
                     ) {
                         Text(
                             text = "${state.contextPaneState.activeSubagentCount}⚡",
                             style = MaterialTheme.typography.labelSmall,
                             color = hermesColors.toolAccent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -888,11 +898,11 @@ private fun InstrumentDeckTopBar(
                 Icon(
                     imageVector = if (isTablet) Icons.AutoMirrored.Outlined.ViewSidebar else Icons.Outlined.GridView,
                     contentDescription = if (isTablet) "Toggle context pane" else "Workspace Hub",
-                    tint = cs.onSurface,
+                    tint = cs.onSurfaceVariant,
                 )
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+        HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.6f))
     }
 }
 

@@ -30,9 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -551,7 +551,7 @@ private fun AssistantMessageBlock(
                                 .testTag("message_branch_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CallSplit,
+                                imageVector = Icons.AutoMirrored.Outlined.CallSplit,
                                 contentDescription = "Branch into new chat",
                                 tint = cs.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),

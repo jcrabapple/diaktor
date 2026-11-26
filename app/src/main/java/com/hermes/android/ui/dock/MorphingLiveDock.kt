@@ -31,7 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -205,37 +208,126 @@ private fun TextReadyComposerDock(
     val branding = LocalHermesBranding.current
     var actionMenuOpen by remember { mutableStateOf(false) }
 
+    val shortModelLabel = activeModelLabel.substringAfterLast('/').ifBlank { activeModelLabel }
+    val modelPillText = buildString {
+        append(shortModelLabel)
+        if (!reasoningEffort.isNullOrBlank()) {
+            append(" · ")
+            append(reasoningEffort)
+            if (!reasoningEffortWire.isNullOrBlank() && !reasoningEffortWire.equals(reasoningEffort, ignoreCase = true)) {
+                append(" (clamped: $reasoningEffortWire)")
+            }
+        }
+    }
+
+    // Modern floating two-row composer card (inspired by Kyllene & Hermes Mobile)
     Surface(
         color = cs.surfaceContainerHigh,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, cs.outlineVariant),
-        shadowElevation = 3.dp,
+        shadowElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("text_composer_dock"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Compact context strip (model + reasoning pill, queued prompts, @ref/attachment chips)
-            if (activeModelLabel.isNotBlank() || queuedPromptCount > 0 || attachments.isNotEmpty()) {
-                ComposerTopContextStrip(
-                    activeModelLabel = activeModelLabel,
-                    reasoningEffort = reasoningEffort,
-                    reasoningEffortWire = reasoningEffortWire,
-                    queuedPromptCount = queuedPromptCount,
-                    attachments = attachments,
-                    onRemoveAttachment = onRemoveAttachment,
-                    onOpenModelPicker = onOpenModelPicker,
+            // Optional attachment chips / queued prompts strip above input
+            if (queuedPromptCount > 0 || attachments.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (queuedPromptCount > 0) {
+                        Surface(
+                            color = cs.secondaryContainer,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("composer_queued_pill"),
+                        ) {
+                            Text(
+                                text = "$queuedPromptCount queued",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    for (chip in attachments) {
+                        Surface(
+                            color = if (chip.kind == "ref") cs.tertiaryContainer else cs.surfaceContainer,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier.testTag("attachment_chip_${chip.id}"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                            ) {
+                                Text(
+                                    text = chip.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (chip.kind == "ref") cs.onTertiaryContainer else cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { onRemoveAttachment(chip.id) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove ${chip.label}",
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Row 1: Spacious full-width text input
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (draft.isEmpty()) {
+                    Text(
+                        text = if (isGenerating) "Add to this task…" else "Message ${branding.agentName}…",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("composer_input"),
                 )
             }
 
+            // Row 2: Clean bottom toolbar — [ + ] [ ✨ Model · Thinking ▾ ]      [ Voice ] [ Send/Stop ]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(start = 6.dp, end = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // Attach / Slash menu (+)
                 Box {
                     IconButton(
                         onClick = { actionMenuOpen = true },
@@ -243,11 +335,20 @@ private fun TextReadyComposerDock(
                             .size(48.dp)
                             .testTag("composer_attach_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = "Attach or insert command",
-                            tint = cs.onSurfaceVariant,
-                        )
+                        Surface(
+                            color = cs.surfaceContainerHighest,
+                            shape = CircleShape,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = "Attach or insert command",
+                                    tint = cs.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                     }
                     DropdownMenu(
                         expanded = actionMenuOpen,
@@ -270,115 +371,191 @@ private fun TextReadyComposerDock(
                     }
                 }
 
+                // Interactive Model & Thinking selector pill (gets full available middle width)
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 40.dp)
-                        .padding(horizontal = 4.dp),
+                    modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = "Message ${branding.agentName}… (/ for commands)",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (modelPillText.isNotBlank()) {
+                        Surface(
+                            color = cs.surfaceContainerHighest,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .then(
+                                    if (onOpenModelPicker != null) {
+                                        Modifier.clickable(onClick = onOpenModelPicker)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .testTag("composer_model_pill"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = modelPillText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (onOpenModelPicker != null) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = "Choose model and thinking level",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = onDraftChange,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
-                        cursorBrush = SolidColor(cs.primary),
-                        maxLines = 5,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("composer_input"),
-                    )
                 }
 
+                // Right-side primary controls (48dp touch targets with crisp 38dp visual circles)
                 when {
                     isGenerating && draft.isBlank() -> {
-                        Surface(
-                            color = cs.errorContainer,
-                            shape = CircleShape,
+                        IconButton(
+                            onClick = onStopGenerating,
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onStopGenerating)
                                 .semantics { contentDescription = "Stop generating" }
                                 .testTag("composer_stop_button"),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Outlined.Stop, contentDescription = null, tint = cs.onErrorContainer)
+                            Surface(
+                                color = cs.errorContainer,
+                                shape = CircleShape,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Stop,
+                                        contentDescription = null,
+                                        tint = cs.onErrorContainer,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
                     isGenerating && draft.isNotBlank() -> {
                         Surface(
                             color = cs.secondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(999.dp))
                                 .clickable(onClick = onQueuePrompt)
                                 .testTag("composer_queue_button"),
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                                 Text("Queue", style = MaterialTheme.typography.labelMedium, color = cs.onSecondaryContainer)
                             }
                         }
-                        Surface(
-                            color = cs.primary,
-                            shape = CircleShape,
+                        IconButton(
+                            onClick = onSend,
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onSend)
                                 .semantics { contentDescription = "Steer active turn" }
                                 .testTag("composer_send_button"),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = cs.onPrimary)
+                            Surface(
+                                color = cs.primary,
+                                shape = CircleShape,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowUpward,
+                                        contentDescription = null,
+                                        tint = cs.onPrimary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
                     draft.isNotBlank() -> {
-                        Surface(
-                            color = cs.primary,
-                            shape = CircleShape,
+                        IconButton(
+                            onClick = onStartVoice,
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onSend)
+                                .semantics { contentDescription = "Start Live Voice" }
+                                .testTag("live_waveform_pill"),
+                        ) {
+                            Surface(
+                                color = cs.surfaceContainerHighest,
+                                shape = CircleShape,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.GraphicEq,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = onSend,
+                            modifier = Modifier
+                                .size(48.dp)
                                 .semantics { contentDescription = "Send message" }
                                 .testTag("composer_send_button"),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = cs.onPrimary)
+                            Surface(
+                                color = cs.primary,
+                                shape = CircleShape,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowUpward,
+                                        contentDescription = null,
+                                        tint = cs.onPrimary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
                     else -> {
                         // Foreground gesture required by Android 15 to launch HermesVoiceService.
-                        Surface(
-                            color = cs.primaryContainer,
-                            shape = RoundedCornerShape(24.dp),
+                        IconButton(
+                            onClick = onStartVoice,
                             modifier = Modifier
-                                .width(56.dp)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .clickable(onClick = onStartVoice)
+                                .size(48.dp)
                                 .semantics { contentDescription = "Start Gemini Live voice" }
                                 .testTag("live_waveform_pill"),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.GraphicEq,
-                                    contentDescription = null,
-                                    tint = cs.onPrimaryContainer,
-                                )
+                            Surface(
+                                color = cs.primaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.GraphicEq,
+                                        contentDescription = null,
+                                        tint = cs.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
