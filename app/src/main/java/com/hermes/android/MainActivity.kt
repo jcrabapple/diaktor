@@ -20,6 +20,9 @@ import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.service.HermesVoiceService
 import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.push.FlavorPushTransport
+import com.hermes.android.push.HermesPushProcessor
+import com.hermes.android.service.ApprovalWatchShortService
 import com.hermes.android.ui.shell.InstrumentDeckShell
 import com.hermes.android.ui.state.HermesShellViewModel
 import com.hermes.android.ui.state.HermesShellViewModelFactory
@@ -163,7 +166,56 @@ class MainActivity : ComponentActivity() {
                     onCopyText = { text ->
                         app.clipboardManager.setPrimaryClip(ClipData.newPlainText("Hermes", text))
                     },
+                    onRefreshStarmap = shellViewModel::refreshStarmap,
+                    onRefreshCron = shellViewModel::refreshCronJobs,
+                    onCronAction = shellViewModel::triggerCronAction,
+                    onRefreshSkillsMcp = shellViewModel::refreshSkillsMcpPlugins,
+                    onToggleSkill = shellViewModel::toggleSkill,
+                    onLockSkill = shellViewModel::lockSkill,
+                    onToggleMcp = shellViewModel::toggleMcpServer,
+                    onTestMcp = shellViewModel::testMcpServer,
+                    onTogglePlugin = shellViewModel::togglePlugin,
+                    onRefreshMemory = shellViewModel::refreshMemoryStatus,
+                    onSelectMemoryProvider = shellViewModel::selectMemoryProvider,
+                    onResetMemory = shellViewModel::resetMemory,
+                    onRefreshConnectors = shellViewModel::refreshConnectorsAndWebhooks,
+                    onToggleWebhook = shellViewModel::toggleWebhook,
+                    onRefreshAnalytics = shellViewModel::refreshAnalytics,
+                    onRegisterPushEndpoint = { endpoint ->
+                        scope.launch {
+                            val result = app.syncPushRegistrationIfPaired(endpoint)
+                            val msg = result.getOrElse { err -> "Registration failed: ${err.message}" }
+                            shellViewModel.updatePushRegistrationStatus(endpoint, msg)
+                        }
+                    },
+                    onRequestUnifiedPushDistributor = {
+                        FlavorPushTransport.requestDistributorRegistration(this)
+                        shellViewModel.updatePushRegistrationStatus(
+                            uiState.controlPlane.pushEndpoint,
+                            "Requested ${FlavorPushTransport.DISPLAY_NAME} distributor registration",
+                        )
+                    },
                 )
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ApprovalWatchShortService.stop(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (::shellViewModel.isInitialized) {
+            val st = shellViewModel.uiState.value
+            if (!st.voiceState.isActive && (st.isGenerating || st.pendingLaneARequests.isNotEmpty())) {
+                val summary = if (st.pendingLaneARequests.isNotEmpty()) {
+                    "${st.pendingLaneARequests.size} pending approval(s) in ${st.activeProfileName}"
+                } else {
+                    "Hermes run active in ${st.activeProfileName}"
+                }
+                ApprovalWatchShortService.start(this, summary)
             }
         }
     }
@@ -180,6 +232,12 @@ class MainActivity : ComponentActivity() {
             if (micGranted) {
                 startLiveVoiceForeground()
             }
+            return
+        }
+        val pushProfile = intent?.getStringExtra(HermesPushProcessor.EXTRA_PROFILE)
+        val pushSession = intent?.getStringExtra(HermesPushProcessor.EXTRA_SESSION_ID)
+        if (!pushProfile.isNullOrBlank() || !pushSession.isNullOrBlank()) {
+            shellViewModel.openNotificationTarget(pushProfile, pushSession)
         }
     }
 

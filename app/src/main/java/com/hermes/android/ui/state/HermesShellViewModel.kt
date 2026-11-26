@@ -766,6 +766,235 @@ class HermesShellViewModel(
                 showPairingScreen = destination == WorkspaceDestination.PAIRING,
             )
         }
+        when (destination) {
+            WorkspaceDestination.COMMAND_CENTER -> refreshCommandCenter()
+            WorkspaceDestination.FILES_GIT -> refreshFilesAndGit()
+            WorkspaceDestination.STARMAP -> refreshStarmap()
+            WorkspaceDestination.CRON -> refreshCronJobs()
+            WorkspaceDestination.SKILLS_MCP -> refreshSkillsMcpPlugins()
+            WorkspaceDestination.MEMORY -> refreshMemoryStatus()
+            WorkspaceDestination.CONNECTORS -> refreshConnectorsAndWebhooks()
+            WorkspaceDestination.ANALYTICS -> refreshAnalytics()
+            else -> Unit
+        }
+    }
+
+    // ── Wave 5B Control Plane Actions ───────────────────────────────────────
+
+    fun refreshStarmap() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true)) }
+            runCatching {
+                restClient.getStarmapGraph(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { graph ->
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(starmap = graph, isLoading = false)) }
+            }.onFailure {
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = false)) }
+            }
+        }
+    }
+
+    fun refreshCronJobs() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true)) }
+            runCatching {
+                restClient.getCronJobs(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { jobs ->
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(cronJobs = jobs, isLoading = false)) }
+            }.onFailure {
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = false)) }
+            }
+        }
+    }
+
+    fun triggerCronAction(jobId: String, action: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.triggerCronJobAction(ctx.serverId, ctx.endpoint, jobId, action, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { refreshCronJobs() }
+        }
+    }
+
+    fun refreshSkillsMcpPlugins() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true)) }
+            val skills = runCatching { restClient.getSkills(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val mcp = runCatching { restClient.getMcpServers(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val hub = runCatching { restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            _uiState.update { st ->
+                val mergedPlugins = hub?.let { (it.agentPlugins + it.plugins).distinctBy { p -> p.name } }
+                st.copy(
+                    controlPlane = st.controlPlane.copy(
+                        skills = skills ?: st.controlPlane.skills,
+                        mcpServers = mcp?.servers ?: st.controlPlane.mcpServers,
+                        plugins = mergedPlugins ?: st.controlPlane.plugins,
+                        isLoading = false,
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleSkill(name: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.toggleSkill(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshSkillsMcpPlugins() }
+        }
+    }
+
+    fun lockSkill(name: String, locked: Boolean) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.lockSkill(ctx.serverId, ctx.endpoint, name, locked, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshSkillsMcpPlugins() }
+        }
+    }
+
+    fun toggleMcpServer(name: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.toggleMcpServer(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshSkillsMcpPlugins() }
+        }
+    }
+
+    fun testMcpServer(name: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val res = runCatching {
+                restClient.testMcpServer(ctx.serverId, ctx.endpoint, name, ctx.profile, ctx.allowInsecureLan)
+            }.getOrNull()
+            _uiState.update { st ->
+                st.copy(
+                    controlPlane = st.controlPlane.copy(
+                        statusBanner = if (res?.ok == true) "MCP '$name' OK (${res.toolCount ?: 0} tools)" else "MCP '$name' test failed",
+                    )
+                )
+            }
+        }
+    }
+
+    fun togglePlugin(name: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.setPluginEnabled(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshSkillsMcpPlugins() }
+        }
+    }
+
+    fun refreshMemoryStatus() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.getMemoryStatus(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { mem -> _uiState.update { it.copy(controlPlane = it.controlPlane.copy(memoryStatus = mem)) } }
+        }
+    }
+
+    fun selectMemoryProvider(provider: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.setMemoryProvider(ctx.serverId, ctx.endpoint, provider, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshMemoryStatus() }
+        }
+    }
+
+    fun resetMemory(target: String = "all") {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.resetMemory(ctx.serverId, ctx.endpoint, target, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshMemoryStatus() }
+        }
+    }
+
+    fun refreshConnectorsAndWebhooks() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true)) }
+            val platforms = runCatching { restClient.getMessagingPlatforms(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val webhooks = runCatching { restClient.getWebhooks(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            _uiState.update { st ->
+                st.copy(
+                    controlPlane = st.controlPlane.copy(
+                        messagingPlatforms = platforms?.platforms ?: st.controlPlane.messagingPlatforms,
+                        webhooks = webhooks ?: st.controlPlane.webhooks,
+                        isLoading = false,
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleWebhook(name: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching { restClient.toggleWebhook(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { refreshConnectorsAndWebhooks() }
+        }
+    }
+
+    fun refreshAnalytics(days: Int = _uiState.value.controlPlane.analyticsDays) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(analyticsDays = days, isLoading = true)) }
+            runCatching { restClient.getUsageAnalytics(ctx.serverId, ctx.endpoint, days, ctx.profile, ctx.allowInsecureLan) }
+                .onSuccess { data ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(analytics = data, analyticsDays = days, isLoading = false)) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = false)) }
+                }
+        }
+    }
+
+    fun updatePushRegistrationStatus(endpoint: String, message: String) {
+        _uiState.update {
+            it.copy(
+                controlPlane = it.controlPlane.copy(
+                    pushEndpoint = endpoint,
+                    pushStatusMessage = message,
+                )
+            )
+        }
+    }
+
+    fun openNotificationTarget(profileName: String?, sessionId: String?) {
+        val targetProfile = profileName?.takeIf { it.isNotBlank() } ?: _uiState.value.activeProfileName
+        val serverId = _uiState.value.activeServer?.serverId
+        _uiState.update {
+            it.copy(
+                activeProfileName = targetProfile,
+                activeSessionId = sessionId?.takeIf { s -> s.isNotBlank() } ?: it.activeSessionId,
+                activeWorkspaceDestination = null,
+                workspaceHubOpen = false,
+            )
+        }
+        if (serverId != null && !sessionId.isNullOrBlank()) {
+            observeTimelineFor(SessionKey(serverId, targetProfile, sessionId))
+        }
+    }
+
+    private data class EndpointCallContext(
+        val serverId: String,
+        val endpoint: EndpointDescriptor,
+        val profile: String,
+        val allowInsecureLan: Boolean,
+    )
+
+    private suspend fun activeEndpointContext(): EndpointCallContext? {
+        val state = _uiState.value
+        val server = state.activeServer ?: return null
+        val ep = store.database.serverDao().getEndpoints(server.serverId).firstOrNull() ?: return null
+        return EndpointCallContext(
+            serverId = server.serverId,
+            endpoint = EndpointDescriptor(ep.url, EndpointKind(ep.kind), ep.spkiSha256),
+            profile = state.activeProfileName,
+            allowInsecureLan = ep.allowInsecureLan,
+        )
     }
 
     fun toggleRightContextPane() {

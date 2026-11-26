@@ -61,6 +61,13 @@ import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.controlplane.AnalyticsScreen
+import com.hermes.android.ui.controlplane.ConnectorsAndWebhooksScreen
+import com.hermes.android.ui.controlplane.CronJobsScreen
+import com.hermes.android.ui.controlplane.MemoryScreen
+import com.hermes.android.ui.controlplane.SearchableSettingsScreen
+import com.hermes.android.ui.controlplane.SkillsMcpPluginsScreen
+import com.hermes.android.ui.controlplane.StarmapScreen
 import com.hermes.android.ui.dock.BottomLiveDockBar
 import com.hermes.android.ui.dock.FullScreenVoiceStage
 import com.hermes.android.ui.interruptions.LaneACardStack
@@ -142,6 +149,23 @@ fun InstrumentDeckShell(
     onDismissDiffOrPreview: () -> Unit = {},
     onToggleSoftWrapDiffs: () -> Unit = {},
     onCopyText: (String) -> Unit = {},
+    onRefreshStarmap: () -> Unit = {},
+    onRefreshCron: () -> Unit = {},
+    onCronAction: (jobId: String, action: String) -> Unit = { _, _ -> },
+    onRefreshSkillsMcp: () -> Unit = {},
+    onToggleSkill: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onLockSkill: (name: String, locked: Boolean) -> Unit = { _, _ -> },
+    onToggleMcp: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onTestMcp: (name: String) -> Unit = {},
+    onTogglePlugin: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onRefreshMemory: () -> Unit = {},
+    onSelectMemoryProvider: (String) -> Unit = {},
+    onResetMemory: (String) -> Unit = {},
+    onRefreshConnectors: () -> Unit = {},
+    onToggleWebhook: (name: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onRefreshAnalytics: (days: Int) -> Unit = {},
+    onRegisterPushEndpoint: (String) -> Unit = {},
+    onRequestUnifiedPushDistributor: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -312,14 +336,86 @@ fun InstrumentDeckShell(
                             )
                         }
                         state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS -> {
-                            SettingsDestinationView(
+                            SearchableSettingsScreen(
                                 themeSource = themeSource,
                                 themePolarity = themePolarity,
                                 activeSkin = state.activeSkin,
+                                pushEndpoint = state.controlPlane.pushEndpoint,
+                                pushStatusMessage = state.controlPlane.pushStatusMessage,
                                 onSelectThemeSource = onSelectThemeSource,
                                 onSelectThemePolarity = onSelectThemePolarity,
                                 onSelectPreviewSkin = onSelectPreviewSkin,
+                                onRegisterPushEndpoint = onRegisterPushEndpoint,
+                                onRequestUnifiedPushDistributor = onRequestUnifiedPushDistributor,
+                                onOpenDestination = { dest -> onNavigateWorkspace(dest) },
                                 onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.STARMAP -> {
+                            StarmapScreen(
+                                profileName = state.activeProfileName,
+                                graph = state.controlPlane.starmap,
+                                isLoading = state.controlPlane.isLoading,
+                                onRefresh = onRefreshStarmap,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.CRON -> {
+                            CronJobsScreen(
+                                jobs = state.controlPlane.cronJobs,
+                                isLoading = state.controlPlane.isLoading,
+                                onRefresh = onRefreshCron,
+                                onCronAction = onCronAction,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.SKILLS_MCP -> {
+                            SkillsMcpPluginsScreen(
+                                skills = state.controlPlane.skills,
+                                mcpServers = state.controlPlane.mcpServers,
+                                plugins = state.controlPlane.plugins,
+                                isLoading = state.controlPlane.isLoading,
+                                onRefresh = onRefreshSkillsMcp,
+                                onToggleSkill = onToggleSkill,
+                                onLockSkill = onLockSkill,
+                                onToggleMcp = onToggleMcp,
+                                onTestMcp = onTestMcp,
+                                onTogglePlugin = onTogglePlugin,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.MEMORY -> {
+                            MemoryScreen(
+                                status = state.controlPlane.memoryStatus,
+                                onRefresh = onRefreshMemory,
+                                onSelectProvider = onSelectMemoryProvider,
+                                onResetMemory = onResetMemory,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.CONNECTORS -> {
+                            ConnectorsAndWebhooksScreen(
+                                platforms = state.controlPlane.messagingPlatforms,
+                                webhooks = state.controlPlane.webhooks,
+                                isLoading = state.controlPlane.isLoading,
+                                onRefresh = onRefreshConnectors,
+                                onToggleWebhook = onToggleWebhook,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.ANALYTICS -> {
+                            AnalyticsScreen(
+                                analytics = state.controlPlane.analytics,
+                                selectedDays = state.controlPlane.analyticsDays,
+                                onSelectDays = onRefreshAnalytics,
+                                onRefresh = { onRefreshAnalytics(state.controlPlane.analyticsDays) },
                                 onBack = { onNavigateWorkspace(null) },
                                 modifier = contentModifier,
                             )

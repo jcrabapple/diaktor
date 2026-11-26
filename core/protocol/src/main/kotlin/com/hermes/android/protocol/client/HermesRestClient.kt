@@ -3,19 +3,37 @@ package com.hermes.android.protocol.client
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.auth.AuthException
 import com.hermes.android.protocol.auth.DeviceCredentialStore
+import com.hermes.android.protocol.model.CronActionResponse
+import com.hermes.android.protocol.model.CronJobSummary
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.GeminiLiveTokenRequest
 import com.hermes.android.protocol.model.GeminiLiveTokenResponse
 import com.hermes.android.protocol.model.GitFileDiffResponse
 import com.hermes.android.protocol.model.GitStatusResponse
+import com.hermes.android.protocol.model.McpEnabledToggleRequest
+import com.hermes.android.protocol.model.McpServersResponse
+import com.hermes.android.protocol.model.McpTestResponse
+import com.hermes.android.protocol.model.MemoryProviderSelectRequest
+import com.hermes.android.protocol.model.MemoryResetRequest
+import com.hermes.android.protocol.model.MemoryStatusResponse
+import com.hermes.android.protocol.model.MessagingPlatformsResponse
 import com.hermes.android.protocol.model.MobileDeviceRevokeResponse
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.MobilePushRegisterRequest
 import com.hermes.android.protocol.model.MobilePushRegisterResponse
+import com.hermes.android.protocol.model.PluginHubResponse
+import com.hermes.android.protocol.model.SkillLockRequest
+import com.hermes.android.protocol.model.SkillSummary
+import com.hermes.android.protocol.model.SkillToggleRequest
+import com.hermes.android.protocol.model.StarmapGraphResponse
+import com.hermes.android.protocol.model.UsageAnalyticsResponse
+import com.hermes.android.protocol.model.WebhookEnabledToggleRequest
+import com.hermes.android.protocol.model.WebhooksListResponse
 import com.hermes.android.protocol.model.WorkspaceFileListResponse
 import com.hermes.android.protocol.model.WorkspaceFileReadResponse
 import com.hermes.android.protocol.model.WsTicketResponse
+import kotlinx.serialization.builtins.ListSerializer
 import com.hermes.android.protocol.network.HermesOkHttpFactory
 import com.hermes.android.protocol.security.LanSecurityPolicy
 import com.hermes.android.protocol.security.SecretRedactor
@@ -325,6 +343,399 @@ class HermesRestClient(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
             HermesJson.decodeFromString(GitFileDiffResponse.serializer(), body)
+        }
+    }
+
+    // ── Wave 5B Control Plane REST endpoints ────────────────────────────────
+
+    suspend fun getStarmapGraph(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): StarmapGraphResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/learning/graph",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(StarmapGraphResponse.serializer(), it) }
+
+    suspend fun getCronJobs(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): List<CronJobSummary> = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/cron/jobs",
+        query = listOf("profile" to (profile?.takeIf { it.isNotBlank() } ?: "all")),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(ListSerializer(CronJobSummary.serializer()), it) }
+
+    suspend fun triggerCronJobAction(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        jobId: String,
+        action: String, // "pause" | "resume" | "trigger" | "cancel"
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): CronActionResponse {
+        require(action in setOf("pause", "resume", "trigger", "cancel")) { "Unsupported cron action: $action" }
+        val encodedId = java.net.URLEncoder.encode(jobId, "UTF-8")
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/cron/jobs/$encodedId/$action",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = null,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(CronActionResponse.serializer(), it) }
+    }
+
+    suspend fun getSkills(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): List<SkillSummary> = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/skills",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(ListSerializer(SkillSummary.serializer()), it) }
+
+    suspend fun toggleSkill(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        enabled: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            SkillToggleRequest.serializer(),
+            SkillToggleRequest(name = name, enabled = enabled, profile = profile),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/skills/toggle",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun lockSkill(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        locked: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            SkillLockRequest.serializer(),
+            SkillLockRequest(name = name, locked = locked, profile = profile),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/skills/lock",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun getMcpServers(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): McpServersResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/mcp/servers",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(McpServersResponse.serializer(), it) }
+
+    suspend fun toggleMcpServer(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        enabled: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val payload = HermesJson.encodeToString(
+            McpEnabledToggleRequest.serializer(),
+            McpEnabledToggleRequest(enabled = enabled, profile = profile),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/mcp/servers/$encoded/enabled",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun testMcpServer(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): McpTestResponse {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/mcp/servers/$encoded/test",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = null,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(McpTestResponse.serializer(), it) }
+    }
+
+    suspend fun getPluginsHub(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): PluginHubResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/dashboard/plugins/hub",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(PluginHubResponse.serializer(), it) }
+
+    suspend fun setPluginEnabled(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        enabled: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val action = if (enabled) "enable" else "disable"
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8").replace("%2F", "/")
+        authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/dashboard/agent-plugins/$encoded/$action",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = null,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun getMemoryStatus(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): MemoryStatusResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/memory",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(MemoryStatusResponse.serializer(), it) }
+
+    suspend fun setMemoryProvider(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        provider: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            MemoryProviderSelectRequest.serializer(),
+            MemoryProviderSelectRequest(provider = provider),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/memory/provider",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun resetMemory(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        target: String = "all",
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            MemoryResetRequest.serializer(),
+            MemoryResetRequest(target = target),
+        )
+        authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/memory/reset",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun getMessagingPlatforms(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): MessagingPlatformsResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/messaging/platforms",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(MessagingPlatformsResponse.serializer(), it) }
+
+    suspend fun getWebhooks(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): WebhooksListResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/webhooks",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(WebhooksListResponse.serializer(), it) }
+
+    suspend fun toggleWebhook(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        enabled: Boolean,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val payload = HermesJson.encodeToString(
+            WebhookEnabledToggleRequest.serializer(),
+            WebhookEnabledToggleRequest(enabled = enabled),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/webhooks/$encoded/enabled",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun getUsageAnalytics(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        days: Int = 30,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): UsageAnalyticsResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/analytics/usage",
+        query = buildList {
+            add("days" to days.coerceIn(1, 365).toString())
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(UsageAnalyticsResponse.serializer(), it) }
+
+    private suspend fun <T> authenticatedGet(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        allowInsecureLan: Boolean = false,
+        decode: (String) -> T,
+    ): T {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.get {
+                url("$origin$path")
+                for ((k, v) in query) parameter(k, v)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            decode(body)
+        }
+    }
+
+    private suspend fun <T> authenticatedPost(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        jsonBody: String? = null,
+        allowInsecureLan: Boolean = false,
+        decode: (String) -> T,
+    ): T {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.post {
+                url("$origin$path")
+                for ((k, v) in query) parameter(k, v)
+                header(HttpHeaders.Authorization, "Bearer $token")
+                if (jsonBody != null) {
+                    contentType(ContentType.Application.Json)
+                    setBody(jsonBody)
+                }
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            decode(body)
+        }
+    }
+
+    private suspend fun <T> authenticatedPut(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        query: List<Pair<String, String>> = emptyList(),
+        jsonBody: String,
+        allowInsecureLan: Boolean = false,
+        decode: (String) -> T,
+    ): T {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.put {
+                url("$origin$path")
+                for ((k, v) in query) parameter(k, v)
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody(jsonBody)
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            decode(body)
         }
     }
 

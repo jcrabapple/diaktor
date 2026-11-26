@@ -29,6 +29,20 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            buildConfigField("String", "PUSH_TRANSPORT", "\"unifiedpush\"")
+            buildConfigField("boolean", "IS_FOSS_FLAVOR", "true")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("String", "PUSH_TRANSPORT", "\"fcm\"")
+            buildConfigField("boolean", "IS_FOSS_FLAVOR", "false")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -40,6 +54,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
