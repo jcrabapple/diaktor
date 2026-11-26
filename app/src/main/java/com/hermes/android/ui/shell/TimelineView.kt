@@ -296,7 +296,7 @@ fun InstrumentDeckTimeline(
                     color = cs.onBackground,
                 )
                 Text(
-                    text = "${branding.agentName} · $activeProfile",
+                    text = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -388,7 +388,7 @@ fun InstrumentDeckTimeline(
                         else -> {
                             AssistantMessageBlock(
                                 item = item,
-                                responseLabel = branding.responseLabel,
+                                responseLabel = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
                                 onCopyText = onCopyText,
                                 onReadAloud = onReadAloud,
                                 onBranchMessage = onBranchMessage,

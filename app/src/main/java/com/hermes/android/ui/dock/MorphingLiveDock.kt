@@ -302,7 +302,7 @@ private fun TextReadyComposerDock(
             ) {
                 if (draft.isEmpty()) {
                     Text(
-                        text = if (isGenerating) "Add to this task…" else "Message ${branding.agentName}…",
+                        text = if (isGenerating) "Add to this task…" else "Message Hermes…",
                         style = MaterialTheme.typography.bodyLarge,
                         color = cs.onSurfaceVariant,
                         maxLines = 1,

@@ -213,6 +213,7 @@ class TrackAChatAndModelPickerTest {
 
         composeRule.onNodeWithTag("grouped_tool_pill").assertIsDisplayed()
         composeRule.onNodeWithText("Ran 2 tools").assertIsDisplayed()
+        composeRule.onNodeWithText("Hermes (default)").assertIsDisplayed()
         composeRule.onNodeWithTag("reasoning_disclosure").assertIsDisplayed()
         composeRule.onNodeWithTag("markdown_code_block").assertIsDisplayed()
         composeRule.onNodeWithTag("live_working_status_card").assertIsDisplayed()
