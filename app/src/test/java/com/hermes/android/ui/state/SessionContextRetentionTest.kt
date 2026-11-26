@@ -1,0 +1,176 @@
+package com.hermes.android.ui.state
+
+import android.app.Application
+import android.os.Looper
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.core.app.ApplicationProvider
+import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.database.HermesDatabase
+import com.hermes.android.database.HermesDatabaseStore
+import com.hermes.android.database.entity.ProfileEntity
+import com.hermes.android.database.entity.ServerEntity
+import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.protocol.auth.InMemoryDeviceCredentialStore
+import com.hermes.android.protocol.client.HermesRestClient
+import com.hermes.android.protocol.ws.JsonRpcGatewayClient
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SessionContextRetentionTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun switchingBetweenSessionsRetainsContextWindowPerSession() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val restClient = HermesRestClient(credStore)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val settingsRepo = SettingsRepository(dataStore)
+
+            val serverId = "srv-ctx-1"
+            db.serverDao().upsertServer(
+                ServerEntity(
+                    serverId = serverId,
+                    serverName = "homelab",
+                    deviceId = "dev-1",
+                    isActive = true,
+                )
+            )
+            store.upsertProfile(
+                ProfileEntity(
+                    serverId = serverId,
+                    name = "default",
+                    displayName = "Default",
+                    isDefault = true,
+                )
+            )
+            val now = System.currentTimeMillis()
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-A",
+                    storedSessionId = "sess-A",
+                    title = "Chat A",
+                    messageCount = 4,
+                    startedAt = now - 20_000L,
+                    lastActiveAt = now - 10_000L,
+                )
+            )
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-B",
+                    storedSessionId = "sess-B",
+                    title = "Chat B",
+                    messageCount = 2,
+                    startedAt = now - 5_000L,
+                    lastActiveAt = now,
+                )
+            )
+
+            val vm = HermesShellViewModel(
+                store = store,
+                credentialStore = credStore,
+                restClient = restClient,
+                gatewayClient = gatewayClient,
+                settingsRepository = settingsRepo,
+            )
+
+            // Wait for Room + Main looper observers to load activeServer & sessions
+            repeat(50) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.activeServer != null && vm.uiState.value.sessions.size == 2) return@repeat
+                delay(20L)
+            }
+            assertNotNull("Expected activeServer to load before switching sessions", vm.uiState.value.activeServer)
+
+            // 1. Select Chat A and apply live usage
+            vm.selectSession("sess-A")
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            vm.applyUsageObject(
+                buildJsonObject {
+                    put("context_used", 42_500L)
+                    put("context_max", 200_000L)
+                    put("input_tokens", 85_000L)
+                    put("output_tokens", 12_000L)
+                },
+                targetSessionId = "sess-A",
+            )
+            assertEquals(42_500L, vm.uiState.value.contextUsedTokens)
+            assertEquals(200_000L, vm.uiState.value.contextMaxTokens)
+
+            // 2. Switch to Chat B -> starts at 0 until Chat B reports its own usage
+            vm.selectSession("sess-B")
+            assertEquals("sess-B", vm.uiState.value.activeSessionId)
+            assertEquals(0L, vm.uiState.value.contextUsedTokens)
+            vm.applyUsageObject(
+                buildJsonObject {
+                    put("context_used", 12_800L)
+                    put("context_max", 200_000L)
+                },
+                targetSessionId = "sess-B",
+            )
+            assertEquals(12_800L, vm.uiState.value.contextUsedTokens)
+
+            // 3. Background usage update for Chat A must NOT clobber Chat B's displayed context
+            vm.applyUsageObject(
+                buildJsonObject {
+                    put("context_used", 48_900L)
+                    put("context_max", 200_000L)
+                },
+                targetSessionId = "sess-A",
+            )
+            assertEquals(12_800L, vm.uiState.value.contextUsedTokens)
+
+            // 4. Switch back to Chat A -> immediately restores 48_900 (NOT 0!)
+            vm.selectSession("sess-A")
+            assertEquals("sess-A", vm.uiState.value.activeSessionId)
+            assertEquals(48_900L, vm.uiState.value.contextUsedTokens)
+            assertEquals(48_900L, vm.uiState.value.sessionUsage.contextUsedTokens)
+
+            // 5. Open a brand-new blank chat -> 0, then switch to Chat B -> immediately restores 12_800
+            vm.createNewChat()
+            assertEquals(0L, vm.uiState.value.contextUsedTokens)
+            vm.selectSession("sess-B")
+            assertEquals(12_800L, vm.uiState.value.contextUsedTokens)
+            assertEquals(12_800L, vm.uiState.value.sessionUsage.contextUsedTokens)
+        } finally {
+            scope.cancel()
+            db.close()
+        }
+    }
+}

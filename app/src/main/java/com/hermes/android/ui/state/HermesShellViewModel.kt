@@ -82,6 +82,8 @@ class HermesShellViewModel(
     private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
     // Preserves unsent composer drafts per conversation across chat/profile switches.
     private val perSessionDrafts = ConcurrentHashMap<String, String>()
+    // Preserves measured context window & usage snapshots per session across chat/profile switches.
+    private val perSessionUsage = ConcurrentHashMap<String, SessionUsageSnapshot>()
 
     private val coordinator = GatewaySessionCoordinator(
         store = store,
@@ -151,6 +153,14 @@ class HermesShellViewModel(
                     refreshProfilesAndFlushOutbox(conn.serverId)
                     refreshRecentSessionsForActiveProfile()
                     refreshActiveModelInfo()
+                    val activeSid = _uiState.value.activeSessionId
+                    if (!activeSid.isNullOrBlank()) {
+                        hydrateServerSessionHistoryIfConnected(
+                            serverId = conn.serverId,
+                            profileName = _uiState.value.activeProfileName,
+                            sessionId = activeSid,
+                        )
+                    }
                 } else {
                     subscribedServerSessions.clear()
                 }
@@ -220,16 +230,66 @@ class HermesShellViewModel(
                 refreshCommandCenter()
             }
             is GatewayEvent.SessionUsage -> {
-                applyUsageObject(event.payload)
+                applyUsageObject(
+                    usage = event.payload,
+                    targetSessionId = event.meta.sessionId?.takeIf { it.isNotBlank() },
+                )
             }
             is GatewayEvent.MessageComplete -> {
-                event.payload.usage?.let { applyUsageObject(it) }
+                event.payload.usage?.let {
+                    applyUsageObject(
+                        usage = it,
+                        targetSessionId = event.meta.sessionId?.takeIf { s -> s.isNotBlank() },
+                    )
+                }
             }
             else -> Unit
         }
     }
 
-    private fun applyUsageObject(usage: JsonObject) {
+    private fun saveSessionUsageSnapshot(state: HermesShellUiState) {
+        val sid = state.activeSessionId?.takeIf { it.isNotBlank() } ?: return
+        val used = maxOf(state.contextUsedTokens, state.sessionUsage.contextUsedTokens)
+        val max = state.contextMaxTokens.takeIf { it > 0L } ?: state.sessionUsage.contextMaxTokens
+        val hasData = used > 0L ||
+            state.sessionUsage.totalTokens > 0L ||
+            state.sessionUsage.inputTokens > 0L ||
+            state.sessionUsage.apiCallCount > 0 ||
+            state.sessionUsage.actualCostUsd > 0.0 ||
+            state.sessionUsage.estimatedCostUsd > 0.0
+        if (hasData) {
+            perSessionUsage[sid] = state.sessionUsage.copy(
+                sessionId = sid,
+                model = state.sessionUsage.model.ifBlank { state.activeModelLabel },
+                provider = state.sessionUsage.provider ?: state.activeProviderName,
+                contextUsedTokens = used,
+                contextMaxTokens = max,
+                isLoading = false,
+            )
+        }
+    }
+
+    private fun restoredUsageFor(sessionId: String?, state: HermesShellUiState): SessionUsageSnapshot {
+        val cached = sessionId?.let { perSessionUsage[it] }
+        if (cached != null) {
+            return cached.copy(
+                sessionId = sessionId,
+                contextMaxTokens = cached.contextMaxTokens.takeIf { it > 0L } ?: state.contextMaxTokens,
+                isLoading = false,
+            )
+        }
+        return SessionUsageSnapshot(
+            sessionId = sessionId,
+            model = state.activeModelLabel,
+            provider = state.activeProviderName,
+            contextMaxTokens = state.contextMaxTokens,
+        )
+    }
+
+    internal fun applyUsageObject(
+        usage: JsonObject,
+        targetSessionId: String? = null,
+    ) {
         val nested = usage["usage"] as? JsonObject
         fun pickLong(vararg keys: String): Long? {
             for (k in keys) {
@@ -260,15 +320,24 @@ class HermesShellViewModel(
             return null
         }
 
-        val used = pickLong("context_used", "context_tokens", "last_prompt_tokens", "input_tokens", "prompt_tokens")
-        val max = pickLong("context_max", "context_length", "max_context_tokens", "context_window")
+        val calls = pickInt("api_calls", "api_call_count", "calls")
+        val directCtxUsed = pickLong("context_used", "context_tokens", "last_prompt_tokens")
+            ?.takeIf { it > 0L }
+            ?: pickLong("estimated_total")?.takeIf { it > 0L }
+        val singleTurnFallbackUsed = if (directCtxUsed == null && (calls == null || calls <= 1)) {
+            pickLong("input_tokens", "prompt_tokens")?.takeIf { it > 0L }
+        } else {
+            null
+        }
+        val explicitZeroCtx = pickLong("context_used", "context_tokens", "last_prompt_tokens")
+        val used = directCtxUsed ?: singleTurnFallbackUsed ?: explicitZeroCtx
+        val max = pickLong("context_max", "context_length", "max_context_tokens", "context_window", "effective_context_length")
         val input = pickLong("input_tokens", "input", "prompt_tokens", "prompt")
         val output = pickLong("output_tokens", "output", "completion_tokens", "completion")
         val cacheRead = pickLong("cache_read_tokens")
         val cacheWrite = pickLong("cache_write_tokens")
         val reasoning = pickLong("reasoning_tokens", "reasoning")
         val total = pickLong("total_tokens", "total")
-        val calls = pickInt("api_calls", "api_call_count", "calls")
         val compressions = pickInt("compression_count", "compressions")
         val avgLat = pickDouble("avg_latency_s")
         val tps = pickDouble("avg_tps", "tokens_per_s")
@@ -279,36 +348,65 @@ class HermesShellViewModel(
         val provider = pickString("provider")
 
         _uiState.update { current ->
-            val prev = current.sessionUsage
-            val nextCtxUsed = used?.coerceAtLeast(0L) ?: current.contextUsedTokens
-            val nextCtxMax = max?.takeIf { it > 0L } ?: current.contextMaxTokens
-            val nextIn = input ?: prev.inputTokens
-            val nextOut = output ?: prev.outputTokens
-            val nextTotal = total ?: (nextIn + nextOut).takeIf { it > 0L } ?: prev.totalTokens
-            current.copy(
+            val sid = targetSessionId?.takeIf { it.isNotBlank() } ?: current.activeSessionId
+            val isForActive = sid == null || sid == current.activeSessionId
+            val prev = if (isForActive) {
+                current.sessionUsage
+            } else {
+                perSessionUsage[sid] ?: SessionUsageSnapshot(
+                    sessionId = sid,
+                    model = current.activeModelLabel,
+                    provider = current.activeProviderName,
+                    contextMaxTokens = current.contextMaxTokens,
+                )
+            }
+            val prevCtxUsed = if (isForActive) maxOf(current.contextUsedTokens, prev.contextUsedTokens) else prev.contextUsedTokens
+            val prevCtxMax = if (isForActive) {
+                current.contextMaxTokens.takeIf { it > 0L } ?: prev.contextMaxTokens
+            } else {
+                prev.contextMaxTokens.takeIf { it > 0L } ?: current.contextMaxTokens
+            }
+            val nextCtxUsed = when {
+                used != null && used > 0L -> used
+                used == 0L && prevCtxUsed == 0L -> 0L
+                else -> prevCtxUsed
+            }
+            val nextCtxMax = max?.takeIf { it > 0L } ?: prevCtxMax
+            val nextIn = input?.takeIf { it > 0L } ?: prev.inputTokens
+            val nextOut = output?.takeIf { it > 0L } ?: prev.outputTokens
+            val nextTotal = total?.takeIf { it > 0L } ?: (nextIn + nextOut).takeIf { it > 0L } ?: prev.totalTokens
+            val mergedSnapshot = prev.copy(
+                sessionId = sid ?: prev.sessionId,
+                model = model ?: prev.model.ifBlank { current.activeModelLabel },
+                provider = provider ?: prev.provider ?: current.activeProviderName,
+                inputTokens = nextIn,
+                outputTokens = nextOut,
+                cacheReadTokens = cacheRead ?: prev.cacheReadTokens,
+                cacheWriteTokens = cacheWrite ?: prev.cacheWriteTokens,
+                reasoningTokens = reasoning ?: prev.reasoningTokens,
+                totalTokens = nextTotal,
                 contextUsedTokens = nextCtxUsed,
                 contextMaxTokens = nextCtxMax,
-                sessionUsage = prev.copy(
-                    sessionId = current.activeSessionId ?: prev.sessionId,
-                    model = model ?: prev.model.ifBlank { current.activeModelLabel },
-                    provider = provider ?: prev.provider ?: current.activeProviderName,
-                    inputTokens = nextIn,
-                    outputTokens = nextOut,
-                    cacheReadTokens = cacheRead ?: prev.cacheReadTokens,
-                    cacheWriteTokens = cacheWrite ?: prev.cacheWriteTokens,
-                    reasoningTokens = reasoning ?: prev.reasoningTokens,
-                    totalTokens = nextTotal,
+                compressionCount = compressions ?: prev.compressionCount,
+                apiCallCount = calls ?: prev.apiCallCount,
+                estimatedCostUsd = estCost ?: prev.estimatedCostUsd,
+                actualCostUsd = actCost ?: prev.actualCostUsd,
+                avgLatencySeconds = avgLat ?: prev.avgLatencySeconds,
+                tokensPerSecond = tps ?: prev.tokensPerSecond,
+                cacheHitPercent = cacheHit ?: prev.cacheHitPercent,
+            )
+            if (!sid.isNullOrBlank()) {
+                perSessionUsage[sid] = mergedSnapshot
+            }
+            if (isForActive) {
+                current.copy(
                     contextUsedTokens = nextCtxUsed,
                     contextMaxTokens = nextCtxMax,
-                    compressionCount = compressions ?: prev.compressionCount,
-                    apiCallCount = calls ?: prev.apiCallCount,
-                    estimatedCostUsd = estCost ?: prev.estimatedCostUsd,
-                    actualCostUsd = actCost ?: prev.actualCostUsd,
-                    avgLatencySeconds = avgLat ?: prev.avgLatencySeconds,
-                    tokensPerSecond = tps ?: prev.tokensPerSecond,
-                    cacheHitPercent = cacheHit ?: prev.cacheHitPercent,
-                ),
-            )
+                    sessionUsage = mergedSnapshot,
+                )
+            } else {
+                current
+            }
         }
     }
 
@@ -404,7 +502,23 @@ class HermesShellViewModel(
                     else -> sessions.firstOrNull { !it.isArchived }?.sessionId
                 }
                 val switched = resolvedId != currentId
-                _uiState.update { it.copy(sessions = sessions, activeSessionId = resolvedId) }
+                if (switched) {
+                    saveSessionUsageSnapshot(_uiState.value)
+                }
+                _uiState.update { cur ->
+                    if (switched) {
+                        val restored = restoredUsageFor(resolvedId, cur)
+                        cur.copy(
+                            sessions = sessions,
+                            activeSessionId = resolvedId,
+                            contextUsedTokens = restored.contextUsedTokens,
+                            contextMaxTokens = restored.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                            sessionUsage = restored,
+                        )
+                    } else {
+                        cur.copy(sessions = sessions, activeSessionId = resolvedId)
+                    }
+                }
                 if (resolvedId != null) {
                     if (switched || timelineJob == null) {
                         observeTimelineFor(SessionKey(serverId, profileName, resolvedId))
@@ -847,6 +961,7 @@ class HermesShellViewModel(
      * The conversation is created and added to the sidebar only when the first message is sent.
      */
     fun createNewChat(carryDraft: String? = null) {
+        saveSessionUsageSnapshot(_uiState.value)
         inEphemeralNewChat = true
         timelineJob?.cancel()
         timelineJob = null
@@ -1004,6 +1119,7 @@ class HermesShellViewModel(
             val wasActive = state.activeSessionId == sessionId
 
             perSessionDrafts.remove(sessionId)
+            perSessionUsage.remove(sessionId)
             subscribedServerSessions[profileName]?.remove(sessionId)
             store.database.timelineDao().deleteSessionItems(serverId, profileName, sessionId)
             store.database.sessionDao().deleteSession(serverId, profileName, sessionId)
@@ -1181,14 +1297,21 @@ class HermesShellViewModel(
                 }
             }
             if (!sid.isNullOrBlank() && !sid.startsWith("local-") && _uiState.value.connectionState is ConnectionState.Connected) {
-                runCatching {
-                    gatewayClient.sessionStats(sessionId = sid, profile = profileName)
-                }.onSuccess { statsObj ->
-                    applyUsageObject(statsObj)
-                }
+                fetchServerSessionContextUsage(sessionId = sid, profileName = profileName)
             }
             _uiState.update { cur ->
-                val base = cur.sessionUsage
+                val isForActive = sid == null || cur.activeSessionId == sid
+                val base = if (isForActive) {
+                    cur.sessionUsage
+                } else {
+                    perSessionUsage[sid] ?: SessionUsageSnapshot(sessionId = sid)
+                }
+                val activeCtxUsed = if (isForActive) maxOf(cur.contextUsedTokens, base.contextUsedTokens) else base.contextUsedTokens
+                val activeCtxMax = if (isForActive) {
+                    cur.contextMaxTokens.takeIf { it > 0L } ?: base.contextMaxTokens
+                } else {
+                    base.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens
+                }
                 val merged = if (detailRecord != null) {
                     val inTok = maxOf(base.inputTokens, detailRecord.inputTokens)
                     val outTok = maxOf(base.outputTokens, detailRecord.outputTokens)
@@ -1209,8 +1332,8 @@ class HermesShellViewModel(
                         cacheWriteTokens = cacheWrite,
                         reasoningTokens = reasoning,
                         totalTokens = maxOf(base.totalTokens, inTok + outTok),
-                        contextUsedTokens = cur.contextUsedTokens,
-                        contextMaxTokens = cur.contextMaxTokens,
+                        contextUsedTokens = activeCtxUsed,
+                        contextMaxTokens = activeCtxMax,
                         apiCallCount = maxOf(base.apiCallCount, detailRecord.apiCallCount),
                         toolCallCount = maxOf(base.toolCallCount, detailRecord.toolCallCount),
                         messageCount = maxOf(base.messageCount, detailRecord.messageCount),
@@ -1224,13 +1347,24 @@ class HermesShellViewModel(
                         sessionId = sid,
                         model = base.model.ifBlank { cur.activeModelLabel },
                         provider = base.provider ?: cur.activeProviderName,
-                        contextUsedTokens = cur.contextUsedTokens,
-                        contextMaxTokens = cur.contextMaxTokens,
-                        messageCount = maxOf(base.messageCount, cur.timeline.size),
+                        contextUsedTokens = activeCtxUsed,
+                        contextMaxTokens = activeCtxMax,
+                        messageCount = maxOf(base.messageCount, if (isForActive) cur.timeline.size else base.messageCount),
                         isLoading = false,
                     )
                 }
-                cur.copy(sessionUsage = merged)
+                if (!sid.isNullOrBlank()) {
+                    perSessionUsage[sid] = merged
+                }
+                if (isForActive) {
+                    cur.copy(
+                        contextUsedTokens = activeCtxUsed,
+                        contextMaxTokens = activeCtxMax,
+                        sessionUsage = merged,
+                    )
+                } else {
+                    cur
+                }
             }
         }
     }
@@ -1249,6 +1383,7 @@ class HermesShellViewModel(
         val serverId = current.activeServer?.serverId ?: return
         val profileName = current.activeProfileName
         inEphemeralNewChat = false
+        saveSessionUsageSnapshot(current)
         current.activeSessionId?.let { prevId ->
             if (current.composerDraft.isNotBlank()) {
                 perSessionDrafts[prevId] = current.composerDraft
@@ -1257,19 +1392,16 @@ class HermesShellViewModel(
             }
         }
         val restoredDraft = perSessionDrafts[sessionId].orEmpty()
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            val restoredUsage = restoredUsageFor(sessionId, cur)
+            cur.copy(
                 activeSessionId = sessionId,
                 activeWorkspaceDestination = null,
                 goneSessionRescue = null,
                 composerDraft = restoredDraft,
-                contextUsedTokens = 0L,
-                sessionUsage = SessionUsageSnapshot(
-                    sessionId = sessionId,
-                    model = it.activeModelLabel,
-                    provider = it.activeProviderName,
-                    contextMaxTokens = it.contextMaxTokens,
-                ),
+                contextUsedTokens = restoredUsage.contextUsedTokens,
+                contextMaxTokens = restoredUsage.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                sessionUsage = restoredUsage,
             )
         }
         observeTimelineFor(SessionKey(serverId, profileName, sessionId))
@@ -1284,6 +1416,7 @@ class HermesShellViewModel(
         viewModelScope.launch {
             val prevState = _uiState.value
             inEphemeralNewChat = false
+            saveSessionUsageSnapshot(prevState)
             prevState.activeSessionId?.let { prevId ->
                 if (prevState.composerDraft.isNotBlank()) {
                     perSessionDrafts[prevId] = prevState.composerDraft
@@ -1303,17 +1436,21 @@ class HermesShellViewModel(
                 inEphemeralNewChat = true
             }
 
-            _uiState.update {
-                it.copy(
+            _uiState.update { cur ->
+                val restoredUsage = restoredUsageFor(resolvedBotId, cur)
+                cur.copy(
                     activeProfileName = profile.name,
                     activeSessionId = resolvedBotId,
-                    timeline = if (resolvedBotId == null) emptyList() else it.timeline,
-                    activeModelLabel = profile.model?.takeIf { m -> m.isNotBlank() } ?: it.activeModelLabel,
-                    activeProviderName = profile.provider?.takeIf { p -> p.isNotBlank() } ?: it.activeProviderName,
+                    timeline = if (resolvedBotId == null) emptyList() else cur.timeline,
+                    activeModelLabel = profile.model?.takeIf { m -> m.isNotBlank() } ?: cur.activeModelLabel,
+                    activeProviderName = profile.provider?.takeIf { p -> p.isNotBlank() } ?: cur.activeProviderName,
                     modelOverrideActive = false,
                     activeWorkspaceDestination = null,
                     goneSessionRescue = null,
                     composerDraft = restoredDraft,
+                    contextUsedTokens = restoredUsage.contextUsedTokens,
+                    contextMaxTokens = restoredUsage.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                    sessionUsage = restoredUsage,
                 )
             }
             attachSessionObservers(serverId, profile.name)
@@ -1323,6 +1460,35 @@ class HermesShellViewModel(
             }
             refreshRecentSessionsForActiveProfile()
             refreshActiveModelInfo()
+        }
+    }
+
+    private suspend fun fetchServerSessionContextUsage(
+        sessionId: String,
+        profileName: String,
+    ) {
+        if (sessionId.startsWith("local-")) return
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        runCatching {
+            gatewayClient.sessionUsage(sessionId = sessionId, profile = profileName)
+        }.onSuccess { usageObj ->
+            applyUsageObject(usageObj, targetSessionId = sessionId)
+        }
+        val afterUsage = perSessionUsage[sessionId]?.contextUsedTokens ?: 0L
+        if (afterUsage <= 0L) {
+            runCatching {
+                gatewayClient.sessionContextBreakdown(sessionId = sessionId, profile = profileName)
+            }.onSuccess { breakdownObj ->
+                applyUsageObject(breakdownObj, targetSessionId = sessionId)
+            }
+        }
+        val afterBreakdown = perSessionUsage[sessionId]?.contextUsedTokens ?: 0L
+        if (afterBreakdown <= 0L) {
+            runCatching {
+                gatewayClient.sessionStats(sessionId = sessionId, profile = profileName)
+            }.onSuccess { statsObj ->
+                applyUsageObject(statsObj, targetSessionId = sessionId)
+            }
         }
     }
 
@@ -1346,22 +1512,21 @@ class HermesShellViewModel(
                 .add(snapshot.sessionId)
             snapshot.info?.let { info ->
                 val model = (info["model"] as? JsonPrimitive)?.contentOrNull
-                val ctxUsed = (info["context_tokens"] as? JsonPrimitive)?.longOrNull
-                    ?: (info["input_tokens"] as? JsonPrimitive)?.longOrNull
-                val ctxMax = (info["context_length"] as? JsonPrimitive)?.longOrNull
-                    ?: (info["effective_context_length"] as? JsonPrimitive)?.longOrNull
-                _uiState.update { cur ->
-                    cur.copy(
-                        activeModelLabel = model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
-                        contextUsedTokens = ctxUsed ?: cur.contextUsedTokens,
-                        contextMaxTokens = ctxMax?.takeIf { it > 0L } ?: cur.contextMaxTokens,
-                    )
+                if (!model.isNullOrBlank() && _uiState.value.activeSessionId == snapshot.sessionId) {
+                    _uiState.update { cur ->
+                        cur.copy(activeModelLabel = model)
+                    }
                 }
+                applyUsageObject(info, targetSessionId = snapshot.sessionId)
             }
             coordinator.ingestSessionSnapshot(
                 serverId = serverId,
                 profileName = profileName,
                 snapshot = snapshot,
+            )
+            fetchServerSessionContextUsage(
+                sessionId = snapshot.sessionId,
+                profileName = profileName,
             )
         }
     }
