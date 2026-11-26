@@ -32,10 +32,13 @@ import com.hermes.android.protocol.model.PromptResponseResult
 import com.hermes.android.protocol.model.PromptSubmitParams
 import com.hermes.android.protocol.model.PromptSubmitResult
 import com.hermes.android.protocol.model.RawEventEnvelope
+import com.hermes.android.protocol.model.SessionCreateParams
 import com.hermes.android.protocol.model.SessionEventsSinceParams
 import com.hermes.android.protocol.model.SessionEventsSinceResult
 import com.hermes.android.protocol.model.SessionInterruptParams
 import com.hermes.android.protocol.model.SessionInterruptResult
+import com.hermes.android.protocol.model.SessionResumeParams
+import com.hermes.android.protocol.model.SessionSnapshotResult
 import com.hermes.android.protocol.model.SessionStatusParams
 import com.hermes.android.protocol.model.SessionStatusResult
 import com.hermes.android.protocol.model.SlashExecParams
@@ -433,6 +436,22 @@ class JsonRpcGatewayClient(
             timeoutMs = timeoutMs,
         )
     }
+
+    suspend fun createSession(profile: String? = null, title: String? = null): SessionSnapshotResult =
+        request(
+            "session.create",
+            SessionCreateParams.serializer(),
+            SessionCreateParams(profile = profile, title = title),
+            SessionSnapshotResult.serializer(),
+        )
+
+    suspend fun resumeSession(sessionId: String, profile: String? = null, omitMessages: Boolean? = true): SessionSnapshotResult =
+        request(
+            "session.resume",
+            SessionResumeParams.serializer(),
+            SessionResumeParams(sessionId = sessionId, profile = profile, omitMessages = omitMessages),
+            SessionSnapshotResult.serializer(),
+        )
 
     suspend fun submitPrompt(params: PromptSubmitParams): PromptSubmitResult =
         request("prompt.submit", PromptSubmitParams.serializer(), params, PromptSubmitResult.serializer())

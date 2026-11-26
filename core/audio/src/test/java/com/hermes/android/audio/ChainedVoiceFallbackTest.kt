@@ -1,0 +1,163 @@
+package com.hermes.android.audio
+
+import com.hermes.android.audio.bridge.HermesVoiceBridge
+import com.hermes.android.audio.bridge.VoiceBridgeSessionTarget
+import com.hermes.android.audio.chained.ChainedVoiceAudioPlayer
+import com.hermes.android.audio.chained.ChainedVoiceBackend
+import com.hermes.android.audio.chained.EnergyVadUtteranceDetector
+import com.hermes.android.audio.chained.SynthesizedAudio
+import com.hermes.android.audio.chained.pcm16kMonoToWav
+import com.hermes.android.audio.pcm.AudioCaptureSource
+import com.hermes.android.audio.pcm.AudioPlaybackSink
+import com.hermes.android.audio.pcm.BargeInFlushMetrics
+import com.hermes.android.audio.routing.AudioRouteController
+import com.hermes.android.audio.routing.AudioRouteOption
+import com.hermes.android.audio.routing.AudioRouteType
+import com.hermes.android.audio.socket.GeminiLiveSocket
+import com.hermes.android.audio.socket.GeminiLiveTokenProvider
+import com.hermes.android.protocol.client.RestApiException
+import com.hermes.android.protocol.model.ApprovalPendingResult
+import com.hermes.android.protocol.model.GatewayEvent
+import com.hermes.android.protocol.model.PromptSubmitParams
+import com.hermes.android.protocol.model.PromptSubmitResult
+import com.hermes.android.protocol.model.SessionInterruptResult
+import com.hermes.android.protocol.model.SessionStatusResult
+import com.hermes.android.protocol.model.SubagentListResult
+import com.hermes.android.protocol.model.VoiceTranscriptAppendParams
+import com.hermes.android.protocol.model.VoiceTranscriptAppendResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChainedVoiceFallbackTest {
+
+    @Test
+    fun pcm16kMonoToWavProducesValidRiffWaveHeader() {
+        val pcm = ByteArray(640) { (it % 127).toByte() }
+        val wav = pcm16kMonoToWav(pcm)
+        assertEquals(44 + 640, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(wav, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun energyVadDetectsSpeechOnsetAndEmitsWavAfterSilence() {
+        val vad = EnergyVadUtteranceDetector(
+            onsetFramesRequired = 2,
+            silenceFramesToFinish = 4,
+            preRollFrames = 2,
+        )
+        val frame = ByteArray(640) { 1 }
+        // Quiet frames -> null
+        repeat(3) { assertNull(vad.onPcmFrame(frame, 0.01f)) }
+        // 25 loud frames (~500ms) -> still accumulating
+        repeat(25) { assertNull(vad.onPcmFrame(frame, 0.25f)) }
+        // 3 quiet frames -> still waiting for 4th
+        repeat(3) { assertNull(vad.onPcmFrame(frame, 0.005f)) }
+        // 4th quiet frame -> emits complete WAV!
+        val wav = vad.onPcmFrame(frame, 0.005f)
+        assertNotNull(wav)
+        assertEquals("RIFF", String(wav!!, 0, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun controllerFallsBackAutomaticallyToChainedVoiceOnHttp405() = runBlocking {
+        val playedClips = mutableListOf<SynthesizedAudio>()
+        var capturedCallback: ((ByteArray, Float) -> Unit)? = null
+
+        val fakeCapture = object : AudioCaptureSource {
+            private var mutedFlag = false
+            override val isMuted: Boolean get() = mutedFlag
+            override var isRunning: Boolean = false
+            override fun setMuted(muted: Boolean) { mutedFlag = muted }
+            override fun start(scope: CoroutineScope, onPcmFrame: (ByteArray, Float) -> Unit) {
+                isRunning = true
+                capturedCallback = onPcmFrame
+            }
+            override fun stop() { isRunning = false }
+        }
+        val fakePlayback = object : AudioPlaybackSink {
+            override val currentGeneration: Long = 0L
+            override fun start() {}
+            override fun enqueueBase64Pcm(base64Pcm24k: String, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun writePcm(pcm24kBytes: ByteArray, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun flushBargeIn() = BargeInFlushMetrics(1L, 0L)
+            override fun stop() {}
+        }
+        val defaultRoute = AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true)
+        val fakeRoute = object : AudioRouteController {
+            override val availableRoutes: StateFlow<List<AudioRouteOption>> = MutableStateFlow(listOf(defaultRoute))
+            override val activeRoute: StateFlow<AudioRouteOption> = MutableStateFlow(defaultRoute)
+            override fun activateCommunicationMode() {}
+            override fun refreshRoutes() {}
+            override fun selectRoute(routeId: String) = true
+            override fun release() {}
+        }
+        val failingTokenProvider = GeminiLiveTokenProvider { _, _ ->
+            throw IllegalStateException("Gemini Live unavailable", RestApiException(405, "Method Not Allowed"))
+        }
+        val fakeGateway = object : com.hermes.android.audio.bridge.HermesVoiceGatewayAdapter {
+            override val events: Flow<GatewayEvent> = emptyFlow()
+            override suspend fun submitPrompt(params: PromptSubmitParams): PromptSubmitResult = error("unused")
+            override suspend fun appendVoiceTranscript(params: VoiceTranscriptAppendParams): VoiceTranscriptAppendResult = error("unused")
+            override suspend fun sessionStatus(sessionId: String, profile: String?): SessionStatusResult = error("unused")
+            override suspend fun interruptSession(sessionId: String, profile: String?): SessionInterruptResult = error("unused")
+            override suspend fun listSubagents(sessionId: String, profile: String?): SubagentListResult = error("unused")
+            override suspend fun listPendingApprovals(sessionId: String, profile: String?): ApprovalPendingResult = error("unused")
+        }
+        val fakeChainedBackend = object : ChainedVoiceBackend {
+            override suspend fun transcribeWav(wavBytes: ByteArray): String = "What time is it?"
+            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String = "It is 10 AM."
+            override suspend fun synthesizeSpeech(text: String): SynthesizedAudio =
+                SynthesizedAudio(byteArrayOf(1, 2, 3, 4), "audio/mpeg")
+        }
+        val fakePlayer = object : ChainedVoiceAudioPlayer {
+            override suspend fun play(audio: SynthesizedAudio) { playedClips.add(audio) }
+            override fun stop() {}
+        }
+
+        val controller = VoiceSessionController(
+            scope = this,
+            socket = GeminiLiveSocket(scope = this, tokenProvider = failingTokenProvider),
+            capture = fakeCapture,
+            playback = fakePlayback,
+            routeController = fakeRoute,
+            bridge = HermesVoiceBridge(fakeGateway, { VoiceBridgeSessionTarget("sess-1", "default") }),
+            chainedBackend = fakeChainedBackend,
+            chainedPlayer = fakePlayer,
+            vadDetector = EnergyVadUtteranceDetector(onsetFramesRequired = 2, silenceFramesToFinish = 3, preRollFrames = 2),
+        )
+
+        // Start session -> HTTP 405 triggers automatic Chained Voice fallback instead of throwing!
+        controller.startSession()
+        assertEquals(VoicePhase.LISTENING, controller.state.value.phase)
+
+        // Simulate spoken utterance + silence
+        val pcm = ByteArray(640) { 2 }
+        repeat(25) { capturedCallback?.invoke(pcm, 0.2f) }
+        repeat(3) { capturedCallback?.invoke(pcm, 0.005f) }
+
+        // Wait briefly for async turn completion
+        repeat(30) {
+            if (playedClips.isNotEmpty()) return@repeat
+            delay(25)
+        }
+        assertEquals("What time is it?", controller.state.value.userCaption)
+        assertEquals("It is 10 AM.", controller.state.value.assistantCaption)
+        assertEquals(1, playedClips.size)
+        assertTrue(controller.state.value.isActive)
+
+        controller.stopSession()
+    }
+}

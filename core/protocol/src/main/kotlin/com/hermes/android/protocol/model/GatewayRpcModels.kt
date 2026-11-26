@@ -312,6 +312,25 @@ object PromptSubmitResultSerializer : KSerializer<PromptSubmitResult> {
 }
 
 @Serializable
+data class SessionCreateParams(
+    val profile: String? = null,
+    val title: String? = null,
+)
+
+@Serializable
+data class SessionResumeParams(
+    @SerialName("session_id") val sessionId: String,
+    val profile: String? = null,
+    @SerialName("omit_messages") val omitMessages: Boolean? = null,
+)
+
+@Serializable
+data class SessionSnapshotResult(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("stored_session_id") val storedSessionId: String? = null,
+)
+
+@Serializable
 data class SessionEventsSinceParams(
     @SerialName("session_id") val sessionId: String,
     val profile: String? = null,

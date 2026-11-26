@@ -12,6 +12,10 @@ import com.hermes.android.audio.VoiceSessionController
 import com.hermes.android.audio.bridge.HermesVoiceBridge
 import com.hermes.android.audio.bridge.JsonRpcGatewayVoiceAdapter
 import com.hermes.android.audio.bridge.VoiceBridgeSessionTarget
+import com.hermes.android.audio.chained.AndroidMediaPlayerVoicePlayer
+import com.hermes.android.audio.chained.ChainedVoiceBackend
+import com.hermes.android.audio.chained.SynthesizedAudio
+import com.hermes.android.audio.chained.decodeDataUrlAudio
 import com.hermes.android.audio.pcm.AndroidAudioRecordCapture
 import com.hermes.android.audio.pcm.AndroidAudioTrackPlayback
 import com.hermes.android.audio.routing.AndroidAudioRouteController
@@ -26,16 +30,26 @@ import com.hermes.android.protocol.client.HermesRestClient
 import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
+import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.GeminiLiveTokenRequest
 import com.hermes.android.protocol.model.MobilePushRegisterRequest
+import com.hermes.android.protocol.model.PromptSubmitParams
 import com.hermes.android.protocol.model.PushTransport
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
 import com.hermes.android.push.FlavorPushTransport
 import com.hermes.android.push.PushKeyManager
 import com.hermes.android.security.AndroidKeystoreTokenStore
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 class HermesApplication : Application() {
 
@@ -114,6 +128,132 @@ class HermesApplication : Application() {
                 )
             },
         )
+        val chainedBackend = object : ChainedVoiceBackend {
+            @Volatile
+            private var attachedServerSessionId: String? = null
+
+            private suspend fun activeEndpoint(): Triple<String, EndpointDescriptor, Boolean> {
+                val server = database.serverDao().getActiveServer()
+                    ?: database.serverDao().listServers().firstOrNull()
+                    ?: throw IllegalStateException("No paired Hermes host.")
+                val epEntity = database.serverDao().getEndpoints(server.serverId).firstOrNull()
+                    ?: throw IllegalStateException("No endpoint configured.")
+                return Triple(
+                    server.serverId,
+                    EndpointDescriptor(epEntity.url, EndpointKind(epEntity.kind), epEntity.spkiSha256),
+                    epEntity.allowInsecureLan,
+                )
+            }
+
+            private suspend fun ensureAttachedSession(): String {
+                val current = activeVoiceSessionId.takeIf {
+                    it.isNotBlank() && it != "live" && !it.startsWith("local-")
+                }
+                if (current != null && attachedServerSessionId == current) {
+                    return current
+                }
+                if (current != null) {
+                    val resumed = runCatching {
+                        gatewayClient.resumeSession(current, profile = activeVoiceProfile)
+                    }.getOrNull()
+                    if (resumed != null) {
+                        attachedServerSessionId = resumed.sessionId
+                        activeVoiceSessionId = resumed.sessionId
+                        return resumed.sessionId
+                    }
+                }
+                attachedServerSessionId?.let { existing -> return existing }
+                val created = gatewayClient.createSession(profile = activeVoiceProfile, title = "Voice Chat")
+                attachedServerSessionId = created.sessionId
+                activeVoiceSessionId = created.sessionId
+                return created.sessionId
+            }
+
+            override suspend fun transcribeWav(wavBytes: ByteArray): String {
+                val (serverId, endpoint, allowLan) = activeEndpoint()
+                val resp = restClient.transcribeAudio(
+                    serverId = serverId,
+                    endpoint = endpoint,
+                    wavBytes = wavBytes,
+                    profile = activeVoiceProfile,
+                    allowInsecureLan = allowLan,
+                )
+                return resp.transcript.trim()
+            }
+
+            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String {
+                if (gatewayClient.state.value !is com.hermes.android.protocol.ws.ConnectionState.Connected) {
+                    withTimeoutOrNull(8_000L) {
+                        gatewayClient.state.first { it is com.hermes.android.protocol.ws.ConnectionState.Connected }
+                    }
+                }
+                val sid = ensureAttachedSession()
+                val replyDeferred = CompletableDeferred<String>()
+                val partialBuilder = StringBuilder()
+                val collector = appScope.launch {
+                    gatewayClient.events.collect { ev ->
+                        when (ev) {
+                            is GatewayEvent.MessageDelta -> {
+                                if (ev.meta.sessionId == sid) {
+                                    val chunk = ev.payload.text ?: ev.payload.rendered.orEmpty()
+                                    if (chunk.isNotEmpty()) {
+                                        partialBuilder.append(chunk)
+                                        onPartialReply(partialBuilder.toString())
+                                    }
+                                }
+                            }
+                            is GatewayEvent.MessageComplete -> {
+                                if (ev.meta.sessionId == sid) {
+                                    val payloadText = (ev.payload.text as? JsonPrimitive)?.contentOrNull
+                                        ?: ev.payload.rendered
+                                        ?: ev.payload.error
+                                        ?: ""
+                                    val finalText = payloadText.ifBlank { partialBuilder.toString() }
+                                    if (!replyDeferred.isCompleted) {
+                                        replyDeferred.complete(finalText)
+                                    }
+                                }
+                            }
+                            is GatewayEvent.ErrorEvent -> {
+                                if (ev.meta.sessionId.isBlank() || ev.meta.sessionId == sid) {
+                                    if (!replyDeferred.isCompleted) {
+                                        replyDeferred.complete(ev.payload.message.ifBlank { "Agent returned an error." })
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                return try {
+                    gatewayClient.submitPrompt(
+                        PromptSubmitParams(
+                            sessionId = sid,
+                            profile = activeVoiceProfile,
+                            text = transcript,
+                            submissionId = "voice-${UUID.randomUUID()}",
+                            surface = "voice-live",
+                            voiceTurn = true,
+                        )
+                    )
+                    withTimeout(90_000L) { replyDeferred.await() }
+                } finally {
+                    collector.cancel()
+                }
+            }
+
+            override suspend fun synthesizeSpeech(text: String): SynthesizedAudio? {
+                val (serverId, endpoint, allowLan) = activeEndpoint()
+                val resp = restClient.speakText(
+                    serverId = serverId,
+                    endpoint = endpoint,
+                    text = text,
+                    profile = activeVoiceProfile,
+                    allowInsecureLan = allowLan,
+                )
+                return decodeDataUrlAudio(resp.dataUrl, resp.mimeType)
+            }
+        }
         VoiceSessionController(
             scope = appScope,
             socket = socket,
@@ -121,6 +261,8 @@ class HermesApplication : Application() {
             playback = AndroidAudioTrackPlayback(),
             routeController = AndroidAudioRouteController(this),
             bridge = bridge,
+            chainedBackend = chainedBackend,
+            chainedPlayer = AndroidMediaPlayerVoicePlayer(this),
         )
     }
 

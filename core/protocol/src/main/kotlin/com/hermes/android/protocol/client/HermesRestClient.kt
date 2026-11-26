@@ -3,6 +3,10 @@ package com.hermes.android.protocol.client
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.auth.AuthException
 import com.hermes.android.protocol.auth.DeviceCredentialStore
+import com.hermes.android.protocol.model.AudioSpeakRequest
+import com.hermes.android.protocol.model.AudioSpeakResponse
+import com.hermes.android.protocol.model.AudioTranscribeRequest
+import com.hermes.android.protocol.model.AudioTranscribeResponse
 import com.hermes.android.protocol.model.AuthProvidersResponse
 import com.hermes.android.protocol.model.CronActionResponse
 import com.hermes.android.protocol.model.CronJobSummary
@@ -410,6 +414,49 @@ class HermesRestClient(
             }
             HermesJson.decodeFromString(GeminiLiveTokenResponse.serializer(), body)
         }
+    }
+
+    suspend fun transcribeAudio(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        wavBytes: ByteArray,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): AudioTranscribeResponse {
+        val b64 = java.util.Base64.getEncoder().encodeToString(wavBytes)
+        val payload = HermesJson.encodeToString(
+            AudioTranscribeRequest.serializer(),
+            AudioTranscribeRequest(dataUrl = "data:audio/wav;base64,$b64", mimeType = "audio/wav"),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/audio/transcribe",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(AudioTranscribeResponse.serializer(), it) }
+    }
+
+    suspend fun speakText(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        text: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): AudioSpeakResponse {
+        val payload = HermesJson.encodeToString(
+            AudioSpeakRequest.serializer(),
+            AudioSpeakRequest(text = text),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/audio/speak",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(AudioSpeakResponse.serializer(), it) }
     }
 
     suspend fun registerPush(

@@ -210,3 +210,34 @@ data class GeminiLiveTokenResponse(
         "GeminiLiveTokenResponse(ok=$ok, token=${SecretRedactor.REDACTED}, wsUrl=$wsUrl, " +
             "model=$model, voice=$voice, expiresAt=$expiresAt, newSessionExpiresAt=$newSessionExpiresAt)"
 }
+
+@Serializable
+data class AudioTranscribeRequest(
+    @SerialName("data_url") val dataUrl: String,
+    @SerialName("mime_type") val mimeType: String = "audio/wav",
+) {
+    override fun toString(): String = "AudioTranscribeRequest(mimeType=$mimeType, bytes=${dataUrl.length})"
+}
+
+@Serializable
+data class AudioTranscribeResponse(
+    val ok: Boolean = false,
+    val transcript: String = "",
+    val provider: String? = null,
+)
+
+@Serializable
+data class AudioSpeakRequest(
+    val text: String,
+)
+
+@Serializable
+data class AudioSpeakResponse(
+    val ok: Boolean = false,
+    @SerialName("data_url") val dataUrl: String = "",
+    @SerialName("mime_type") val mimeType: String = "audio/mpeg",
+    val provider: String? = null,
+) {
+    override fun toString(): String =
+        "AudioSpeakResponse(ok=$ok, mimeType=$mimeType, provider=$provider, dataUrlLen=${dataUrl.length})"
+}

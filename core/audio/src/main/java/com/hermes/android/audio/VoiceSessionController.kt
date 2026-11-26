@@ -1,6 +1,9 @@
 package com.hermes.android.audio
 
 import com.hermes.android.audio.bridge.HermesVoiceBridge
+import com.hermes.android.audio.chained.ChainedVoiceAudioPlayer
+import com.hermes.android.audio.chained.ChainedVoiceBackend
+import com.hermes.android.audio.chained.EnergyVadUtteranceDetector
 import com.hermes.android.audio.pcm.AudioCaptureSource
 import com.hermes.android.audio.pcm.AudioPlaybackSink
 import com.hermes.android.audio.pcm.BargeInFlushMetrics
@@ -11,6 +14,7 @@ import com.hermes.android.audio.routing.AudioRouteType
 import com.hermes.android.audio.socket.GeminiLiveSocket
 import com.hermes.android.audio.socket.GeminiLiveSocketState
 import com.hermes.android.audio.wire.GeminiLiveEvent
+import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.security.SecretRedactor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -72,12 +76,17 @@ class VoiceSessionController(
     private val bridge: HermesVoiceBridge,
     private val preRollBuffer: PcmPreRollRingBuffer = PcmPreRollRingBuffer(),
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val chainedBackend: ChainedVoiceBackend? = null,
+    private val chainedPlayer: ChainedVoiceAudioPlayer? = null,
+    private val vadDetector: EnergyVadUtteranceDetector = EnergyVadUtteranceDetector(),
 ) {
     private val _state = MutableStateFlow(VoiceSessionState())
     val state: StateFlow<VoiceSessionState> = _state.asStateFlow()
 
     private val lifecycleMutex = Mutex()
     private val socketReadyForAudio = AtomicBoolean(false)
+    private val chainedModeActive = AtomicBoolean(false)
+    private val chainedTurnBusy = AtomicBoolean(false)
     private val curtainPriorMute = AtomicBoolean(false)
 
     @Volatile
@@ -132,10 +141,25 @@ class VoiceSessionController(
             }
 
             // Start 16kHz mic capture immediately so up to 1.5s of opening speech is buffered in pre-roll.
+            vadDetector.reset()
+            chainedModeActive.set(false)
+            chainedTurnBusy.set(false)
             capture.setMuted(false)
             capture.start(runScope) { pcmBytes, rms ->
-                _state.update { it.copy(inputRms = if (it.isMuted) 0f else rms) }
+                val busyChained = chainedModeActive.get() && chainedTurnBusy.get()
+                _state.update { it.copy(inputRms = if (it.isMuted || busyChained) 0f else rms) }
                 if (pcmBytes.isEmpty() || capture.isMuted) return@start
+                if (chainedModeActive.get()) {
+                    if (!busyChained) {
+                        val utteranceWav = vadDetector.onPcmFrame(pcmBytes, rms)
+                        if (utteranceWav != null && chainedTurnBusy.compareAndSet(false, true)) {
+                            runScope.launch {
+                                runChainedVoiceTurn(utteranceWav)
+                            }
+                        }
+                    }
+                    return@start
+                }
                 if (socketReadyForAudio.get()) {
                     socket.sendPcmAudio(pcmBytes)
                 } else {
@@ -145,21 +169,42 @@ class VoiceSessionController(
 
             runScope.launch {
                 socket.state.collect { sockState ->
-                    handleSocketState(sockState)
+                    if (!chainedModeActive.get()) {
+                        handleSocketState(sockState)
+                    }
                 }
             }
             runScope.launch {
                 socket.events.collect { event ->
-                    handleGeminiEvent(runScope, event)
+                    if (!chainedModeActive.get()) {
+                        handleGeminiEvent(runScope, event)
+                    }
                 }
             }
 
             try {
                 socket.connect(voice = voice)
             } catch (t: Throwable) {
-                val safeMsg = SecretRedactor.redact(t.message ?: "Unable to connect voice session")
-                stopSessionLocked(finalPhase = VoicePhase.ERROR, errorMessage = safeMsg)
-                throw t
+                if (chainedBackend != null && isChainedFallbackEligible(t)) {
+                    chainedModeActive.set(true)
+                    preRollBuffer.clear()
+                    vadDetector.reset()
+                    _state.update { current ->
+                        current.copy(
+                            phase = if (current.isMuted || current.privacyCurtainActive) {
+                                VoicePhase.MUTED
+                            } else {
+                                VoicePhase.LISTENING
+                            },
+                            assistantCaption = "Listening (Hermes voice mode)…",
+                            errorMessage = null,
+                        )
+                    }
+                } else {
+                    val safeMsg = SecretRedactor.redact(t.message ?: "Unable to connect voice session")
+                    stopSessionLocked(finalPhase = VoicePhase.ERROR, errorMessage = safeMsg)
+                    throw t
+                }
             }
         }
     }
@@ -179,6 +224,8 @@ class VoiceSessionController(
         capture.setMuted(muted)
         if (muted) {
             preRollBuffer.clear()
+            vadDetector.reset()
+            chainedPlayer?.stop()
             if (socketReadyForAudio.get()) {
                 socket.sendAudioStreamEnd()
             }
@@ -433,6 +480,10 @@ class VoiceSessionController(
         disconnectReason: String = "client_stop",
     ) {
         socketReadyForAudio.set(false)
+        chainedModeActive.set(false)
+        chainedTurnBusy.set(false)
+        vadDetector.reset()
+        chainedPlayer?.stop()
         bridge.cancelAllToolCalls()
         capture.stop()
         playback.stop()
@@ -452,6 +503,60 @@ class VoiceSessionController(
                 startedAtMs = null,
                 errorMessage = errorMessage,
             )
+        }
+    }
+
+    private fun isChainedFallbackEligible(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is RestApiException && cur.statusCode in setOf(404, 405, 503)) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private suspend fun runChainedVoiceTurn(wavBytes: ByteArray) {
+        val backend = chainedBackend ?: return
+        try {
+            _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f) }
+            val transcript = backend.transcribeWav(wavBytes).trim()
+            if (transcript.isEmpty()) {
+                return
+            }
+            _state.update { it.copy(userCaption = transcript, assistantCaption = "Thinking…") }
+            val reply = backend.askAgent(transcript) { partial ->
+                if (partial.isNotBlank()) {
+                    _state.update { it.copy(assistantCaption = partial) }
+                }
+            }.trim()
+            if (reply.isEmpty()) {
+                return
+            }
+            _state.update { it.copy(assistantCaption = reply, phase = VoicePhase.SPEAKING, outputRms = 0.5f) }
+            val audio = runCatching { backend.synthesizeSpeech(reply) }.getOrNull()
+            if (audio != null && chainedModeActive.get() && !_state.value.isMuted) {
+                chainedPlayer?.play(audio)
+            }
+        } catch (t: Throwable) {
+            val safe = SecretRedactor.redact(t.message ?: "Voice turn failed")
+            _state.update { it.copy(assistantCaption = safe) }
+        } finally {
+            vadDetector.reset()
+            chainedTurnBusy.set(false)
+            if (chainedModeActive.get()) {
+                _state.update { current ->
+                    current.copy(
+                        outputRms = 0f,
+                        phase = if (current.isMuted || current.privacyCurtainActive) {
+                            VoicePhase.MUTED
+                        } else {
+                            VoicePhase.LISTENING
+                        },
+                    )
+                }
+            }
         }
     }
 
