@@ -94,7 +94,7 @@ class VoiceSessionController(
 
     suspend fun startSession(voice: String? = null) {
         lifecycleMutex.withLock {
-            stopSessionLocked(finalPhase = VoicePhase.IDLE, errorMessage = null)
+            cleanupSessionResourcesLocked(disconnectReason = "restart")
 
             val job = SupervisorJob(scope.coroutineContext[Job])
             sessionJob = job
@@ -475,11 +475,7 @@ class VoiceSessionController(
         }
     }
 
-    private suspend fun stopSessionLocked(
-        finalPhase: VoicePhase,
-        errorMessage: String?,
-        disconnectReason: String = "client_stop",
-    ) {
+    private suspend fun cleanupSessionResourcesLocked(disconnectReason: String) {
         socketReadyForAudio.set(false)
         chainedModeActive.set(false)
         chainedTurnBusy.set(false)
@@ -493,6 +489,14 @@ class VoiceSessionController(
         socket.disconnect(disconnectReason)
         sessionJob?.cancel()
         sessionJob = null
+    }
+
+    private suspend fun stopSessionLocked(
+        finalPhase: VoicePhase,
+        errorMessage: String?,
+        disconnectReason: String = "client_stop",
+    ) {
+        cleanupSessionResourcesLocked(disconnectReason)
         _state.update { current ->
             current.copy(
                 phase = finalPhase,

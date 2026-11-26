@@ -1,5 +1,9 @@
 package com.hermes.android.ui.shell
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -79,6 +83,7 @@ import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReducedMotion
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
 import com.hermes.android.ui.workspace.ArtifactItem
@@ -187,45 +192,15 @@ fun InstrumentDeckShell(
         return
     }
 
-    // State 3 Full-Screen Voice Stage (dark-first canvas)
-    if (state.dockState == LiveDockState.FULL_VOICE_STAGE) {
-        FullScreenVoiceStage(
-            sessionTitle = state.activeSession?.title ?: "New Chat",
-            profileName = state.activeProfile?.displayName ?: state.activeProfileName,
-            voiceState = state.voiceState,
-            needsManualConnectButton = state.launchedFromVoiceShortcut && !state.voiceState.isActive,
-            laneASlot = if (state.foregroundLaneARequests.isNotEmpty()) {
-                {
-                    LaneACardStack(
-                        requests = state.foregroundLaneARequests,
-                        onRespondApproval = onRespondLaneAApproval,
-                        onRespondClarify = onRespondLaneAClarify,
-                        onCancelClarify = onCancelLaneAClarify,
-                    )
-                }
-            } else {
-                null
-            },
-            onCollapseToMiniBar = onCollapseVoiceStage,
-            onSelectAudioRoute = onSelectAudioRoute,
-            onConnectNow = onStartVoice,
-            onToggleMute = onToggleMute,
-            onEndVoice = onEndVoice,
-            onSwitchToType = {
-                onCollapseVoiceStage()
-                if (!state.inlineVoiceKeyboardOpen) onToggleInlineVoiceKeyboard()
-            },
-            modifier = modifier,
-        )
-        return
-    }
+    val reducedMotion = LocalReducedMotion.current
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding(),
+        ) {
         val screenWidth = maxWidth
         val isTablet = screenWidth >= 600.dp
         val isExpandedTablet = screenWidth >= 840.dp
@@ -683,6 +658,44 @@ fun InstrumentDeckShell(
                     )
                 }
             }
+        }
+    }
+
+        // State 3 Full-Screen Voice Stage (dark-first overlay, keeps chat mounted underneath for smooth zero-flash transitions)
+        AnimatedVisibility(
+            visible = state.dockState == LiveDockState.FULL_VOICE_STAGE,
+            enter = fadeIn(animationSpec = tween(durationMillis = if (reducedMotion) 0 else 180)),
+            exit = fadeOut(animationSpec = tween(durationMillis = if (reducedMotion) 0 else 150)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            FullScreenVoiceStage(
+                sessionTitle = state.activeSession?.title ?: "New Chat",
+                profileName = state.activeProfile?.displayName ?: state.activeProfileName,
+                voiceState = state.voiceState,
+                needsManualConnectButton = state.launchedFromVoiceShortcut && !state.voiceState.isActive,
+                laneASlot = if (state.foregroundLaneARequests.isNotEmpty()) {
+                    {
+                        LaneACardStack(
+                            requests = state.foregroundLaneARequests,
+                            onRespondApproval = onRespondLaneAApproval,
+                            onRespondClarify = onRespondLaneAClarify,
+                            onCancelClarify = onCancelLaneAClarify,
+                        )
+                    }
+                } else {
+                    null
+                },
+                onCollapseToMiniBar = onCollapseVoiceStage,
+                onSelectAudioRoute = onSelectAudioRoute,
+                onConnectNow = onStartVoice,
+                onToggleMute = onToggleMute,
+                onEndVoice = onEndVoice,
+                onSwitchToType = {
+                    onCollapseVoiceStage()
+                    if (!state.inlineVoiceKeyboardOpen) onToggleInlineVoiceKeyboard()
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

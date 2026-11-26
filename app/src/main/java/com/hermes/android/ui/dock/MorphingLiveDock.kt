@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -600,6 +601,11 @@ fun FullScreenVoiceStage(
         modifier = modifier
             .fillMaxSize()
             .background(hermesColors.voiceStageBg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("full_voice_stage"),
@@ -781,7 +787,11 @@ fun FullScreenVoiceStage(
 
                 Text(
                     text = voiceState.assistantCaption.ifBlank {
-                        if (voiceState.isMuted) "Microphone muted" else "Listening…"
+                        when {
+                            voiceState.isMuted -> "Microphone muted"
+                            voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.CONNECTING -> "Connecting…"
+                            else -> "Listening…"
+                        }
                     },
                     style = MaterialTheme.typography.titleLarge,
                     color = stageInk,

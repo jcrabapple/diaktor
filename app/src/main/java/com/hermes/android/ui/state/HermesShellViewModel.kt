@@ -1024,9 +1024,11 @@ class HermesShellViewModel(
 
     fun updateVoiceState(voiceState: VoiceSessionState) {
         _uiState.update { current ->
+            val justEndedOrErrored = (current.voiceState.isActive && !voiceState.isActive) ||
+                voiceState.phase == VoicePhase.ERROR
             val nextDock = when {
                 voiceState.isActive && current.dockState == LiveDockState.TEXT_COMPOSER -> LiveDockState.FULL_VOICE_STAGE
-                !voiceState.isActive && current.dockState != LiveDockState.TEXT_COMPOSER -> LiveDockState.TEXT_COMPOSER
+                justEndedOrErrored && current.dockState != LiveDockState.TEXT_COMPOSER -> LiveDockState.TEXT_COMPOSER
                 else -> current.dockState
             }
             val nextBanner = when {
