@@ -21,17 +21,31 @@ import com.hermes.android.protocol.model.MobilePushRegisterRequest
 import com.hermes.android.protocol.model.ValueResult
 import com.hermes.android.protocol.model.WsTicketResponse
 import com.hermes.android.protocol.network.HermesOkHttpFactory
+import com.hermes.android.protocol.network.PinnedEndpointHostnameVerifier
 import com.hermes.android.protocol.security.LanSecurityPolicy
 import com.hermes.android.protocol.security.SecretRedactor
 import com.hermes.android.protocol.security.SecurityPolicyException
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
 import com.hermes.android.protocol.ws.WsUrlBuilder
+import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.SecureRandom
+import java.security.cert.Certificate
+import java.security.cert.CertificateException
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSocketFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +56,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -333,17 +348,230 @@ class ProtocolSecurityRedChecksTest {
             val wrongCert = HeldCertificate.Builder().commonName("other").build()
             val wrongPin = HermesOkHttpFactory.computeSpkiSha256Base64(wrongCert.certificate)
             val pinnedBad = EndpointDescriptor(url = baseHttpsUrl, kind = EndpointKind.LAN, spkiSha256 = wrongPin)
-            try {
+            assertTlsHandshakePinFailure("mismatched leaf SPKI pin") {
                 restClient.probeHealth(pinnedBad)
-                fail("Expected mismatched SPKI pin to fail TLS handshake")
-            } catch (e: Exception) {
-                assertTrue(
-                    "Expected SSL/TLS pin failure, got ${e::class.java.name}: ${e.message}",
-                    e is SSLHandshakeException || e.cause is SSLHandshakeException || e.message.orEmpty().contains("SPKI", ignoreCase = true) || e.message.orEmpty().contains("Pin", ignoreCase = true) || e.message.orEmpty().contains("Cert", ignoreCase = true),
-                )
             }
         } finally {
             tlsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `REDCHECK-P3b adversarial SPKI pinning rejects unlinked attacker chain, non-CA signers, rogue CA leaves, expired certs, and non-X509 peer certs`() = runBlocking {
+        val restClient = HermesRestClient(InMemoryDeviceCredentialStore())
+
+        // Real pinned server certificate (not a CA: basicConstraints == -1)
+        val realPinnedCert = HeldCertificate.Builder()
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-lan")
+            .build()
+        val pinnedLeafSpki = HermesOkHttpFactory.computeSpkiSha256Base64(realPinnedCert.certificate)
+
+        // Control: legitimate [realPinnedCert] handshake succeeds
+        withCustomChainTlsServer(realPinnedCert.keyPair.private, realPinnedCert.certificate) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("legit-ok"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.LAN, spkiSha256 = pinnedLeafSpki)
+            assertTrue("Legitimate [realPinnedCert] server must pass SPKI pin", restClient.probeHealth(endpoint))
+            assertEquals(1, server.requestCount)
+        }
+
+        // B1 regression: MITM presenting unlinked [attackerLeaf, realPinnedCert] signed with attackerLeaf key MUST fail
+        val attackerLeaf = HeldCertificate.Builder()
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-lan")
+            .build()
+        withCustomChainTlsServer(
+            attackerLeaf.keyPair.private,
+            attackerLeaf.certificate,
+            realPinnedCert.certificate,
+        ) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("served-by-attacker"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.LAN, spkiSha256 = pinnedLeafSpki)
+            assertTlsHandshakePinFailure("unlinked [attackerLeaf, realPinnedCert] MITM chain") {
+                restClient.probeHealth(endpoint)
+            }
+            assertEquals("Attacker server must receive 0 HTTP requests after TLS handshake rejection", 0, server.requestCount)
+        }
+
+        // Non-CA signer attack: [attackerLeafSignedByNonCa, realPinnedCert] where realPinnedCert has basicConstraints == -1 MUST fail
+        val attackerSignedByLeaf = HeldCertificate.Builder()
+            .signedBy(realPinnedCert)
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-lan")
+            .build()
+        assertEquals(-1, realPinnedCert.certificate.basicConstraints)
+        withCustomChainTlsServer(
+            attackerSignedByLeaf.keyPair.private,
+            attackerSignedByLeaf.certificate,
+            realPinnedCert.certificate,
+        ) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("non-ca-signed"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.LAN, spkiSha256 = pinnedLeafSpki)
+            assertTlsHandshakePinFailure("leaf signed by non-CA certificate [attackerSignedByLeaf, realLeafNotCA]") {
+                restClient.probeHealth(endpoint)
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+        // Ancestor CA pinning: [leafSignedByCa, pinnedCa] succeeds while unlinked [rogueLeaf, pinnedCa] fails
+        val pinnedCa = HeldCertificate.Builder()
+            .certificateAuthority(0)
+            .commonName("hermes-private-ca")
+            .build()
+        val pinnedCaSpki = HermesOkHttpFactory.computeSpkiSha256Base64(pinnedCa.certificate)
+        val leafSignedByCa = HeldCertificate.Builder()
+            .signedBy(pinnedCa)
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-lan")
+            .build()
+        withCustomChainTlsServer(
+            leafSignedByCa.keyPair.private,
+            leafSignedByCa.certificate,
+            pinnedCa.certificate,
+        ) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("ca-signed-ok"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.LAN, spkiSha256 = pinnedCaSpki)
+            assertTrue("Valid [leafSignedByCa, pinnedCa] chain must succeed", restClient.probeHealth(endpoint))
+            assertEquals(1, server.requestCount)
+        }
+
+        val rogueLeaf = HeldCertificate.Builder()
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-lan")
+            .build()
+        withCustomChainTlsServer(
+            rogueLeaf.keyPair.private,
+            rogueLeaf.certificate,
+            pinnedCa.certificate,
+        ) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("rogue-leaf-with-ca"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.LAN, spkiSha256 = pinnedCaSpki)
+            assertTlsHandshakePinFailure("unlinked [rogueLeaf, pinnedCa] chain") {
+                restClient.probeHealth(endpoint)
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+        // Expired leaf certificate with matching SPKI pin MUST fail
+        val nowMs = System.currentTimeMillis()
+        val expiredPinnedCert = HeldCertificate.Builder()
+            .validityInterval(nowMs - TimeUnit.DAYS.toMillis(10), nowMs - TimeUnit.DAYS.toMillis(1))
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-expired")
+            .build()
+        val expiredPin = HermesOkHttpFactory.computeSpkiSha256Base64(expiredPinnedCert.certificate)
+        withCustomChainTlsServer(expiredPinnedCert.keyPair.private, expiredPinnedCert.certificate) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("expired"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.LAN, spkiSha256 = expiredPin)
+            assertTlsHandshakePinFailure("expired leaf with matching SPKI pin") {
+                restClient.probeHealth(endpoint)
+            }
+            assertEquals(0, server.requestCount)
+        }
+
+        // Direct PinnedEndpointHostnameVerifier unit checks (defense-in-depth parity with TrustManager)
+        val leafVerifier = PinnedEndpointHostnameVerifier(
+            pinnedHost = "127.0.0.1",
+            expectedSpkiSha256 = Base64.getDecoder().decode(pinnedLeafSpki),
+        )
+        assertTrue(leafVerifier.verify("127.0.0.1", fakeSslSession(realPinnedCert.certificate)))
+        assertFalse("Wrong host must fail verifier", leafVerifier.verify("192.168.1.50", fakeSslSession(realPinnedCert.certificate)))
+        assertFalse(
+            "Unlinked [attackerLeaf, realPinnedCert] must fail verifier",
+            leafVerifier.verify("127.0.0.1", fakeSslSession(attackerLeaf.certificate, realPinnedCert.certificate)),
+        )
+        assertFalse(
+            "Non-CA [attackerSignedByLeaf, realPinnedCert] must fail verifier",
+            leafVerifier.verify("127.0.0.1", fakeSslSession(attackerSignedByLeaf.certificate, realPinnedCert.certificate)),
+        )
+        assertFalse(
+            "Non-X509 cert at index 0 must never be skipped to match index 1",
+            leafVerifier.verify("127.0.0.1", fakeSslSession(nonX509Certificate(), realPinnedCert.certificate)),
+        )
+
+        val caVerifier = PinnedEndpointHostnameVerifier(
+            pinnedHost = "127.0.0.1",
+            expectedSpkiSha256 = Base64.getDecoder().decode(pinnedCaSpki),
+        )
+        assertTrue(
+            "Valid [leafSignedByCa, pinnedCa] must pass verifier",
+            caVerifier.verify("127.0.0.1", fakeSslSession(leafSignedByCa.certificate, pinnedCa.certificate)),
+        )
+        assertFalse(
+            "Unlinked [rogueLeaf, pinnedCa] must fail verifier",
+            caVerifier.verify("127.0.0.1", fakeSslSession(rogueLeaf.certificate, pinnedCa.certificate)),
+        )
+
+        // System-trust CA + CertificatePinner integration (N2):
+        // 1. CA-signed server omitting root CA on the wire succeeds when pinned to system root CA and SAN matches.
+        // 2. Same system CA issuing a leaf for a different SAN fails hostname verification.
+        // 3. System-trusted leaf smuggling an unlinked [systemLeaf, realPinnedCert] fails handshake pin check.
+        val systemRootCa = HeldCertificate.Builder()
+            .certificateAuthority(1)
+            .commonName("test-system-root-ca")
+            .build()
+        val systemRootPin = HermesOkHttpFactory.computeSpkiSha256Base64(systemRootCa.certificate)
+        val customSystemTrust = HandshakeCertificates.Builder()
+            .addTrustedCertificate(systemRootCa.certificate)
+            .build()
+            .trustManager
+
+        val systemValidLeaf = HeldCertificate.Builder()
+            .signedBy(systemRootCa)
+            .addSubjectAlternativeName("127.0.0.1")
+            .commonName("hermes-system-ca-leaf")
+            .build()
+        withCustomChainTlsServer(systemValidLeaf.keyPair.private, systemValidLeaf.certificate) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("system-ca-ok"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.PUBLIC, spkiSha256 = systemRootPin)
+            val okHttp = HermesOkHttpFactory.createWithTrustManager(endpoint = endpoint, systemTrustManager = customSystemTrust)
+            try {
+                okHttp.newCall(Request.Builder().url("$baseUrl/health").build()).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                }
+            } finally {
+                okHttp.connectionPool.evictAll()
+            }
+        }
+
+        val wrongDomainSystemLeaf = HeldCertificate.Builder()
+            .signedBy(systemRootCa)
+            .addSubjectAlternativeName("evil.example.com")
+            .commonName("evil.example.com")
+            .build()
+        withCustomChainTlsServer(wrongDomainSystemLeaf.keyPair.private, wrongDomainSystemLeaf.certificate) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("wrong-domain"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.PUBLIC, spkiSha256 = systemRootPin)
+            val okHttp = HermesOkHttpFactory.createWithTrustManager(endpoint = endpoint, systemTrustManager = customSystemTrust)
+            try {
+                try {
+                    okHttp.newCall(Request.Builder().url("$baseUrl/health").build()).execute().close()
+                    fail("Expected wrong-domain system-CA leaf to fail hostname verification")
+                } catch (_: SSLPeerUnverifiedException) {
+                    // Expected: system CA ancestor pin enforces defaultHostnameVerifier on leaf SAN
+                }
+                assertEquals(0, server.requestCount)
+            } finally {
+                okHttp.connectionPool.evictAll()
+            }
+        }
+
+        withCustomChainTlsServer(
+            systemValidLeaf.keyPair.private,
+            systemValidLeaf.certificate,
+            realPinnedCert.certificate,
+        ) { baseUrl, server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("smuggled-pin"))
+            val endpoint = EndpointDescriptor(url = baseUrl, kind = EndpointKind.PUBLIC, spkiSha256 = pinnedLeafSpki)
+            val okHttp = HermesOkHttpFactory.createWithTrustManager(endpoint = endpoint, systemTrustManager = customSystemTrust)
+            try {
+                assertTlsHandshakePinFailure("system-trusted leaf smuggling unlinked [systemValidLeaf, realPinnedCert]") {
+                    okHttp.newCall(Request.Builder().url("$baseUrl/health").build()).execute().close()
+                }
+                assertEquals(0, server.requestCount)
+            } finally {
+                okHttp.connectionPool.evictAll()
+            }
         }
     }
 
@@ -448,5 +676,93 @@ class ProtocolSecurityRedChecksTest {
 
     private fun assertNotNullCompat(value: Any?) {
         assertTrue("Expected initial handshake request to be recorded", value != null)
+    }
+
+    private suspend fun assertTlsHandshakePinFailure(scenario: String, block: suspend () -> Any?) {
+        try {
+            val result = block()
+            fail("Expected TLS handshake failure for $scenario, but call succeeded with result=$result")
+        } catch (e: SSLHandshakeException) {
+            assertTrue(
+                "Expected SSLHandshakeException caused by CertificateException for $scenario, got cause=${e.cause}",
+                hasCauseOfType(e, CertificateException::class.java),
+            )
+        }
+    }
+
+    private fun hasCauseOfType(root: Throwable?, expectedType: Class<out Throwable>): Boolean {
+        var current = root
+        val visited = HashSet<Throwable>()
+        while (current != null && visited.add(current)) {
+            if (expectedType.isInstance(current)) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
+    }
+
+    private inline fun <T> withCustomChainTlsServer(
+        leafPrivateKey: PrivateKey,
+        vararg certChain: Certificate,
+        block: (baseUrl: String, server: MockWebServer) -> T,
+    ): T {
+        val server = MockWebServer()
+        server.useHttps(jksSslSocketFactory(leafPrivateKey, *certChain), false)
+        server.start()
+        return try {
+            block("https://127.0.0.1:${server.port}", server)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private fun jksSslSocketFactory(leafPrivateKey: PrivateKey, vararg certChain: Certificate): SSLSocketFactory {
+        val password = charArrayOf('t', 'e', 's', 't')
+        val keyStore = KeyStore.getInstance("JKS").apply {
+            load(null, password)
+            setKeyEntry("server", leafPrivateKey, password, certChain)
+        }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(keyStore, password)
+        }
+        return SSLContext.getInstance("TLS").apply {
+            init(kmf.keyManagers, null, SecureRandom())
+        }.socketFactory
+    }
+
+    private fun nonX509Certificate(): Certificate = object : Certificate("TEST-NON-X509") {
+        override fun getEncoded(): ByteArray = byteArrayOf(1, 2, 3)
+        override fun verify(key: PublicKey?) = Unit
+        override fun verify(key: PublicKey?, sigProvider: String?) = Unit
+        override fun toString(): String = "TestNonX509Certificate"
+        override fun getPublicKey(): PublicKey = object : PublicKey {
+            override fun getAlgorithm(): String = "TEST"
+            override fun getFormat(): String = "RAW"
+            override fun getEncoded(): ByteArray = byteArrayOf(4, 5, 6)
+        }
+    }
+
+    private fun fakeSslSession(vararg peerCerts: Certificate): SSLSession {
+        val certsArray = arrayOf(*peerCerts)
+        return Proxy.newProxyInstance(
+            SSLSession::class.java.classLoader,
+            arrayOf(SSLSession::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getPeerCertificates" -> certsArray
+                "isValid" -> true
+                "getId" -> ByteArray(0)
+                "getCreationTime", "getLastAccessedTime" -> 0L
+                "getPeerPort", "getPacketBufferSize", "getApplicationBufferSize" -> 443
+                "getCipherSuite" -> "TLS_AES_128_GCM_SHA256"
+                "getProtocol" -> "TLSv1.3"
+                "getPeerHost" -> "127.0.0.1"
+                "equals" -> false
+                "hashCode" -> 0
+                "toString" -> "FakeSSLSession"
+                else -> null
+            }
+        } as SSLSession
     }
 }
