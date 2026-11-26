@@ -17,28 +17,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -46,16 +37,12 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,44 +53,37 @@ import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.BuiltinSkins
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
+import java.util.Locale
 
 /**
- * Searchable, categorized Tools & Workspace Hub (inspired by xP3ta/hermes-console's `tools.png`),
- * mounted inside the content stage so State 2 `ActiveLiveDock` stays continuously pinned below it.
+ * Active-Session Workspace Inspector (phone counterpart to [TabletRightContextPane]).
+ * Strictly scoped to tools attached to the currently open chat session (`Command Center`,
+ * `Files & Git`, `Artifacts & Diffs`, `Terminal Output`, plus live session context/usage).
+ * Top-level / profile-wide control-plane screens live in the left sidebar's `Tools` tab.
+ * Mounted inside the content stage so State 2 `ActiveLiveDock` stays continuously pinned below it.
  */
 @Composable
 fun WorkspaceHubOverlay(
     onSelectDestination: (WorkspaceDestination) -> Unit,
     onDismiss: () -> Unit,
+    sessionTitle: String = "Active Session",
+    profileName: String = "default",
+    activeModelLabel: String = "",
+    contextUsedTokens: Long = 0L,
+    contextMaxTokens: Long = 0L,
+    activeSubagentCount: Int = 0,
+    artifactCount: Int = 0,
+    terminalStreamCount: Int = 0,
+    onOpenUsageModal: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    var query by remember { mutableStateOf("") }
-    val q = query.trim().lowercase()
-
-    val sections = remember {
-        listOf(
-            "Overview" to listOf(
-                WorkspaceDestination.HOME,
-                WorkspaceDestination.KANBAN,
-                WorkspaceDestination.COMMAND_CENTER,
-            ),
-            "Profile & Capabilities" to listOf(
-                WorkspaceDestination.SKILLS_MCP,
-                WorkspaceDestination.MEMORY,
-                WorkspaceDestination.CRON,
-                WorkspaceDestination.STARMAP,
-                WorkspaceDestination.ANALYTICS,
-                WorkspaceDestination.CONNECTORS,
-            ),
-            "Workspace & System" to listOf(
-                WorkspaceDestination.FILES_GIT,
-                WorkspaceDestination.ARTIFACTS,
-                WorkspaceDestination.TERMINAL,
-                WorkspaceDestination.SETTINGS,
-            ),
-        )
-    }
+    val sessionDestinations = listOf(
+        WorkspaceDestination.COMMAND_CENTER,
+        WorkspaceDestination.FILES_GIT,
+        WorkspaceDestination.ARTIFACTS,
+        WorkspaceDestination.TERMINAL,
+    )
 
     Surface(
         color = cs.background,
@@ -117,178 +97,267 @@ fun WorkspaceHubOverlay(
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
                     .background(cs.surfaceContainerLow)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "Tools & Workspaces",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = cs.onSurface,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+                Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text(
+                        text = "Session Workspace",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${sessionTitle.ifBlank { "New Chat" }} · $profileName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close Workspace Hub")
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close Session Workspace",
+                        tint = cs.onSurface,
+                    )
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
 
-            // Pill Search Bar (inspired by Console's Tools screen)
-            Surface(
-                color = cs.surfaceContainer,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, cs.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .height(44.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = cs.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "Search tools & workspaces…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
-                            cursorBrush = SolidColor(cs.primary),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Clear",
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { query = "" },
-                        )
-                    }
-                }
-            }
-
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                for ((sectionTitle, itemsInSection) in sections) {
-                    val filtered = itemsInSection.filter { dest ->
-                        q.isEmpty() ||
-                            dest.title.lowercase().contains(q) ||
-                            dest.subtitle.lowercase().contains(q)
-                    }
-                    if (filtered.isEmpty()) continue
-                    item(key = "sec_$sectionTitle") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = sectionTitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = cs.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                            Surface(
-                                color = cs.surfaceContainer,
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, cs.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
+                // 1. Live Session Context & Usage Summary Card
+                if (contextMaxTokens > 0L || activeModelLabel.isNotBlank() || onOpenUsageModal != null) {
+                    item(key = "session_context_summary") {
+                        val ratio = if (contextMaxTokens > 0L) {
+                            (contextUsedTokens.toFloat() / contextMaxTokens.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val pct = (ratio * 100f).toInt()
+                        val barColor = when {
+                            ratio >= 0.85f -> cs.error
+                            ratio >= 0.65f -> cs.tertiary
+                            else -> cs.primary
+                        }
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .then(
+                                    if (onOpenUsageModal != null) {
+                                        Modifier.clickable {
+                                            onDismiss()
+                                            onOpenUsageModal()
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .testTag("session_workspace_usage_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    filtered.forEachIndexed { idx, dest ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 56.dp)
-                                                .clickable { onSelectDestination(dest) }
-                                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                                .testTag("hub_tile_${dest.name}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = destinationIcon(dest),
-                                                contentDescription = null,
-                                                tint = cs.primary,
-                                                modifier = Modifier.size(20.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.BarChart,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Context & Usage",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = cs.onSurface,
+                                        )
+                                    }
+                                    if (onOpenUsageModal != null) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChevronRight,
+                                            contentDescription = null,
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                if (activeModelLabel.isNotBlank()) {
+                                    Text(
+                                        text = activeModelLabel.substringAfterLast('/'),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (contextMaxTokens > 0L) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${formatCompactCtx(contextUsedTokens)} / ${formatCompactCtx(contextMaxTokens)} tokens",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "$pct%",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = barColor,
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { ratio },
+                                        color = barColor,
+                                        trackColor = cs.surfaceContainerHighest,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(999.dp)),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Active-Session Tools
+                item(key = "session_tools_group") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "IN THIS SESSION",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                sessionDestinations.forEachIndexed { idx, dest ->
+                                    val liveBadge = when (dest) {
+                                        WorkspaceDestination.COMMAND_CENTER -> activeSubagentCount.takeIf { it > 0 }?.toString()
+                                        WorkspaceDestination.ARTIFACTS -> artifactCount.takeIf { it > 0 }?.toString()
+                                        WorkspaceDestination.TERMINAL -> terminalStreamCount.takeIf { it > 0 }?.toString()
+                                        else -> null
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 58.dp)
+                                            .clickable { onSelectDestination(dest) }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            .testTag("hub_tile_${dest.name}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = sessionDestinationIcon(dest),
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = dest.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = dest.subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (liveBadge != null) {
+                                            Surface(
+                                                color = cs.primaryContainer,
+                                                shape = RoundedCornerShape(999.dp),
+                                            ) {
                                                 Text(
-                                                    text = dest.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = cs.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = dest.subtitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = cs.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
+                                                    text = liveBadge,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                                 )
                                             }
-                                            Icon(
-                                                imageVector = Icons.Outlined.ChevronRight,
-                                                contentDescription = null,
-                                                tint = cs.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
-                                            )
                                         }
-                                        if (idx < filtered.lastIndex) {
-                                            HorizontalDivider(
-                                                thickness = 0.5.dp,
-                                                color = cs.outlineVariant.copy(alpha = 0.6f),
-                                                modifier = Modifier.padding(start = 46.dp, end = 14.dp),
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChevronRight,
+                                            contentDescription = null,
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    if (idx < sessionDestinations.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = cs.outlineVariant.copy(alpha = 0.6f),
+                                            modifier = Modifier.padding(start = 46.dp, end = 14.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-                item(key = "hub_bottom_pad") { Spacer(Modifier.height(12.dp)) }
+
+                item(key = "session_scope_hint") {
+                    Text(
+                        text = "Top-level boards, cron jobs, skills, memory, and settings live in the left menu under Tools.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                }
             }
         }
     }
 }
 
-private fun destinationIcon(dest: WorkspaceDestination): ImageVector = when (dest) {
-    WorkspaceDestination.HOME -> Icons.Outlined.Home
-    WorkspaceDestination.KANBAN -> Icons.Outlined.ViewKanban
+private fun sessionDestinationIcon(dest: WorkspaceDestination): ImageVector = when (dest) {
     WorkspaceDestination.COMMAND_CENTER -> Icons.Outlined.SmartToy
     WorkspaceDestination.FILES_GIT -> Icons.Outlined.Folder
     WorkspaceDestination.ARTIFACTS -> Icons.Outlined.Description
     WorkspaceDestination.TERMINAL -> Icons.Outlined.Terminal
-    WorkspaceDestination.STARMAP -> Icons.Outlined.Hub
-    WorkspaceDestination.CRON -> Icons.Outlined.Schedule
-    WorkspaceDestination.SKILLS_MCP -> Icons.Outlined.Extension
-    WorkspaceDestination.MEMORY -> Icons.Outlined.Memory
-    WorkspaceDestination.CONNECTORS -> Icons.Outlined.Link
-    WorkspaceDestination.ANALYTICS -> Icons.Outlined.BarChart
-    WorkspaceDestination.SETTINGS, WorkspaceDestination.PAIRING -> Icons.Outlined.Settings
+    else -> Icons.Outlined.Folder
+}
+
+private fun formatCompactCtx(tokens: Long): String = when {
+    tokens >= 1_000_000L -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
+    tokens >= 1_000L -> String.format(Locale.US, "%.1fk", tokens / 1_000.0)
+    else -> tokens.toString()
 }
 
 /**
@@ -420,7 +489,7 @@ fun SettingsDestinationView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = cs.onSurface)
             }
             Text("Settings", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
         }

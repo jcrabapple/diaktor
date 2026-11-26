@@ -295,10 +295,16 @@ class TrackAChatAndModelPickerTest {
             }
         }
 
-        // Default Chats tab displays Diaktor header, segmented switcher, quick tiles, and sessions
+        // Default Chats tab displays Diaktor header, segmented switcher, Home/Kanban shortcuts, and sessions
         composeRule.onNodeWithText("Diaktor").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer_mode_switcher").assertIsDisplayed()
         composeRule.onNodeWithText("Fix NAS backups").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_tile_HOME").performClick()
+        assertEquals(WorkspaceDestination.HOME, navigatedDest)
+
+        // Switch to Tools tab -> shows top-level control plane items (Cron, Skills, Memory, Connectors, etc.)
+        composeRule.onNodeWithTag("drawer_tab_tools").performClick()
+        composeRule.onNodeWithTag("drawer_tools_section").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer_tile_CRON").performClick()
         assertEquals(WorkspaceDestination.CRON, navigatedDest)
 
@@ -312,6 +318,44 @@ class TrackAChatAndModelPickerTest {
         // Pinned bottom + New chat button
         composeRule.onNodeWithTag("drawer_new_chat_button").performClick()
         assertTrue(newChatClicked)
+    }
+
+    @Test
+    fun sessionWorkspaceOverlayContainsOnlyActiveSessionTools() {
+        var pickedDest: WorkspaceDestination? = null
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                com.hermes.android.ui.shell.WorkspaceHubOverlay(
+                    onSelectDestination = { pickedDest = it },
+                    onDismiss = {},
+                    sessionTitle = "Fix NAS backups",
+                    profileName = "default",
+                    activeModelLabel = "anthropic/claude-sonnet-4",
+                    contextUsedTokens = 28_000L,
+                    contextMaxTokens = 200_000L,
+                    activeSubagentCount = 2,
+                    artifactCount = 1,
+                )
+            }
+        }
+
+        // Session-attached tools are present
+        composeRule.onNodeWithTag("workspace_hub_overlay").assertIsDisplayed()
+        composeRule.onNodeWithText("Session Workspace").assertIsDisplayed()
+        composeRule.onNodeWithTag("session_workspace_usage_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("hub_tile_COMMAND_CENTER").assertIsDisplayed()
+        composeRule.onNodeWithTag("hub_tile_FILES_GIT").assertIsDisplayed()
+        composeRule.onNodeWithTag("hub_tile_ARTIFACTS").assertIsDisplayed()
+        composeRule.onNodeWithTag("hub_tile_TERMINAL").assertIsDisplayed()
+
+        // Global / profile-level destinations are NOT mixed into the session workspace menu
+        composeRule.onNodeWithTag("hub_tile_KANBAN").assertDoesNotExist()
+        composeRule.onNodeWithTag("hub_tile_CRON").assertDoesNotExist()
+        composeRule.onNodeWithTag("hub_tile_MEMORY").assertDoesNotExist()
+        composeRule.onNodeWithTag("hub_tile_SETTINGS").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("hub_tile_FILES_GIT").performClick()
+        assertEquals(WorkspaceDestination.FILES_GIT, pickedDest)
     }
 
     @Test

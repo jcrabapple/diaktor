@@ -430,6 +430,16 @@ fun InstrumentDeckShell(
                             WorkspaceHubOverlay(
                                 onSelectDestination = { dest -> onNavigateWorkspace(dest) },
                                 onDismiss = { onOpenWorkspaceHub(false) },
+                                sessionTitle = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
+                                profileName = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
+                                    ?: state.activeProfileName,
+                                activeModelLabel = state.activeModelLabel,
+                                contextUsedTokens = state.contextUsedTokens,
+                                contextMaxTokens = state.contextMaxTokens,
+                                activeSubagentCount = state.contextPaneState.activeSubagentCount,
+                                artifactCount = state.artifacts.size,
+                                terminalStreamCount = state.terminalStreams.size,
+                                onOpenUsageModal = onOpenUsageModal,
                                 modifier = contentModifier,
                             )
                         }
@@ -1176,17 +1186,19 @@ private fun InstrumentDeckTopBar(
                 }
             }
 
-            IconButton(
-                onClick = onHubOrPaneClick,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag(if (isTablet) "top_bar_pane_toggle" else "top_bar_hub_button"),
-            ) {
-                Icon(
-                    imageVector = if (isTablet) Icons.AutoMirrored.Outlined.ViewSidebar else Icons.Outlined.GridView,
-                    contentDescription = if (isTablet) "Toggle context pane" else "Workspace Hub",
-                    tint = cs.onSurfaceVariant,
-                )
+            if (state.activeWorkspaceDestination == null || isTablet) {
+                IconButton(
+                    onClick = onHubOrPaneClick,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag(if (isTablet) "top_bar_pane_toggle" else "top_bar_hub_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ViewSidebar,
+                        contentDescription = if (isTablet) "Toggle context pane" else "Session Workspace",
+                        tint = if (state.workspaceHubOpen) cs.primary else cs.onSurfaceVariant,
+                    )
+                }
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.6f))

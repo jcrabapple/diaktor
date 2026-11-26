@@ -30,15 +30,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Schedule
@@ -53,6 +53,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,7 +85,7 @@ import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesColors
 import kotlin.math.abs
 
-private enum class DrawerTab { CHATS, BOTS }
+private enum class DrawerTab { CHATS, BOTS, TOOLS }
 private enum class SessionFilter { ALL, RUNNING, NEEDS_YOU, ARCHIVED }
 
 private val BOT_AVATAR_PALETTE = listOf(
@@ -242,36 +243,32 @@ fun SessionAndBotRosterContent(
 
         Spacer(Modifier.height(12.dp))
 
-        // 2. Segmented [ Chats | Bots ] Pill Switcher
-        if (profiles.isNotEmpty()) {
-            Surface(
-                color = cs.surfaceContainer,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, cs.outlineVariant),
+        // 2. Segmented [ Chats | Bots | Tools ] Pill Switcher
+        Surface(
+            color = cs.surfaceContainer,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, cs.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .testTag("drawer_mode_switcher"),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
-                    .testTag("drawer_mode_switcher"),
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Row(
+                DrawerSegmentTab(
+                    label = "Chats",
+                    selected = activeTab == DrawerTab.CHATS,
+                    onClick = { activeTab = DrawerTab.CHATS },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    DrawerSegmentTab(
-                        label = "Chats",
-                        selected = activeTab == DrawerTab.CHATS,
-                        onClick = { activeTab = DrawerTab.CHATS },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tab_chats"),
-                    )
-                    val botsLabel = if (totalNeedsYou > 0) {
-                        "Bots · $totalNeedsYou"
-                    } else {
-                        "Bots · ${profiles.size}"
-                    }
+                        .weight(1f)
+                        .testTag("drawer_tab_chats"),
+                )
+                if (profiles.isNotEmpty()) {
+                    val botsLabel = if (totalNeedsYou > 0) "Bots · $totalNeedsYou" else "Bots"
                     DrawerSegmentTab(
                         label = botsLabel,
                         selected = activeTab == DrawerTab.BOTS,
@@ -281,36 +278,55 @@ fun SessionAndBotRosterContent(
                             .testTag("drawer_tab_bots"),
                     )
                 }
+                if (onNavigateWorkspace != null) {
+                    DrawerSegmentTab(
+                        label = "Tools",
+                        selected = activeTab == DrawerTab.TOOLS,
+                        onClick = { activeTab = DrawerTab.TOOLS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("drawer_tab_tools"),
+                    )
+                }
             }
-            Spacer(Modifier.height(12.dp))
         }
+        Spacer(Modifier.height(12.dp))
 
         // 3. Body Content
-        if (activeTab == DrawerTab.BOTS && profiles.isNotEmpty()) {
-            BotsTabBody(
-                profiles = profiles,
-                activeProfileName = activeProfileName,
-                onOpenBotChat = onOpenBotChat,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            ChatsTabBody(
-                activeProfileName = activeProfileName,
-                searchQuery = searchQuery,
-                onSearchQueryChange = onSearchQueryChange,
-                sessionFilter = sessionFilter,
-                onSelectFilter = { sessionFilter = it },
-                runningCount = runningSessionsCount,
-                needsYouCount = totalNeedsYou,
-                archivedCount = archivedSessionsCount,
-                sessions = filteredSessions,
-                activeSessionId = activeSessionId,
-                onSelectSession = onSelectSession,
-                onArchiveSession = onArchiveSession,
-                onRequestDeleteSession = if (onDeleteSession != null) { s -> pendingDeleteSession = s } else null,
-                onNavigateWorkspace = onNavigateWorkspace,
-                modifier = Modifier.weight(1f),
-            )
+        when {
+            activeTab == DrawerTab.BOTS && profiles.isNotEmpty() -> {
+                BotsTabBody(
+                    profiles = profiles,
+                    activeProfileName = activeProfileName,
+                    onOpenBotChat = onOpenBotChat,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            activeTab == DrawerTab.TOOLS && onNavigateWorkspace != null -> {
+                ToolsTabBody(
+                    onNavigateWorkspace = onNavigateWorkspace,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            else -> {
+                ChatsTabBody(
+                    activeProfileName = activeProfileName,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = onSearchQueryChange,
+                    sessionFilter = sessionFilter,
+                    onSelectFilter = { sessionFilter = it },
+                    runningCount = runningSessionsCount,
+                    needsYouCount = totalNeedsYou,
+                    archivedCount = archivedSessionsCount,
+                    sessions = filteredSessions,
+                    activeSessionId = activeSessionId,
+                    onSelectSession = onSelectSession,
+                    onArchiveSession = onArchiveSession,
+                    onRequestDeleteSession = if (onDeleteSession != null) { s -> pendingDeleteSession = s } else null,
+                    onNavigateWorkspace = onNavigateWorkspace,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         val toDelete = pendingDeleteSession
@@ -346,56 +362,29 @@ fun SessionAndBotRosterContent(
 
         Spacer(Modifier.height(10.dp))
 
-        // 4. Pinned Bottom Action Bar: Full-width primary "+ New chat" pill + Workspace Hub button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // 4. Pinned Bottom Action Bar: Full-width primary "+ New chat" pill
+        Button(
+            onClick = onNewChat,
+            shape = RoundedCornerShape(999.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = cs.primary,
+                contentColor = cs.onPrimary,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("drawer_new_chat_button"),
         ) {
-            Button(
-                onClick = onNewChat,
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = cs.primary,
-                    contentColor = cs.onPrimary,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("drawer_new_chat_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "New chat",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
-            if (onOpenWorkspaceHub != null) {
-                Surface(
-                    color = cs.surfaceContainerHigh,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenWorkspaceHub)
-                        .testTag("drawer_hub_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.GridView,
-                            contentDescription = "All workspaces",
-                            tint = cs.onSurface,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
+            Icon(
+                imageVector = Icons.Outlined.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "New chat",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            )
         }
     }
 }
@@ -507,93 +496,28 @@ private fun ChatsTabBody(
             }
         }
 
-        // 2x4 Quick-Destination Control Plane Grid (Home, Kanban, Scheduled, Insights, Skills & MCP, Memory, Files & Git, Starmap)
+        // Compact primary top-level shortcuts (Home & Kanban); full control plane lives in the Tools tab
         if (onNavigateWorkspace != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    QuickDestTile(
-                        icon = Icons.Outlined.Home,
-                        label = "Home",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.HOME) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_HOME"),
-                    )
-                    QuickDestTile(
-                        icon = Icons.Outlined.ViewKanban,
-                        label = "Kanban",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.KANBAN) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_KANBAN"),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    QuickDestTile(
-                        icon = Icons.Outlined.Schedule,
-                        label = "Scheduled",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.CRON) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_CRON"),
-                    )
-                    QuickDestTile(
-                        icon = Icons.Outlined.BarChart,
-                        label = "Insights",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.ANALYTICS) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_ANALYTICS"),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    QuickDestTile(
-                        icon = Icons.Outlined.Extension,
-                        label = "Skills & MCP",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.SKILLS_MCP) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_SKILLS_MCP"),
-                    )
-                    QuickDestTile(
-                        icon = Icons.Outlined.Memory,
-                        label = "Memory",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.MEMORY) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_MEMORY"),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    QuickDestTile(
-                        icon = Icons.Outlined.Folder,
-                        label = "Files & Git",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.FILES_GIT) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_FILES_GIT"),
-                    )
-                    QuickDestTile(
-                        icon = Icons.Outlined.Hub,
-                        label = "Starmap",
-                        onClick = { onNavigateWorkspace(WorkspaceDestination.STARMAP) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("drawer_tile_STARMAP"),
-                    )
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                QuickDestTile(
+                    icon = Icons.Outlined.Home,
+                    label = "Home",
+                    onClick = { onNavigateWorkspace(WorkspaceDestination.HOME) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("drawer_tile_HOME"),
+                )
+                QuickDestTile(
+                    icon = Icons.Outlined.ViewKanban,
+                    label = "Kanban",
+                    onClick = { onNavigateWorkspace(WorkspaceDestination.KANBAN) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("drawer_tile_KANBAN"),
+                )
             }
         }
 
@@ -995,6 +919,109 @@ private fun BotProfileCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolsTabBody(
+    onNavigateWorkspace: (WorkspaceDestination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sections = remember {
+        listOf(
+            "OVERVIEW" to listOf(
+                Triple(WorkspaceDestination.HOME, Icons.Outlined.Home, "Now board & active bots"),
+                Triple(WorkspaceDestination.KANBAN, Icons.Outlined.ViewKanban, "Tasks & agent board"),
+            ),
+            "PROFILE & AUTOMATION" to listOf(
+                Triple(WorkspaceDestination.CRON, Icons.Outlined.Schedule, "Scheduled jobs & runs"),
+                Triple(WorkspaceDestination.SKILLS_MCP, Icons.Outlined.Extension, "Skills, MCP & plugins"),
+                Triple(WorkspaceDestination.MEMORY, Icons.Outlined.Memory, "MEMORY.md, USER.md & providers"),
+                Triple(WorkspaceDestination.STARMAP, Icons.Outlined.Hub, "Skills & memory graph"),
+            ),
+            "SYSTEM & INSIGHTS" to listOf(
+                Triple(WorkspaceDestination.ANALYTICS, Icons.Outlined.BarChart, "Token usage & billing"),
+                Triple(WorkspaceDestination.CONNECTORS, Icons.Outlined.Link, "Messaging & webhooks"),
+                Triple(WorkspaceDestination.SETTINGS, Icons.Outlined.Settings, "Theme, skins & hosts"),
+            ),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .testTag("drawer_tools_section"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        for ((sectionTitle, items) in sections) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = sectionTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        items.forEachIndexed { idx, (dest, icon, subtitle) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .clickable { onNavigateWorkspace(dest) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("drawer_tile_${dest.name}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dest.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            if (idx < items.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = cs.outlineVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.padding(start = 40.dp, end = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
