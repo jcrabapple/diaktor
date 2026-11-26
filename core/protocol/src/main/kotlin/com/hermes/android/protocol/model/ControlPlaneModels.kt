@@ -1,7 +1,51 @@
 package com.hermes.android.protocol.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+
+/**
+ * Decodes JSON booleans (`true`/`false`), SQLite integer flags (`1`/`0`), and string flags.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+object LenientBooleanSerializer : KSerializer<Boolean> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientBoolean", PrimitiveKind.BOOLEAN)
+
+    override fun deserialize(decoder: Decoder): Boolean {
+        if (decoder is JsonDecoder) {
+            val el = decoder.decodeJsonElement()
+            if (el is JsonPrimitive) {
+                el.booleanOrNull?.let { return it }
+                el.intOrNull?.let { return it != 0 }
+                return when (el.content.trim().lowercase()) {
+                    "true", "1", "yes" -> true
+                    else -> false
+                }
+            }
+            return false
+        }
+        return decoder.decodeBoolean()
+    }
+
+    override fun serialize(encoder: Encoder, value: Boolean) {
+        encoder.encodeBoolean(value)
+    }
+}
 
 // ── Starmap (/api/learning/graph, /api/learning/node) ───────────────────────
 
@@ -63,18 +107,52 @@ data class StarmapStats(
 data class CronJobSummary(
     val id: String = "",
     val name: String = "",
-    val schedule: String = "",
+    val schedule: JsonElement? = null,
+    @SerialName("schedule_display") val scheduleDisplay: String? = null,
     val prompt: String = "",
     val state: String = "active",
-    val enabled: Boolean = true,
+    val enabled: Boolean? = null,
     val paused: Boolean = false,
     val profile: String? = null,
+    val timezone: String? = null,
+    @SerialName("next_run") val nextRun: String? = null,
     @SerialName("next_run_at") val nextRunAt: String? = null,
     @SerialName("last_run_at") val lastRunAt: String? = null,
+    @SerialName("last_run_status") val lastRunStatus: String? = null,
     @SerialName("last_status") val lastStatus: String? = null,
     @SerialName("last_error") val lastError: String? = null,
-    val deliver: String? = null,
-)
+    val deliver: JsonElement? = null,
+) {
+    /** Human-readable schedule string from `schedule_display` or `schedule` object/primitive. */
+    val displaySchedule: String
+        get() {
+            scheduleDisplay?.takeIf { it.isNotBlank() }?.let { return it }
+            return when (val s = schedule) {
+                is JsonPrimitive -> s.contentOrNull.orEmpty()
+                is JsonObject -> (s["display"] as? JsonPrimitive)?.contentOrNull
+                    ?: (s["expr"] as? JsonPrimitive)?.contentOrNull
+                    ?: (s["kind"] as? JsonPrimitive)?.contentOrNull
+                    ?: ""
+                else -> ""
+            }
+        }
+
+    /** Raw cron expression if present on a structured schedule object. */
+    val rawScheduleExpr: String?
+        get() = (schedule as? JsonObject)?.get("expr")?.let { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotBlank() && it != displaySchedule }
+
+    val effectiveNextRun: String?
+        get() = nextRunAt?.takeIf { it.isNotBlank() } ?: nextRun?.takeIf { it.isNotBlank() }
+
+    val effectiveStatus: String
+        get() = lastStatus?.takeIf { it.isNotBlank() }
+            ?: lastRunStatus?.takeIf { it.isNotBlank() }
+            ?: state.ifBlank { "active" }
+
+    val isPausedEffective: Boolean
+        get() = paused || enabled == false || state.equals("paused", ignoreCase = true) || state.equals("disabled", ignoreCase = true)
+}
 
 @Serializable
 data class CronActionResponse(
@@ -84,7 +162,7 @@ data class CronActionResponse(
     @SerialName("job_id") val jobId: String? = null,
 )
 
-// ── Skills (/api/skills) ────────────────────────────────────────────────────
+// ── Skills (/api/skills, /api/skills/content) ───────────────────────────────
 
 @Serializable
 data class SkillSummary(
@@ -95,6 +173,17 @@ data class SkillSummary(
     val locked: Boolean = false,
     val usage: Int = 0,
     val provenance: String = "agent",
+    val source: String? = null,
+) {
+    val effectiveSource: String
+        get() = provenance.ifBlank { source.orEmpty().ifBlank { "agent" } }
+}
+
+@Serializable
+data class SkillContentResponse(
+    val name: String = "",
+    val content: String = "",
+    val path: String? = null,
 )
 
 @Serializable
@@ -124,10 +213,25 @@ data class McpServerSummary(
     val transport: String = "stdio",
     val url: String? = null,
     val command: String? = null,
-    val auth: String? = null,
+    val args: List<String> = emptyList(),
+    val auth: JsonElement? = null,
     val enabled: Boolean = true,
+    val status: String? = null,
+    val error: String? = null,
+    val tools: JsonElement? = null,
+    val source: String = "config",
     val plugin: String? = null,
-)
+) {
+    val toolCount: Int?
+        get() = when (val t = tools) {
+            is JsonArray -> t.size
+            is JsonObject -> (t["include"] as? JsonArray)?.size
+            else -> null
+        }
+
+    val isPluginOwned: Boolean
+        get() = source.equals("plugin", ignoreCase = true) || !plugin.isNullOrBlank()
+}
 
 @Serializable
 data class McpEnabledToggleRequest(
@@ -136,12 +240,23 @@ data class McpEnabledToggleRequest(
 )
 
 @Serializable
+data class McpServerToolInfo(
+    val name: String = "",
+    val description: String? = null,
+)
+
+@Serializable
 data class McpTestResponse(
     val ok: Boolean = false,
     val status: String? = null,
     val detail: String? = null,
+    val error: String? = null,
     @SerialName("tool_count") val toolCount: Int? = null,
-)
+    val tools: List<McpServerToolInfo> = emptyList(),
+) {
+    val effectiveToolCount: Int
+        get() = toolCount ?: tools.size
+}
 
 // ── Plugins (/api/dashboard/plugins/hub) ────────────────────────────────────
 
@@ -149,18 +264,39 @@ data class McpTestResponse(
 data class PluginHubResponse(
     val plugins: List<PluginSummary> = emptyList(),
     @SerialName("agent_plugins") val agentPlugins: List<PluginSummary> = emptyList(),
+    @SerialName("orphan_dashboard_plugins") val orphanDashboardPlugins: List<PluginSummary> = emptyList(),
 )
 
 @Serializable
 data class PluginSummary(
-    val name: String,
+    val name: String = "",
+    val label: String? = null,
     @SerialName("display_name") val displayName: String? = null,
     val description: String = "",
     val version: String? = null,
-    val enabled: Boolean = true,
+    val enabled: Boolean? = null,
+    @SerialName("runtime_status") val runtimeStatus: String? = null,
+    @SerialName("has_dashboard_manifest") val hasDashboardManifest: Boolean = false,
+    @SerialName("auth_required") val authRequired: Boolean = false,
     val kind: String? = null,
     val source: String? = null,
-)
+) {
+    val isEnabled: Boolean
+        get() = when {
+            runtimeStatus != null -> runtimeStatus.equals("enabled", ignoreCase = true)
+            enabled != null -> enabled
+            else -> true
+        }
+
+    val effectiveTitle: String
+        get() = displayName?.takeIf { it.isNotBlank() }
+            ?: label?.takeIf { it.isNotBlank() }
+            ?: name
+
+    val statusLabel: String
+        get() = runtimeStatus?.takeIf { it.isNotBlank() }
+            ?: if (isEnabled) "enabled" else "disabled"
+}
 
 // ── Memory (/api/memory) ────────────────────────────────────────────────────
 
@@ -168,18 +304,23 @@ data class PluginSummary(
 data class MemoryStatusResponse(
     val active: String = "",
     val providers: List<MemoryProviderSummary> = emptyList(),
-    @SerialName("builtin_files") val builtinFiles: Map<String, Long> = emptyMap(),
+    @SerialName("builtin_files") val builtinFiles: Map<String, Long?> = emptyMap(),
 )
 
 @Serializable
 data class MemoryProviderSummary(
-    val name: String,
+    val name: String = "",
     @SerialName("display_name") val displayName: String? = null,
     val description: String = "",
-    val ready: Boolean = false,
+    val status: String? = null,
+    val ready: Boolean? = null,
     val available: Boolean = true,
     val configured: Boolean = false,
-)
+    val missing: Boolean = false,
+) {
+    val isReady: Boolean
+        get() = ready ?: (available && configured && !missing)
+}
 
 @Serializable
 data class MemoryProviderSelectRequest(
@@ -361,3 +502,37 @@ data class SessionDeleteResponse(
     val id: String = "",
     val deleted: Boolean = false,
 )
+
+// ── Session History Listing (/api/sessions) ─────────────────────────────────
+
+@Serializable
+data class SessionListItem(
+    val id: String,
+    val title: String? = null,
+    val preview: String? = null,
+    val model: String? = null,
+    val source: String? = null,
+    val profile: String? = null,
+    @SerialName("started_at") val startedAt: Double? = null,
+    @SerialName("last_active") val lastActive: Double? = null,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("is_active") @Serializable(with = LenientBooleanSerializer::class) val isActive: Boolean = false,
+    @Serializable(with = LenientBooleanSerializer::class) val pinned: Boolean = false,
+    @Serializable(with = LenientBooleanSerializer::class) val archived: Boolean = false,
+    @Serializable(with = LenientBooleanSerializer::class) val hidden: Boolean = false,
+    @Serializable(with = LenientBooleanSerializer::class) val unread: Boolean = false,
+    @SerialName("_lineage_root_id") val lineageRootId: String? = null,
+)
+
+@Serializable
+data class SessionListResponse(
+    val sessions: List<SessionListItem> = emptyList(),
+    val data: List<SessionListItem> = emptyList(),
+    val total: Int = 0,
+    val limit: Int = 25,
+    val offset: Int = 0,
+) {
+    /** Unified list supporting both dashboard (`sessions`) and OpenAI/API (`data`) shapes. */
+    val items: List<SessionListItem>
+        get() = if (sessions.isNotEmpty()) sessions else data
+}

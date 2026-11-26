@@ -307,6 +307,57 @@ class TrackAChatAndModelPickerTest {
     }
 
     @Test
+    fun sidebarHidesEmptyLocalDraftSessionsUntilAMessageIsSent() {
+        val server = ServerEntity(serverId = "srv-1", serverName = "homelab", deviceId = "dev-1")
+        val sessions = listOf(
+            SessionEntity(
+                serverId = "srv-1",
+                profileName = "default",
+                sessionId = "local-empty-1",
+                storedSessionId = "local-empty-1",
+                title = "New Chat",
+                preview = "",
+                messageCount = 0,
+                startedAt = 2000L,
+                lastActiveAt = 2000L,
+            ),
+            SessionEntity(
+                serverId = "srv-1",
+                profileName = "default",
+                sessionId = "srv-real-1",
+                storedSessionId = "srv-real-1",
+                title = "Real Server Chat",
+                preview = "Here are your cron jobs",
+                messageCount = 2,
+                startedAt = 1000L,
+                lastActiveAt = 1000L,
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme {
+                SessionAndBotRosterContent(
+                    activeServer = server,
+                    profiles = emptyList(),
+                    activeProfileName = "default",
+                    sessions = sessions,
+                    activeSessionId = null,
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    onNewChat = {},
+                    onSelectSession = {},
+                    onOpenBotChat = {},
+                    onOpenPairing = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Real Server Chat").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_session_row_local-empty-1").assertDoesNotExist()
+    }
+
+    @Test
     fun sidebarArchiveDeleteAndInChatMenuCompressUsageModalWorkEndToEnd() {
         var archivedPair: Pair<String, Boolean>? = null
         var deletedId: String? = null

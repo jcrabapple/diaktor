@@ -98,6 +98,8 @@ class HermesShellViewModel(
     private var profilesJob: Job? = null
     private var pendingRequestsJob: Job? = null
     private var lastEndpointKind: EndpointKind? = null
+    @Volatile
+    private var inEphemeralNewChat: Boolean = false
 
     init {
         observeGateway()
@@ -147,6 +149,7 @@ class HermesShellViewModel(
                 }
                 if (conn is ConnectionState.Connected) {
                     refreshProfilesAndFlushOutbox(conn.serverId)
+                    refreshRecentSessionsForActiveProfile()
                     refreshActiveModelInfo()
                 } else {
                     subscribedServerSessions.clear()
@@ -390,18 +393,26 @@ class HermesShellViewModel(
     private fun attachSessionObservers(serverId: String, profileName: String) {
         sessionsJob?.cancel()
         sessionsJob = viewModelScope.launch {
+            runCatching {
+                store.database.sessionDao().deleteEmptyLocalSessions(serverId, profileName)
+            }
             store.database.sessionDao().observeSessions(serverId, profileName).collect { sessions ->
                 val currentId = _uiState.value.activeSessionId
-                val resolvedId = if (currentId != null && sessions.any { it.sessionId == currentId }) {
-                    currentId
-                } else {
-                    sessions.firstOrNull()?.sessionId
+                val resolvedId = when {
+                    inEphemeralNewChat -> null
+                    currentId != null && sessions.any { it.sessionId == currentId } -> currentId
+                    else -> sessions.firstOrNull { !it.isArchived }?.sessionId
                 }
+                val switched = resolvedId != currentId
                 _uiState.update { it.copy(sessions = sessions, activeSessionId = resolvedId) }
                 if (resolvedId != null) {
-                    observeTimelineFor(SessionKey(serverId, profileName, resolvedId))
+                    if (switched || timelineJob == null) {
+                        observeTimelineFor(SessionKey(serverId, profileName, resolvedId))
+                        hydrateServerSessionHistoryIfConnected(serverId, profileName, resolvedId)
+                    }
                 } else {
                     timelineJob?.cancel()
+                    timelineJob = null
                     _uiState.update { it.copy(timeline = emptyList()) }
                 }
             }
@@ -728,22 +739,28 @@ class HermesShellViewModel(
         viewModelScope.launch {
             val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
             val profileName = state.activeProfileName
-            var sessionId = state.activeSessionId ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
             val isConnected = _uiState.value.connectionState is ConnectionState.Connected
+            inEphemeralNewChat = false
+
+            var sessionId: String
+            val existingSid = state.activeSessionId
             if (isConnected) {
                 val attached = runCatching {
                     ensureServerSessionAttached(
                         serverId = serverId,
                         profileName = profileName,
-                        localOrServerSessionId = sessionId,
+                        localOrServerSessionId = existingSid ?: "local-new",
                         titleHint = text.take(48),
+                        forceCreateNew = existingSid == null,
                     )
                 }.getOrNull()
-                if (attached != null && attached != sessionId) {
-                    sessionId = attached
-                    _uiState.update { it.copy(activeSessionId = attached) }
-                    observeTimelineFor(SessionKey(serverId, profileName, attached))
-                }
+                sessionId = attached ?: existingSid ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
+            } else {
+                sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
+            }
+            if (sessionId != existingSid) {
+                _uiState.update { it.copy(activeSessionId = sessionId) }
+                observeTimelineFor(SessionKey(serverId, profileName, sessionId))
             }
             val key = SessionKey(serverId, profileName, sessionId)
             val submissionId = "sub-${UUID.randomUUID()}"
@@ -825,28 +842,108 @@ class HermesShellViewModel(
         }
     }
 
+    /**
+     * Opens a fresh blank chat WITHOUT persisting an empty row in the sidebar.
+     * The conversation is created and added to the sidebar only when the first message is sent.
+     */
     fun createNewChat(carryDraft: String? = null) {
+        inEphemeralNewChat = true
+        timelineJob?.cancel()
+        timelineJob = null
+        _uiState.update {
+            it.copy(
+                activeSessionId = null,
+                timeline = emptyList(),
+                isGenerating = false,
+                goneSessionRescue = null,
+                activeWorkspaceDestination = null,
+                composerDraft = carryDraft ?: "",
+                contextUsedTokens = 0L,
+                sessionUsage = SessionUsageSnapshot(
+                    sessionId = null,
+                    model = it.activeModelLabel,
+                    provider = it.activeProviderName,
+                    contextMaxTokens = it.contextMaxTokens,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Pulls up to the 25 most recent conversations from the Hermes server for the active profile
+     * and merges them into Room so the sidebar reflects real server history.
+     */
+    fun refreshRecentSessionsForActiveProfile(limit: Int = 25) {
         viewModelScope.launch {
-            val state = _uiState.value
-            val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
-            val profileName = state.activeProfileName
-            val newId = createNewSessionInternal(serverId, profileName, title = "New Chat")
-            _uiState.update {
-                it.copy(
-                    activeSessionId = newId,
-                    goneSessionRescue = null,
-                    activeWorkspaceDestination = null,
-                    composerDraft = carryDraft ?: it.composerDraft,
-                    contextUsedTokens = 0L,
-                    sessionUsage = SessionUsageSnapshot(
-                        sessionId = newId,
-                        model = it.activeModelLabel,
-                        provider = it.activeProviderName,
-                        contextMaxTokens = it.contextMaxTokens,
-                    ),
+            val ctx = activeEndpointContext() ?: return@launch
+            val profileName = ctx.profile
+            runCatching {
+                restClient.listSessions(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    limit = limit,
+                    profile = profileName,
+                    archived = "include",
+                    excludeSources = "cron",
+                    allowInsecureLan = ctx.allowInsecureLan,
                 )
+            }.onSuccess { resp ->
+                val sessionDao = store.database.sessionDao()
+                // Ensure profile exists so foreign key constraint on sessions is satisfied.
+                if (store.database.profileDao().getProfile(ctx.serverId, profileName) == null) {
+                    store.upsertProfile(
+                        ProfileEntity(
+                            serverId = ctx.serverId,
+                            name = profileName,
+                            displayName = profileName,
+                            isDefault = profileName == "default",
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
+                }
+                for (row in resp.items) {
+                    if (row.id.isBlank()) continue
+                    val existing = sessionDao.getSession(ctx.serverId, profileName, row.id)
+                    val startedMs = row.startedAt?.let { if (it > 1e12) it.toLong() else (it * 1000.0).toLong() }
+                        ?: existing?.startedAt ?: 0L
+                    val lastActiveMs = row.lastActive?.let { if (it > 1e12) it.toLong() else (it * 1000.0).toLong() }
+                        ?: startedMs.takeIf { it > 0L } ?: existing?.lastActiveAt ?: System.currentTimeMillis()
+                    val resolvedTitle = row.title?.trim()?.takeIf { it.isNotBlank() }
+                        ?: existing?.title?.takeIf { it.isNotBlank() }
+                        ?: row.preview?.trim()?.take(48)?.takeIf { it.isNotBlank() }
+                        ?: "Untitled Chat"
+                    store.upsertSession(
+                        SessionEntity(
+                            serverId = ctx.serverId,
+                            profileName = profileName,
+                            sessionId = row.id,
+                            storedSessionId = row.id,
+                            lineageRootId = row.lineageRootId ?: existing?.lineageRootId,
+                            title = resolvedTitle,
+                            preview = row.preview?.trim() ?: existing?.preview.orEmpty(),
+                            model = row.model ?: existing?.model,
+                            source = row.source ?: existing?.source,
+                            isCanonicalBotChat = existing?.isCanonicalBotChat == true ||
+                                resolvedTitle.equals(CanonicalBotRosterResolver.CANONICAL_BOT_CHAT_TITLE, ignoreCase = true),
+                            isRunning = row.isActive,
+                            isArchived = row.archived,
+                            isHidden = row.hidden,
+                            isPinned = row.pinned,
+                            unread = row.unread,
+                            messageCount = maxOf(row.messageCount, existing?.messageCount ?: 0),
+                            revision = existing?.revision ?: 0,
+                            executionGeneration = existing?.executionGeneration ?: 0,
+                            authorityEpoch = existing?.authorityEpoch ?: 0,
+                            replayEpoch = existing?.replayEpoch,
+                            lastSeq = existing?.lastSeq ?: 0L,
+                            startedAt = startedMs,
+                            lastActiveAt = lastActiveMs,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorSessions", "listSessions($profileName) failed: ${err.message}")
             }
-            observeTimelineFor(SessionKey(serverId, profileName, newId))
         }
     }
 
@@ -1151,6 +1248,7 @@ class HermesShellViewModel(
         val current = _uiState.value
         val serverId = current.activeServer?.serverId ?: return
         val profileName = current.activeProfileName
+        inEphemeralNewChat = false
         current.activeSessionId?.let { prevId ->
             if (current.composerDraft.isNotBlank()) {
                 perSessionDrafts[prevId] = current.composerDraft
@@ -1185,6 +1283,7 @@ class HermesShellViewModel(
     fun openCanonicalBotChat(profile: ProfileEntity) {
         viewModelScope.launch {
             val prevState = _uiState.value
+            inEphemeralNewChat = false
             prevState.activeSessionId?.let { prevId ->
                 if (prevState.composerDraft.isNotBlank()) {
                     perSessionDrafts[prevId] = prevState.composerDraft
@@ -1198,18 +1297,17 @@ class HermesShellViewModel(
                 profileName = profile.name,
                 canonicalHint = profile.canonicalBotSessionId,
                 sessions = allProfileSessions,
-            ) ?: createNewSessionInternal(
-                serverId = serverId,
-                profileName = profile.name,
-                title = CanonicalBotRosterResolver.CANONICAL_BOT_CHAT_TITLE,
-                isCanonicalBotChat = true,
             )
-            val restoredDraft = perSessionDrafts[resolvedBotId].orEmpty()
+            val restoredDraft = resolvedBotId?.let { perSessionDrafts[it] }.orEmpty()
+            if (resolvedBotId == null) {
+                inEphemeralNewChat = true
+            }
 
             _uiState.update {
                 it.copy(
                     activeProfileName = profile.name,
                     activeSessionId = resolvedBotId,
+                    timeline = if (resolvedBotId == null) emptyList() else it.timeline,
                     activeModelLabel = profile.model?.takeIf { m -> m.isNotBlank() } ?: it.activeModelLabel,
                     activeProviderName = profile.provider?.takeIf { p -> p.isNotBlank() } ?: it.activeProviderName,
                     modelOverrideActive = false,
@@ -1219,8 +1317,11 @@ class HermesShellViewModel(
                 )
             }
             attachSessionObservers(serverId, profile.name)
-            observeTimelineFor(SessionKey(serverId, profile.name, resolvedBotId))
-            hydrateServerSessionHistoryIfConnected(serverId, profile.name, resolvedBotId)
+            if (resolvedBotId != null) {
+                observeTimelineFor(SessionKey(serverId, profile.name, resolvedBotId))
+                hydrateServerSessionHistoryIfConnected(serverId, profile.name, resolvedBotId)
+            }
+            refreshRecentSessionsForActiveProfile()
             refreshActiveModelInfo()
         }
     }
@@ -1509,13 +1610,21 @@ class HermesShellViewModel(
     fun refreshCronJobs() {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
-            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true)) }
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true, statusBanner = null)) }
             runCatching {
                 restClient.getCronJobs(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
             }.onSuccess { jobs ->
-                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(cronJobs = jobs, isLoading = false)) }
-            }.onFailure {
-                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = false)) }
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(cronJobs = jobs, isLoading = false, statusBanner = null)) }
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorControlPlane", "getCronJobs failed: ${err.message}", err)
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            isLoading = false,
+                            statusBanner = "Cron jobs error: ${err.message.orEmpty().take(90)}",
+                        )
+                    )
+                }
             }
         }
     }
@@ -1526,27 +1635,101 @@ class HermesShellViewModel(
             runCatching {
                 restClient.triggerCronJobAction(ctx.serverId, ctx.endpoint, jobId, action, ctx.profile, ctx.allowInsecureLan)
             }.onSuccess { refreshCronJobs() }
+                .onFailure { err ->
+                    android.util.Log.w("DiaktorControlPlane", "triggerCronAction($jobId, $action) failed: ${err.message}")
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Cron action failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
     fun refreshSkillsMcpPlugins() {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
-            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true)) }
-            val skills = runCatching { restClient.getSkills(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
-            val mcp = runCatching { restClient.getMcpServers(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
-            val hub = runCatching { restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true, statusBanner = null)) }
+            val errors = mutableListOf<String>()
+            val skills = runCatching {
+                restClient.getSkills(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorControlPlane", "getSkills failed: ${err.message}", err)
+                errors += "Skills: ${err.message.orEmpty().take(50)}"
+            }.getOrNull()
+            val mcp = runCatching {
+                restClient.getMcpServers(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorControlPlane", "getMcpServers failed: ${err.message}", err)
+                errors += "MCP: ${err.message.orEmpty().take(50)}"
+            }.getOrNull()
+            val hub = runCatching {
+                restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorControlPlane", "getPluginsHub failed: ${err.message}", err)
+                errors += "Plugins: ${err.message.orEmpty().take(50)}"
+            }.getOrNull()
             _uiState.update { st ->
-                val mergedPlugins = hub?.let { (it.agentPlugins + it.plugins).distinctBy { p -> p.name } }
+                val mergedPlugins = hub?.let {
+                    (it.plugins + it.agentPlugins + it.orphanDashboardPlugins)
+                        .filter { p -> p.name.isNotBlank() }
+                        .distinctBy { p -> p.name }
+                }
                 st.copy(
                     controlPlane = st.controlPlane.copy(
                         skills = skills ?: st.controlPlane.skills,
                         mcpServers = mcp?.servers ?: st.controlPlane.mcpServers,
                         plugins = mergedPlugins ?: st.controlPlane.plugins,
                         isLoading = false,
+                        statusBanner = errors.takeIf { it.isNotEmpty() }?.joinToString(" · "),
                     )
                 )
             }
+        }
+    }
+
+    fun openSkillDetail(name: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update {
+                it.copy(
+                    controlPlane = it.controlPlane.copy(
+                        selectedSkillName = name,
+                        selectedSkillContent = null,
+                        isLoadingSkillContent = true,
+                    )
+                )
+            }
+            runCatching {
+                restClient.getSkillContent(ctx.serverId, ctx.endpoint, name, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            selectedSkillName = resp.name.ifBlank { name },
+                            selectedSkillContent = resp.content,
+                            isLoadingSkillContent = false,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            selectedSkillContent = "Could not load SKILL.md: ${err.message.orEmpty()}",
+                            isLoadingSkillContent = false,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissSkillDetail() {
+        _uiState.update {
+            it.copy(
+                controlPlane = it.controlPlane.copy(
+                    selectedSkillName = null,
+                    selectedSkillContent = null,
+                    isLoadingSkillContent = false,
+                )
+            )
         }
     }
 
@@ -1583,7 +1766,11 @@ class HermesShellViewModel(
             _uiState.update { st ->
                 st.copy(
                     controlPlane = st.controlPlane.copy(
-                        statusBanner = if (res?.ok == true) "MCP '$name' OK (${res.toolCount ?: 0} tools)" else "MCP '$name' test failed",
+                        statusBanner = if (res?.ok == true) {
+                            "MCP '$name' OK (${res.effectiveToolCount} tools)"
+                        } else {
+                            "MCP '$name' test failed${res?.error?.let { ": $it" }.orEmpty()}"
+                        },
                     )
                 )
             }
@@ -1601,8 +1788,30 @@ class HermesShellViewModel(
     fun refreshMemoryStatus() {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
-            runCatching { restClient.getMemoryStatus(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }
-                .onSuccess { mem -> _uiState.update { it.copy(controlPlane = it.controlPlane.copy(memoryStatus = mem)) } }
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true, statusBanner = null)) }
+            val errors = mutableListOf<String>()
+            val mem = runCatching {
+                restClient.getMemoryStatus(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorControlPlane", "getMemoryStatus failed: ${err.message}", err)
+                errors += "Memory: ${err.message.orEmpty().take(60)}"
+            }.getOrNull()
+            val graph = runCatching {
+                restClient.getStarmapGraph(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            }.onFailure { err ->
+                android.util.Log.w("DiaktorControlPlane", "getStarmapGraph(memory) failed: ${err.message}", err)
+            }.getOrNull()
+            _uiState.update { st ->
+                st.copy(
+                    controlPlane = st.controlPlane.copy(
+                        memoryStatus = mem ?: st.controlPlane.memoryStatus,
+                        memoryCards = graph?.memory ?: st.controlPlane.memoryCards,
+                        starmap = graph ?: st.controlPlane.starmap,
+                        isLoading = false,
+                        statusBanner = errors.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+                    )
+                )
+            }
         }
     }
 
@@ -1699,12 +1908,28 @@ class HermesShellViewModel(
     private suspend fun activeEndpointContext(): EndpointCallContext? {
         val state = _uiState.value
         val server = state.activeServer ?: return null
-        val ep = store.database.serverDao().getEndpoints(server.serverId).firstOrNull() ?: return null
+        val savedEndpoints = store.database.serverDao().getEndpoints(server.serverId)
+        val connectedEndpoint = (state.connectionState as? ConnectionState.Connected)?.endpoint
+        if (connectedEndpoint != null) {
+            val matchingSaved = savedEndpoints.firstOrNull {
+                it.url.trimEnd('/').equals(connectedEndpoint.url.trimEnd('/'), ignoreCase = true)
+            }
+            val allowLan = matchingSaved?.allowInsecureLan
+                ?: savedEndpoints.any { it.allowInsecureLan }
+                ?: connectedEndpoint.url.startsWith("http://", ignoreCase = true)
+            return EndpointCallContext(
+                serverId = server.serverId,
+                endpoint = connectedEndpoint,
+                profile = state.activeProfileName,
+                allowInsecureLan = allowLan,
+            )
+        }
+        val ep = savedEndpoints.firstOrNull() ?: return null
         return EndpointCallContext(
             serverId = server.serverId,
             endpoint = EndpointDescriptor(ep.url, EndpointKind(ep.kind), ep.spkiSha256),
             profile = state.activeProfileName,
-            allowInsecureLan = ep.allowInsecureLan,
+            allowInsecureLan = ep.allowInsecureLan || ep.url.startsWith("http://", ignoreCase = true),
         )
     }
 

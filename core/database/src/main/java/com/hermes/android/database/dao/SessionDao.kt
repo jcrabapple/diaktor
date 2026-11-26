@@ -192,6 +192,18 @@ interface SessionDao {
     @Query(
         """
         DELETE FROM sessions
+        WHERE serverId = :serverId
+          AND profileName = :profileName
+          AND sessionId LIKE 'local-%'
+          AND messageCount = 0
+          AND TRIM(preview) = ''
+        """
+    )
+    suspend fun deleteEmptyLocalSessions(serverId: String, profileName: String): Int
+
+    @Query(
+        """
+        DELETE FROM sessions
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
     )

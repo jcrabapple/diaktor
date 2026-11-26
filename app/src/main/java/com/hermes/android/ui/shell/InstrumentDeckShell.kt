@@ -205,6 +205,9 @@ fun InstrumentDeckShell(
     onDismissUsageModal: (() -> Unit)? = null,
     onRefreshUsageModal: (() -> Unit)? = null,
     onDismissChatActionBanner: (() -> Unit)? = null,
+    onDrawerOpened: (() -> Unit)? = null,
+    onOpenSkillDetail: ((String) -> Unit)? = null,
+    onDismissSkillDetail: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -295,6 +298,7 @@ fun InstrumentDeckShell(
                     isTablet = isTablet,
                     state = state,
                     onProfileClick = {
+                        onDrawerOpened?.invoke()
                         if (isTablet) {
                             sidebarExpanded = !sidebarExpanded
                         } else {
@@ -442,6 +446,7 @@ fun InstrumentDeckShell(
                             CronJobsScreen(
                                 jobs = state.controlPlane.cronJobs,
                                 isLoading = state.controlPlane.isLoading,
+                                statusBanner = state.controlPlane.statusBanner,
                                 onRefresh = onRefreshCron,
                                 onCronAction = onCronAction,
                                 onBack = { onNavigateWorkspace(null) },
@@ -454,9 +459,15 @@ fun InstrumentDeckShell(
                                 mcpServers = state.controlPlane.mcpServers,
                                 plugins = state.controlPlane.plugins,
                                 isLoading = state.controlPlane.isLoading,
+                                statusBanner = state.controlPlane.statusBanner,
+                                selectedSkillName = state.controlPlane.selectedSkillName,
+                                selectedSkillContent = state.controlPlane.selectedSkillContent,
+                                isLoadingSkillContent = state.controlPlane.isLoadingSkillContent,
                                 onRefresh = onRefreshSkillsMcp,
                                 onToggleSkill = onToggleSkill,
                                 onLockSkill = onLockSkill,
+                                onOpenSkillDetail = onOpenSkillDetail,
+                                onDismissSkillDetail = onDismissSkillDetail,
                                 onToggleMcp = onToggleMcp,
                                 onTestMcp = onTestMcp,
                                 onTogglePlugin = onTogglePlugin,
@@ -467,6 +478,9 @@ fun InstrumentDeckShell(
                         state.activeWorkspaceDestination == WorkspaceDestination.MEMORY -> {
                             MemoryScreen(
                                 status = state.controlPlane.memoryStatus,
+                                memoryCards = state.controlPlane.memoryCards,
+                                isLoading = state.controlPlane.isLoading,
+                                statusBanner = state.controlPlane.statusBanner,
                                 onRefresh = onRefreshMemory,
                                 onSelectProvider = onSelectMemoryProvider,
                                 onResetMemory = onResetMemory,

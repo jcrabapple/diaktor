@@ -3,23 +3,30 @@ package com.hermes.android.ui.controlplane
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -27,12 +34,15 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -41,6 +51,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.CronJobSummary
@@ -61,9 +74,11 @@ import com.hermes.android.protocol.model.PluginSummary
 import com.hermes.android.protocol.model.SkillSummary
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.model.StarmapGraphResponse
+import com.hermes.android.protocol.model.StarmapMemoryCard
 import com.hermes.android.protocol.model.UsageAnalyticsResponse
 import com.hermes.android.protocol.model.WebhooksListResponse
 import com.hermes.android.push.FlavorPushTransport
+import com.hermes.android.ui.chat.MarkdownContent
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.BuiltinSkins
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -78,6 +93,10 @@ data class ControlPlaneUiState(
     val mcpServers: List<McpServerSummary> = emptyList(),
     val plugins: List<PluginSummary> = emptyList(),
     val memoryStatus: MemoryStatusResponse = MemoryStatusResponse(),
+    val memoryCards: List<StarmapMemoryCard> = emptyList(),
+    val selectedSkillName: String? = null,
+    val selectedSkillContent: String? = null,
+    val isLoadingSkillContent: Boolean = false,
     val messagingPlatforms: List<MessagingPlatformSummary> = emptyList(),
     val webhooks: WebhooksListResponse = WebhooksListResponse(),
     val analytics: UsageAnalyticsResponse = UsageAnalyticsResponse(),
@@ -172,6 +191,7 @@ private fun ControlPlaneTopBar(
 fun CronJobsScreen(
     jobs: List<CronJobSummary>,
     isLoading: Boolean,
+    statusBanner: String? = null,
     onRefresh: () -> Unit,
     onCronAction: (jobId: String, action: String) -> Unit,
     onBack: () -> Unit,
@@ -183,52 +203,142 @@ fun CronJobsScreen(
     val filtered = remember(jobs, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) jobs else jobs.filter {
-            it.name.lowercase().contains(q) || it.schedule.lowercase().contains(q) || it.prompt.lowercase().contains(q)
+            it.name.lowercase().contains(q) ||
+                it.displaySchedule.lowercase().contains(q) ||
+                it.prompt.lowercase().contains(q)
         }
     }
 
     Column(modifier = modifier.fillMaxSize().background(cs.background).testTag("cron_screen")) {
         ControlPlaneTopBar(
-            title = "Cron Jobs",
+            title = "Scheduled Jobs",
             searchQuery = query,
             onSearchChange = { query = it },
             onRefresh = onRefresh,
             onBack = onBack,
             testTagPrefix = "cron",
         )
+        if (!statusBanner.isNullOrBlank()) {
+            ControlPlaneStatusBanner(statusBanner)
+        }
+        if (isLoading && jobs.isEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         if (filtered.isEmpty()) {
             EmptySurfaceNote(if (isLoading) "Loading scheduled jobs…" else "No scheduled cron jobs found.")
         } else {
-            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 items(filtered, key = { it.id.ifBlank { it.name } }) { job ->
-                    val isPaused = job.paused || !job.enabled || job.state.equals("paused", ignoreCase = true)
-                    Column(
+                    val isPaused = job.isPausedEffective
+                    val hasError = !job.lastError.isNullOrBlank()
+                    val statusColor = when {
+                        hasError -> cs.error
+                        isPaused -> cs.onSurfaceVariant
+                        else -> hermesColors.ok
+                    }
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, if (hasError) cs.error.copy(alpha = 0.5f) else cs.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("cron_row_${job.id}"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Text(
                                     text = job.name.ifBlank { job.id },
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = cs.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                Surface(
+                                    color = statusColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(statusColor),
+                                        )
+                                        Text(
+                                            text = if (isPaused) "Paused" else job.effectiveStatus.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusColor,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Human schedule + optional raw cron expression
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "${job.schedule.ifBlank { "manual" }} · ${job.lastStatus ?: job.state}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (job.lastError.isNullOrBlank()) cs.onSurfaceVariant else cs.error,
+                                    text = job.displaySchedule.ifBlank { "Manual schedule" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurface,
+                                )
+                                val metaParts = buildList {
+                                    job.rawScheduleExpr?.let { add(it) }
+                                    job.effectiveNextRun?.let { add("Next: ${it.take(16).replace('T', ' ')}") }
+                                    job.profile?.takeIf { it.isNotBlank() }?.let { add("Profile: $it") }
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            if (job.prompt.isNotBlank()) {
+                                Text(
+                                    text = job.prompt,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+
+                            if (!job.lastError.isNullOrBlank()) {
+                                Text(
+                                    text = "Last error: ${job.lastError}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.error,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End,
+                            ) {
                                 IconButton(
                                     onClick = { onCronAction(job.id, "trigger") },
                                     modifier = Modifier
@@ -250,17 +360,7 @@ fun CronJobsScreen(
                                 )
                             }
                         }
-                        if (job.prompt.isNotBlank()) {
-                            Text(
-                                text = job.prompt,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
-                    HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                 }
             }
         }
@@ -269,15 +369,22 @@ fun CronJobsScreen(
 
 // ── 2. Skills, MCP & Plugins ────────────────────────────────────────────────
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SkillsMcpPluginsScreen(
     skills: List<SkillSummary>,
     mcpServers: List<McpServerSummary>,
     plugins: List<PluginSummary>,
     isLoading: Boolean,
+    statusBanner: String? = null,
+    selectedSkillName: String? = null,
+    selectedSkillContent: String? = null,
+    isLoadingSkillContent: Boolean = false,
     onRefresh: () -> Unit,
     onToggleSkill: (name: String, enabled: Boolean) -> Unit,
     onLockSkill: (name: String, locked: Boolean) -> Unit,
+    onOpenSkillDetail: ((name: String) -> Unit)? = null,
+    onDismissSkillDetail: (() -> Unit)? = null,
     onToggleMcp: (name: String, enabled: Boolean) -> Unit,
     onTestMcp: (name: String) -> Unit,
     onTogglePlugin: (name: String, enabled: Boolean) -> Unit,
@@ -285,9 +392,14 @@ fun SkillsMcpPluginsScreen(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
     var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedCategory by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
     val tabs = listOf("Skills (${skills.size})", "MCP (${mcpServers.size})", "Plugins (${plugins.size})")
+    val categories = remember(skills) {
+        listOf("All") + skills.map { it.category.ifBlank { "general" } }.distinct().sorted()
+    }
 
     Column(modifier = modifier.fillMaxSize().background(cs.background).testTag("skills_mcp_screen")) {
         ControlPlaneTopBar(
@@ -298,6 +410,12 @@ fun SkillsMcpPluginsScreen(
             onBack = onBack,
             testTagPrefix = "skills_mcp",
         )
+        if (!statusBanner.isNullOrBlank()) {
+            ControlPlaneStatusBanner(statusBanner)
+        }
+        if (isLoading && skills.isEmpty() && mcpServers.isEmpty() && plugins.isEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -320,54 +438,108 @@ fun SkillsMcpPluginsScreen(
         val q = query.trim().lowercase()
         when (selectedTab) {
             0 -> {
-                val filtered = skills.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }
+                if (categories.size > 2) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (cat in categories) {
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = { Text(cat, maxLines = 1) },
+                            )
+                        }
+                    }
+                }
+                val filtered = skills.filter { skill ->
+                    val catOk = selectedCategory == "All" || skill.category.ifBlank { "general" } == selectedCategory
+                    val qOk = q.isEmpty() ||
+                        skill.name.lowercase().contains(q) ||
+                        skill.description.lowercase().contains(q) ||
+                        skill.category.lowercase().contains(q)
+                    catOk && qOk
+                }
                 if (filtered.isEmpty()) {
                     EmptySurfaceNote(if (isLoading) "Loading skills…" else "No skills found.")
                 } else {
-                    LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         items(filtered, key = { it.name }) { skill ->
-                            Row(
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .then(
+                                        if (onOpenSkillDetail != null) {
+                                            Modifier.clickable { onOpenSkillDetail(skill.name) }
+                                        } else Modifier
+                                    )
                                     .testTag("skill_row_${skill.name}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = skill.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = cs.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${skill.category} · ${skill.provenance} · ${skill.usage} uses",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onLockSkill(skill.name, !skill.locked) },
+                                Column(
                                     modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("skill_lock_${skill.name}"),
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (skill.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                                        contentDescription = if (skill.locked) "Unlock ${skill.name}" else "Lock ${skill.name}",
-                                        tint = if (skill.locked) cs.primary else cs.onSurfaceVariant,
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = skill.name,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${skill.category.ifBlank { "general" }} · ${skill.effectiveSource} · ${skill.usage} uses",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onLockSkill(skill.name, !skill.locked) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("skill_lock_${skill.name}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (skill.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                                                contentDescription = if (skill.locked) "Unlock ${skill.name}" else "Lock ${skill.name}",
+                                                tint = if (skill.locked) cs.primary else cs.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = skill.enabled,
+                                            onCheckedChange = { onToggleSkill(skill.name, it) },
+                                            modifier = Modifier.testTag("skill_toggle_${skill.name}"),
+                                        )
+                                    }
+                                    if (skill.description.isNotBlank()) {
+                                        Text(
+                                            text = skill.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                                Switch(
-                                    checked = skill.enabled,
-                                    onCheckedChange = { onToggleSkill(skill.name, it) },
-                                    modifier = Modifier.testTag("skill_toggle_${skill.name}"),
-                                )
                             }
-                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                         }
                     }
                 }
@@ -377,90 +549,236 @@ fun SkillsMcpPluginsScreen(
                 if (filtered.isEmpty()) {
                     EmptySurfaceNote(if (isLoading) "Loading MCP servers…" else "No MCP servers configured.")
                 } else {
-                    LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         items(filtered, key = { it.name }) { server ->
-                            Row(
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                                     .testTag("mcp_row_${server.name}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = server.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = cs.onSurface,
-                                    )
-                                    Text(
-                                        text = "${server.transport.uppercase()} · ${server.url ?: server.command ?: "configured"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { onTestMcp(server.name) },
+                                Column(
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("mcp_test_${server.name}"),
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("Test")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = server.name,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Surface(
+                                                    color = cs.surfaceContainerHighest,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                ) {
+                                                    Text(
+                                                        text = server.transport.uppercase(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = cs.primary,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            val subtitle = buildList {
+                                                add(server.url ?: server.command ?: "configured")
+                                                server.toolCount?.let { add("$it tools") }
+                                                if (server.isPluginOwned) add("plugin: ${server.plugin ?: "managed"}")
+                                            }.joinToString(" · ")
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onTestMcp(server.name) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("mcp_test_${server.name}"),
+                                        ) {
+                                            Text("Test")
+                                        }
+                                        Switch(
+                                            checked = server.enabled,
+                                            onCheckedChange = { onToggleMcp(server.name, it) },
+                                            modifier = Modifier.testTag("mcp_toggle_${server.name}"),
+                                        )
+                                    }
+                                    server.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                                        Text(
+                                            text = errMsg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.error,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                                Switch(
-                                    checked = server.enabled,
-                                    onCheckedChange = { onToggleMcp(server.name, it) },
-                                    modifier = Modifier.testTag("mcp_toggle_${server.name}"),
-                                )
                             }
-                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                         }
                     }
                 }
             }
             else -> {
-                val filtered = plugins.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                val filtered = plugins.filter {
+                    q.isEmpty() ||
+                        it.name.lowercase().contains(q) ||
+                        it.effectiveTitle.lowercase().contains(q) ||
+                        it.description.lowercase().contains(q)
+                }
                 if (filtered.isEmpty()) {
                     EmptySurfaceNote(if (isLoading) "Loading plugins…" else "No agent or dashboard plugins installed.")
                 } else {
-                    LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         items(filtered, key = { it.name }) { plugin ->
-                            Row(
+                            val enabled = plugin.isEnabled
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                                     .testTag("plugin_row_${plugin.name}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = plugin.displayName?.takeIf { it.isNotBlank() } ?: plugin.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = cs.onSurface,
-                                    )
-                                    Text(
-                                        text = plugin.description.ifBlank { plugin.version ?: "Plugin" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = plugin.effectiveTitle,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                plugin.version?.takeIf { it.isNotBlank() }?.let { ver ->
+                                                    Text(
+                                                        text = "v$ver",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = cs.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                val statusColor = if (enabled) hermesColors.ok else cs.onSurfaceVariant
+                                                Text(
+                                                    text = plugin.statusLabel.replaceFirstChar { it.uppercase() },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = statusColor,
+                                                )
+                                                plugin.source?.takeIf { it.isNotBlank() }?.let { src ->
+                                                    Text(
+                                                        text = "· $src",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = cs.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Switch(
+                                            checked = enabled,
+                                            onCheckedChange = { onTogglePlugin(plugin.name, it) },
+                                            modifier = Modifier.testTag("plugin_toggle_${plugin.name}"),
+                                        )
+                                    }
+                                    if (plugin.description.isNotBlank()) {
+                                        Text(
+                                            text = plugin.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                                Switch(
-                                    checked = plugin.enabled,
-                                    onCheckedChange = { onTogglePlugin(plugin.name, it) },
-                                    modifier = Modifier.testTag("plugin_toggle_${plugin.name}"),
-                                )
                             }
-                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (selectedSkillName != null && onDismissSkillDetail != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismissSkillDetail,
+            sheetState = sheetState,
+            containerColor = cs.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            modifier = Modifier.testTag("skill_detail_sheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = selectedSkillName,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                )
+                if (isLoadingSkillContent) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        Text("Loading SKILL.md…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                } else {
+                    MarkdownContent(
+                        text = selectedSkillContent.orEmpty().ifBlank { "No SKILL.md content available." },
+                        onCopyCode = {},
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -471,6 +789,9 @@ fun SkillsMcpPluginsScreen(
 @Composable
 fun MemoryScreen(
     status: MemoryStatusResponse,
+    memoryCards: List<StarmapMemoryCard> = emptyList(),
+    isLoading: Boolean = false,
+    statusBanner: String? = null,
     onRefresh: () -> Unit,
     onSelectProvider: (String) -> Unit,
     onResetMemory: (target: String) -> Unit,
@@ -478,7 +799,20 @@ fun MemoryScreen(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
     var confirmReset by remember { mutableStateOf(false) }
+    var fileFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = MEMORY.md, 2 = USER.md
+    var expandedCardKey by remember { mutableStateOf<String?>(null) }
+
+    val memFileCount = remember(memoryCards) { memoryCards.count { it.source.equals("memory", ignoreCase = true) } }
+    val userFileCount = remember(memoryCards) { memoryCards.count { !it.source.equals("memory", ignoreCase = true) } }
+    val visibleCards = remember(memoryCards, fileFilter) {
+        when (fileFilter) {
+            1 -> memoryCards.filter { it.source.equals("memory", ignoreCase = true) }
+            2 -> memoryCards.filter { !it.source.equals("memory", ignoreCase = true) }
+            else -> memoryCards
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize().background(cs.background).testTag("memory_screen")) {
         ControlPlaneTopBar(
@@ -487,37 +821,189 @@ fun MemoryScreen(
             onBack = onBack,
             testTagPrefix = "memory",
         )
+        if (!statusBanner.isNullOrBlank()) {
+            ControlPlaneStatusBanner(statusBanner)
+        }
+        if (isLoading && memoryCards.isEmpty() && status.providers.isEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "builtin_files") {
-                Surface(
-                    color = cs.surfaceContainer,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                val memBytes = status.builtinFiles["memory"] ?: 0L
+                val userBytes = status.builtinFiles["user"] ?: 0L
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("BUILTIN MEMORY FILES", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("BUILTIN MEMORY FILES", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                        val memBytes = status.builtinFiles["memory"] ?: 0L
-                        val userBytes = status.builtinFiles["user"] ?: 0L
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, if (fileFilter == 1) cs.primary else cs.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { fileFilter = if (fileFilter == 1) 0 else 1 },
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "MEMORY.md",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                    )
+                                }
+                                Text(
+                                    text = "${formatBytes(memBytes)} · $memFileCount entries",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, if (fileFilter == 2) cs.primary else cs.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { fileFilter = if (fileFilter == 2) 0 else 2 },
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        tint = hermesColors.ok,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "USER.md",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                    )
+                                }
+                                Text(
+                                    text = "${formatBytes(userBytes)} · $userFileCount entries",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Active provider: ${status.active.ifBlank { "builtin (MEMORY.md & USER.md)" }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
+                    )
+                }
+            }
+
+            if (memoryCards.isNotEmpty()) {
+                item(key = "memory_entries_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = "MEMORY.md: ${formatBytes(memBytes)}  ·  USER.md: ${formatBytes(userBytes)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurface,
+                            text = when (fileFilter) {
+                                1 -> "MEMORY.md ENTRIES ($memFileCount)"
+                                2 -> "USER.md ENTRIES ($userFileCount)"
+                                else -> "SAVED MEMORIES (${memoryCards.size})"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
                         )
-                        Text(
-                            text = "Active provider: ${status.active.ifBlank { "builtin" }}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.primary,
-                        )
+                        if (fileFilter != 0) {
+                            Text(
+                                text = "Show all",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                                modifier = Modifier.clickable { fileFilter = 0 },
+                            )
+                        }
+                    }
+                }
+
+                items(visibleCards, key = { "${it.source}:${it.fingerprint}:${it.title}" }) { card ->
+                    val cardKey = "${card.source}:${card.fingerprint}:${card.title}"
+                    val isExpanded = expandedCardKey == cardKey
+                    val fileBadge = if (card.source.equals("memory", ignoreCase = true)) "MEMORY.md" else "USER.md"
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { expandedCardKey = if (isExpanded) null else cardKey }
+                            .testTag("memory_entry_${card.fingerprint.ifBlank { card.title }}"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = card.title.ifBlank { fileBadge },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface,
+                                    maxLines = if (isExpanded) 4 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    color = cs.surfaceContainerHighest,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text(
+                                        text = fileBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (card.body.isNotBlank()) {
+                                Text(
+                                    text = card.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = if (isExpanded) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -528,15 +1014,16 @@ fun MemoryScreen(
 
             items(status.providers, key = { it.name }) { provider ->
                 val isActive = status.active.equals(provider.name, ignoreCase = true)
+                val ready = provider.isReady
                 Surface(
                     color = if (isActive) cs.primaryContainer else cs.surfaceContainer,
-                    shape = MaterialTheme.shapes.medium,
+                    shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, if (isActive) cs.primary else cs.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                        .clickable(enabled = provider.ready) { onSelectProvider(provider.name) }
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = ready) { onSelectProvider(provider.name) }
                         .testTag("memory_provider_${provider.name}"),
                 ) {
                     Row(
@@ -544,14 +1031,27 @@ fun MemoryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = provider.displayName?.takeIf { it.isNotBlank() } ?: provider.name,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (isActive) cs.onPrimaryContainer else cs.onSurface,
                             )
+                            if (provider.description.isNotBlank()) {
+                                Text(
+                                    text = provider.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isActive) cs.onPrimaryContainer.copy(alpha = 0.85f) else cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Text(
-                                text = if (provider.ready) "Ready" else "Not configured",
+                                text = when {
+                                    ready -> "Ready"
+                                    provider.available -> "Available (not configured)"
+                                    else -> "Not installed"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isActive) cs.onPrimaryContainer else cs.onSurfaceVariant,
                             )
@@ -1104,6 +1604,26 @@ fun SearchableSettingsScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+}
+
+@Composable
+private fun ControlPlaneStatusBanner(message: String) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.secondaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("control_plane_status_banner"),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

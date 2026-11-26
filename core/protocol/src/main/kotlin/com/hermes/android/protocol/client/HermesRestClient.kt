@@ -39,7 +39,9 @@ import com.hermes.android.protocol.model.SkillLockRequest
 import com.hermes.android.protocol.model.SkillSummary
 import com.hermes.android.protocol.model.SessionDeleteResponse
 import com.hermes.android.protocol.model.SessionDetailResponse
+import com.hermes.android.protocol.model.SessionListResponse
 import com.hermes.android.protocol.model.SessionPatchRequest
+import com.hermes.android.protocol.model.SkillContentResponse
 import com.hermes.android.protocol.model.SkillToggleRequest
 import com.hermes.android.protocol.model.StarmapGraphResponse
 import com.hermes.android.protocol.model.UsageAnalyticsResponse
@@ -650,7 +652,20 @@ class HermesRestClient(
         path = "/api/cron/jobs",
         query = listOf("profile" to (profile?.takeIf { it.isNotBlank() } ?: "all")),
         allowInsecureLan = allowInsecureLan,
-    ) { HermesJson.decodeFromString(ListSerializer(CronJobSummary.serializer()), it) }
+    ) { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[")) {
+            HermesJson.decodeFromString(ListSerializer(CronJobSummary.serializer()), trimmed)
+        } else {
+            val root = HermesJson.parseToJsonElement(trimmed) as? kotlinx.serialization.json.JsonObject
+            val arr = root?.get("jobs") ?: root?.get("data")
+            if (arr != null) {
+                HermesJson.decodeFromJsonElement(ListSerializer(CronJobSummary.serializer()), arr)
+            } else {
+                emptyList()
+            }
+        }
+    }
 
     suspend fun triggerCronJobAction(
         serverId: String,
@@ -683,7 +698,37 @@ class HermesRestClient(
         path = "/api/skills",
         query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
         allowInsecureLan = allowInsecureLan,
-    ) { HermesJson.decodeFromString(ListSerializer(SkillSummary.serializer()), it) }
+    ) { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[")) {
+            HermesJson.decodeFromString(ListSerializer(SkillSummary.serializer()), trimmed)
+        } else {
+            val root = HermesJson.parseToJsonElement(trimmed) as? kotlinx.serialization.json.JsonObject
+            val arr = root?.get("skills") ?: root?.get("data")
+            if (arr != null) {
+                HermesJson.decodeFromJsonElement(ListSerializer(SkillSummary.serializer()), arr)
+            } else {
+                emptyList()
+            }
+        }
+    }
+
+    suspend fun getSkillContent(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SkillContentResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/skills/content",
+        query = buildList {
+            add("name" to name)
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(SkillContentResponse.serializer(), it) }
 
     suspend fun toggleSkill(
         serverId: String,
@@ -788,13 +833,32 @@ class HermesRestClient(
         endpoint: EndpointDescriptor,
         profile: String? = null,
         allowInsecureLan: Boolean = false,
-    ): PluginHubResponse = authenticatedGet(
-        serverId = serverId,
-        endpoint = endpoint,
-        path = "/api/dashboard/plugins/hub",
-        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
-        allowInsecureLan = allowInsecureLan,
-    ) { HermesJson.decodeFromString(PluginHubResponse.serializer(), it) }
+    ): PluginHubResponse = try {
+        authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/dashboard/plugins/hub",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(PluginHubResponse.serializer(), it) }
+    } catch (hubErr: Exception) {
+        // Fallback to `/api/dashboard/plugins` (plain list) if hub is unavailable on this host.
+        val list = authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/dashboard/plugins",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("[")) {
+                HermesJson.decodeFromString(ListSerializer(com.hermes.android.protocol.model.PluginSummary.serializer()), trimmed)
+            } else {
+                HermesJson.decodeFromString(PluginHubResponse.serializer(), trimmed).plugins
+            }
+        }
+        PluginHubResponse(plugins = list)
+    }
 
     suspend fun setPluginEnabled(
         serverId: String,
@@ -962,6 +1026,28 @@ class HermesRestClient(
         query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
         allowInsecureLan = allowInsecureLan,
     ) { HermesJson.decodeFromString(ModelOptionsResponse.serializer(), it) }
+
+    suspend fun listSessions(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        limit: Int = 25,
+        profile: String? = null,
+        archived: String = "include",
+        excludeSources: String? = "cron",
+        allowInsecureLan: Boolean = false,
+    ): SessionListResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/sessions",
+        query = buildList {
+            add("limit" to limit.coerceIn(1, 100).toString())
+            add("order" to "recent")
+            add("archived" to archived)
+            if (!excludeSources.isNullOrBlank()) add("exclude_sources" to excludeSources)
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(SessionListResponse.serializer(), it) }
 
     suspend fun getSessionDetail(
         serverId: String,

@@ -145,7 +145,7 @@ class Wave5BControlPlaneAndPushTest {
                 activeWorkspaceDestination = WorkspaceDestination.CRON,
                 controlPlane = ControlPlaneUiState(
                     cronJobs = listOf(
-                        CronJobSummary(id = "job-1", name = "Nightly Backup", schedule = "0 3 * * *", prompt = "Verify backups", enabled = true)
+                        CronJobSummary(id = "job-1", name = "Nightly Backup", scheduleDisplay = "0 3 * * *", prompt = "Verify backups", enabled = true)
                     ),
                     skills = listOf(SkillSummary(name = "feedecho-dev", category = "dev", enabled = true, locked = false, usage = 9)),
                     mcpServers = listOf(McpServerSummary(name = "github", transport = "http", url = "https://mcp.example.com", enabled = true)),
@@ -155,6 +155,7 @@ class Wave5BControlPlaneAndPushTest {
                         providers = listOf(MemoryProviderSummary(name = "builtin", displayName = "Builtin Markdown", ready = true)),
                         builtinFiles = mapOf("memory" to 2048L, "user" to 512L),
                     ),
+                    memoryCards = sampleGraph.memory,
                     messagingPlatforms = listOf(MessagingPlatformSummary(id = "telegram", name = "Telegram", configured = true, connected = true)),
                     webhooks = WebhooksListResponse(
                         enabled = true,
@@ -200,8 +201,9 @@ class Wave5BControlPlaneAndPushTest {
         composeRule.onNodeWithTag("skills_mcp_tab_2").performClick()
         composeRule.onNodeWithTag("plugin_row_voice-bridge").assertIsDisplayed()
 
-        // Memory
+        // Memory (files, entries, and providers)
         state = state.copy(activeWorkspaceDestination = WorkspaceDestination.MEMORY)
+        composeRule.onNodeWithTag("memory_entry_abc123").assertIsDisplayed()
         composeRule.onNodeWithTag("memory_provider_builtin").assertIsDisplayed()
 
         // Connectors & Webhooks

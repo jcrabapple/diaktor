@@ -216,6 +216,9 @@ class MainActivity : ComponentActivity() {
                     onDismissUsageModal = shellViewModel::dismissUsageModal,
                     onRefreshUsageModal = shellViewModel::refreshSessionUsage,
                     onDismissChatActionBanner = shellViewModel::dismissChatActionBanner,
+                    onDrawerOpened = { shellViewModel.refreshRecentSessionsForActiveProfile() },
+                    onOpenSkillDetail = shellViewModel::openSkillDetail,
+                    onDismissSkillDetail = shellViewModel::dismissSkillDetail,
                 )
             }
         }

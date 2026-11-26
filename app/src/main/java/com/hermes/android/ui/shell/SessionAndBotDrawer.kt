@@ -137,12 +137,17 @@ fun SessionAndBotRosterContent(
         else -> cs.error
     }
 
+    val visibleSessions = remember(sessions) {
+        sessions.filterNot { s ->
+            s.sessionId.startsWith("local-") && s.messageCount == 0 && s.preview.isBlank()
+        }
+    }
     val totalNeedsYou = profiles.sumOf { it.openRequestCount }
-    val runningSessionsCount = sessions.count { !it.isArchived && it.isRunning }
-    val archivedSessionsCount = sessions.count { it.isArchived }
+    val runningSessionsCount = visibleSessions.count { !it.isArchived && it.isRunning }
+    val archivedSessionsCount = visibleSessions.count { it.isArchived }
 
-    val filteredSessions = remember(sessions, searchQuery, sessionFilter) {
-        sessions.filter { session ->
+    val filteredSessions = remember(visibleSessions, searchQuery, sessionFilter) {
+        visibleSessions.filter { session ->
             val matchesQuery = searchQuery.isBlank() ||
                 session.title.contains(searchQuery, ignoreCase = true) ||
                 session.preview.contains(searchQuery, ignoreCase = true)
