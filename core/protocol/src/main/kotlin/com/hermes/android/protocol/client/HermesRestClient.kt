@@ -3,8 +3,11 @@ package com.hermes.android.protocol.client
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.auth.AuthException
 import com.hermes.android.protocol.auth.DeviceCredentialStore
+import com.hermes.android.protocol.model.AuthProvidersResponse
 import com.hermes.android.protocol.model.CronActionResponse
 import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.protocol.model.DashboardPasswordLoginRequest
+import com.hermes.android.protocol.model.DashboardPasswordLoginResponse
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.GeminiLiveTokenRequest
 import com.hermes.android.protocol.model.GeminiLiveTokenResponse
@@ -20,8 +23,11 @@ import com.hermes.android.protocol.model.MessagingPlatformsResponse
 import com.hermes.android.protocol.model.MobileDeviceRevokeResponse
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
+import com.hermes.android.protocol.model.MobilePasswordPairRequest
 import com.hermes.android.protocol.model.MobilePushRegisterRequest
 import com.hermes.android.protocol.model.MobilePushRegisterResponse
+import com.hermes.android.protocol.model.NativeTokenExchangeRequest
+import com.hermes.android.protocol.model.NativeTokenExchangeResponse
 import com.hermes.android.protocol.model.PluginHubResponse
 import com.hermes.android.protocol.model.SkillLockRequest
 import com.hermes.android.protocol.model.SkillSummary
@@ -135,6 +141,210 @@ class HermesRestClient(
                 PairOutcome.Failure(statusCode = null, message = SecretRedactor.redact(e.message ?: "Pairing request failed"))
             }
         }
+    }
+
+    /**
+     * Authenticates using the Hermes dashboard username & password.
+     *
+     * 1. Attempts `POST /api/auth/pair/password` first (mints a long-lived revocable mobile device token
+     *    `hm_dev_...` on mobile-enabled Hermes hosts).
+     * 2. If the host returns HTTP 404/405 (stock Hermes dashboard/webapp without `/api/auth/pair/password`),
+     *    automatically runs the standard RFC 8252 native password login flow:
+     *    `GET /api/auth/providers` -> `GET /auth/native/authorize` -> `POST /auth/password-login` -> `POST /auth/native/token`.
+     */
+    suspend fun loginWithPassword(
+        endpoint: EndpointDescriptor,
+        username: String,
+        password: String,
+        deviceName: String,
+        appVersion: String = "2.2",
+        allowInsecureLan: Boolean = false,
+    ): PairOutcome {
+        LanSecurityPolicy.validate(
+            endpoint = endpoint,
+            allowInsecureLan = allowInsecureLan,
+            allowLoopbackCleartext = allowLoopbackCleartext,
+        )
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            try {
+                val origin = cleanOrigin(endpoint.url)
+                val pairReq = MobilePasswordPairRequest(
+                    username = username.trim(),
+                    password = password,
+                    deviceName = deviceName.trim().ifBlank { "Android Device" },
+                    appVersion = appVersion,
+                )
+                val directResp = client.post("$origin/api/auth/pair/password") {
+                    contentType(ContentType.Application.Json)
+                    setBody(pairReq)
+                }
+                val directCode = directResp.status.value
+                if (directCode in 300..399) {
+                    return@withScopedHttpClient PairOutcome.Failure(directCode, "Redirect refused ($directCode)")
+                }
+                val directBody = directResp.bodyAsText()
+                when (directCode) {
+                    in 200..299 -> {
+                        val decoded = HermesJson.decodeFromString(MobilePairResponse.serializer(), directBody)
+                        return@withScopedHttpClient PairOutcome.Success(decoded)
+                    }
+                    401 -> return@withScopedHttpClient PairOutcome.InvalidOrExpiredCode("Invalid username or password.")
+                    429 -> {
+                        val retryAfter = directResp.headers[HttpHeaders.RetryAfter]
+                            ?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 60
+                        return@withScopedHttpClient PairOutcome.RateLimited(
+                            retryAfterSeconds = retryAfter,
+                            message = "Too many login attempts. Retry in ${retryAfter}s.",
+                        )
+                    }
+                    404, 405 -> {
+                        // Fall through to stock Hermes RFC 8252 native password flow.
+                    }
+                    else -> {
+                        return@withScopedHttpClient PairOutcome.Failure(directCode, SecretRedactor.redact(directBody))
+                    }
+                }
+
+                loginViaStockNativePasswordFlow(
+                    client = client,
+                    origin = origin,
+                    endpoint = endpoint,
+                    username = username.trim(),
+                    password = password,
+                )
+            } catch (e: SecurityPolicyException) {
+                throw e
+            } catch (e: Exception) {
+                PairOutcome.Failure(statusCode = null, message = SecretRedactor.redact(e.message ?: "Login request failed"))
+            }
+        }
+    }
+
+    private suspend fun loginViaStockNativePasswordFlow(
+        client: HttpClient,
+        origin: String,
+        endpoint: EndpointDescriptor,
+        username: String,
+        password: String,
+    ): PairOutcome {
+        // Step 1: Discover password-capable provider (default "basic")
+        val providerName = runCatching {
+            val provResp = client.get("$origin/api/auth/providers")
+            if (provResp.status.isSuccess()) {
+                val decoded = HermesJson.decodeFromString(AuthProvidersResponse.serializer(), provResp.bodyAsText())
+                decoded.providers.firstOrNull { it.supportsPassword }?.name
+            } else {
+                null
+            }
+        }.getOrNull() ?: "basic"
+
+        // Step 2: Generate PKCE S256 verifier/challenge + state
+        val rng = java.security.SecureRandom()
+        val verifierBytes = ByteArray(32).also { rng.nextBytes(it) }
+        val stateBytes = ByteArray(16).also { rng.nextBytes(it) }
+        val b64 = java.util.Base64.getUrlEncoder().withoutPadding()
+        val codeVerifier = b64.encodeToString(verifierBytes)
+        val challengeDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(codeVerifier.toByteArray(Charsets.US_ASCII))
+        val codeChallenge = b64.encodeToString(challengeDigest)
+        val state = b64.encodeToString(stateBytes)
+        val loopbackRedirectUri = "http://127.0.0.1:1/hermes-android-cb"
+
+        // Step 3: Start native authorize flow -> receive PKCE broker cookie (302 -> /login)
+        val authResp = client.get("$origin/auth/native/authorize") {
+            parameter("provider", providerName)
+            parameter("code_challenge", codeChallenge)
+            parameter("code_challenge_method", "S256")
+            parameter("redirect_uri", loopbackRedirectUri)
+            parameter("state", state)
+        }
+        val authStatus = authResp.status.value
+        if (authStatus == 404) {
+            return PairOutcome.Failure(404, "Dashboard username/password login is not enabled on this host.")
+        }
+        if (authStatus !in 200..399) {
+            return PairOutcome.Failure(authStatus, SecretRedactor.redact(authResp.bodyAsText()))
+        }
+        val cookieHeader = authResp.headers.getAll(HttpHeaders.SetCookie)
+            .orEmpty()
+            .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { '=' in it } }
+            .joinToString("; ")
+        if (cookieHeader.isBlank()) {
+            return PairOutcome.Failure(authStatus, "Host did not issue a native login state cookie.")
+        }
+
+        // Step 4: Submit username + password with the PKCE broker cookie
+        val loginResp = client.post("$origin/auth/password-login") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Cookie, cookieHeader)
+            setBody(
+                DashboardPasswordLoginRequest(
+                    provider = providerName,
+                    username = username,
+                    password = password,
+                )
+            )
+        }
+        val loginCode = loginResp.status.value
+        val loginBody = loginResp.bodyAsText()
+        when (loginCode) {
+            401 -> return PairOutcome.InvalidOrExpiredCode("Invalid username or password.")
+            429 -> {
+                val retryAfter = loginResp.headers[HttpHeaders.RetryAfter]
+                    ?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 60
+                return PairOutcome.RateLimited(retryAfter, "Too many login attempts. Retry in ${retryAfter}s.")
+            }
+            !in 200..299 -> return PairOutcome.Failure(loginCode, SecretRedactor.redact(loginBody))
+        }
+
+        val parsedLogin = HermesJson.decodeFromString(DashboardPasswordLoginResponse.serializer(), loginBody)
+        val nextUri = runCatching { java.net.URI(parsedLogin.next) }.getOrNull()
+        val queryParams = nextUri?.rawQuery.orEmpty().split('&').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null else {
+                java.net.URLDecoder.decode(part.substring(0, idx), "UTF-8") to
+                    java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+            }
+        }.toMap()
+        val gwCode = queryParams["code"].orEmpty()
+        val returnedState = queryParams["state"].orEmpty()
+        if (gwCode.isBlank() || returnedState != state) {
+            return PairOutcome.Failure(null, "Native login state verification failed.")
+        }
+
+        // Step 5: Exchange authorization code + PKCE verifier for bearer token
+        val tokenResp = client.post("$origin/auth/native/token") {
+            contentType(ContentType.Application.Json)
+            setBody(NativeTokenExchangeRequest(code = gwCode, codeVerifier = codeVerifier))
+        }
+        val tokenStatus = tokenResp.status.value
+        val tokenBody = tokenResp.bodyAsText()
+        if (!tokenResp.status.isSuccess()) {
+            return PairOutcome.Failure(tokenStatus, SecretRedactor.redact(tokenBody))
+        }
+        val tokenPayload = HermesJson.decodeFromString(NativeTokenExchangeResponse.serializer(), tokenBody)
+        if (tokenPayload.accessToken.isBlank()) {
+            return PairOutcome.Failure(null, "Host returned an empty access token.")
+        }
+
+        val hostUri = runCatching { java.net.URI(origin) }.getOrNull()
+        val hostLabel = hostUri?.host?.takeIf { it.isNotBlank() } ?: "Hermes Host"
+        val originDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(origin.lowercase().toByteArray(Charsets.UTF_8))
+            .take(16)
+            .joinToString("") { "%02x".format(it) }
+
+        return PairOutcome.Success(
+            MobilePairResponse(
+                serverId = originDigest,
+                serverName = hostLabel,
+                deviceId = "native_${originDigest.take(12)}",
+                bearerToken = tokenPayload.accessToken,
+                defaultProfile = "default",
+                profileScope = "host",
+                endpoints = listOf(endpoint),
+            )
+        )
     }
 
     suspend fun mintWsTicket(
@@ -783,6 +993,7 @@ class HermesRestClient(
         )
         val ktor = HttpClient(OkHttp) {
             expectSuccess = false
+            followRedirects = false
             install(ContentNegotiation) {
                 json(HermesJson)
             }

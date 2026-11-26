@@ -31,10 +31,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -76,6 +82,7 @@ import kotlinx.coroutines.launch
 enum class PairingMode {
     SCAN_QR,
     MANUAL_ENTRY,
+    PASSWORD_LOGIN,
 }
 
 enum class CleartextClassification {
@@ -113,6 +120,7 @@ fun classifyPairingUrl(rawUrl: String): CleartextClassification {
 fun PairingScreen(
     onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
     onDone: () -> Unit,
+    onLoginWithPassword: (suspend (url: String, username: String, password: String, deviceName: String, allowLan: Boolean) -> PairOutcome)? = null,
     initialMode: PairingMode = PairingMode.MANUAL_ENTRY,
     modifier: Modifier = Modifier,
 ) {
@@ -123,6 +131,9 @@ fun PairingScreen(
     var mode by remember { mutableStateOf(initialMode) }
     var hostUrl by remember { mutableStateOf("") }
     var pairCode by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var deviceName by remember { mutableStateOf(Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Device") }
     var allowInsecureLan by remember { mutableStateOf(false) }
     var spkiPin by remember { mutableStateOf<String?>(null) }
@@ -161,6 +172,33 @@ fun PairingScreen(
                 is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Invalid or expired pair code."
                 is PairOutcome.RateLimited -> errorMessage =
                     "Too many pairing attempts. Retry in ${outcome.retryAfterSeconds}s."
+                is PairOutcome.Failure -> errorMessage = outcome.message
+            }
+        }
+    }
+
+    fun executePasswordLogin(
+        url: String,
+        user: String,
+        pass: String,
+        devName: String,
+        insecureLan: Boolean,
+    ) {
+        val handler = onLoginWithPassword ?: return
+        if (pairingInFlight) return
+        pairingInFlight = true
+        errorMessage = null
+        scope.launch {
+            val outcome = handler(url, user, pass, devName, insecureLan)
+            pairingInFlight = false
+            when (outcome) {
+                is PairOutcome.Success -> {
+                    password = ""
+                    pairedSuccess = outcome.response
+                }
+                is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Invalid username or password."
+                is PairOutcome.RateLimited -> errorMessage =
+                    "Too many login attempts. Retry in ${outcome.retryAfterSeconds}s."
                 is PairOutcome.Failure -> errorMessage = outcome.message
             }
         }
@@ -218,7 +256,7 @@ fun PairingScreen(
     ) {
         Text("Connect to Hermes Host", style = MaterialTheme.typography.headlineSmall, color = cs.onBackground)
         Text(
-            text = "Run hermes mobile pair on your host to display a QR code or pair code.",
+            text = "Scan a QR code, enter a pair code, or sign in with your dashboard username and password.",
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant,
         )
@@ -271,32 +309,49 @@ fun PairingScreen(
             return
         }
 
-        // Mode Switcher (48dp height)
+        // Mode Switcher (48dp height, 3-segment: Scan QR | Pair Code | Login)
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             SegmentedButton(
                 selected = mode == PairingMode.SCAN_QR,
                 onClick = {
                     mode = PairingMode.SCAN_QR
+                    errorMessage = null
                     if (!cameraGranted) {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                     }
                 },
-                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                shape = SegmentedButtonDefaults.itemShape(0, 3),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("pairing_tab_qr"),
             ) {
-                Text("Scan QR")
+                Text("Scan QR", maxLines = 1)
             }
             SegmentedButton(
                 selected = mode == PairingMode.MANUAL_ENTRY,
-                onClick = { mode = PairingMode.MANUAL_ENTRY },
-                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                onClick = {
+                    mode = PairingMode.MANUAL_ENTRY
+                    errorMessage = null
+                },
+                shape = SegmentedButtonDefaults.itemShape(1, 3),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("pairing_tab_manual"),
             ) {
-                Text("Manual Entry")
+                Text("Pair Code", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = mode == PairingMode.PASSWORD_LOGIN,
+                onClick = {
+                    mode = PairingMode.PASSWORD_LOGIN
+                    errorMessage = null
+                },
+                shape = SegmentedButtonDefaults.itemShape(2, 3),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("pairing_tab_login"),
+            ) {
+                Text("Login", maxLines = 1)
             }
         }
 
@@ -358,9 +413,15 @@ fun PairingScreen(
                 }
             }
         } else {
+            val isPasswordMode = mode == PairingMode.PASSWORD_LOGIN
             val urlClass = classifyPairingUrl(hostUrl)
+            val credentialsReady = if (isPasswordMode) {
+                username.isNotBlank() && password.isNotBlank() && onLoginWithPassword != null
+            } else {
+                pairCode.isNotBlank()
+            }
             val canSubmit = hostUrl.isNotBlank() &&
-                pairCode.isNotBlank() &&
+                credentialsReady &&
                 !pairingInFlight &&
                 when (urlClass) {
                     CleartextClassification.HTTPS_OR_EMPTY -> true
@@ -417,20 +478,70 @@ fun PairingScreen(
                 CleartextClassification.HTTPS_OR_EMPTY -> Unit
             }
 
-            OutlinedTextField(
-                value = pairCode,
-                onValueChange = {
-                    pairCode = it.uppercase()
-                    errorMessage = null
-                },
-                label = { Text("Pair Code") },
-                placeholder = { Text("ABCD-EFGH") },
-                textStyle = MaterialTheme.typography.bodySmall,
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pairing_code_input"),
-            )
+            if (isPasswordMode) {
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = {
+                        username = it
+                        errorMessage = null
+                    },
+                    label = { Text("Dashboard Username") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Email,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pairing_username_input"),
+                )
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        errorMessage = null
+                    },
+                    label = { Text("Dashboard Password") },
+                    singleLine = true,
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { passwordVisible = !passwordVisible },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("pairing_password_visibility_toggle"),
+                        ) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pairing_password_input"),
+                )
+            } else {
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = {
+                        pairCode = it.uppercase()
+                        errorMessage = null
+                    },
+                    label = { Text("Pair Code") },
+                    placeholder = { Text("ABCD-EFGH") },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pairing_code_input"),
+                )
+            }
 
             OutlinedTextField(
                 value = deviceName,
@@ -453,13 +564,24 @@ fun PairingScreen(
 
             Button(
                 onClick = {
-                    executePair(
-                        url = hostUrl,
-                        code = pairCode,
-                        devName = deviceName,
-                        spki = spkiPin,
-                        insecureLan = urlClass == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP && allowInsecureLan,
-                    )
+                    val insecureLan = urlClass == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP && allowInsecureLan
+                    if (isPasswordMode) {
+                        executePasswordLogin(
+                            url = hostUrl,
+                            user = username,
+                            pass = password,
+                            devName = deviceName,
+                            insecureLan = insecureLan,
+                        )
+                    } else {
+                        executePair(
+                            url = hostUrl,
+                            code = pairCode,
+                            devName = deviceName,
+                            spki = spkiPin,
+                            insecureLan = insecureLan,
+                        )
+                    }
                 },
                 enabled = canSubmit,
                 modifier = Modifier
@@ -470,7 +592,7 @@ fun PairingScreen(
                 if (pairingInFlight) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.height(20.dp))
                 } else {
-                    Text("Pair Device")
+                    Text(if (isPasswordMode) "Sign In" else "Pair Device")
                 }
             }
         }

@@ -133,6 +133,9 @@ fun InstrumentDeckShell(
     onSelectThemePolarity: (ThemePolarity) -> Unit,
     onSelectPreviewSkin: (SkinPayload) -> Unit,
     onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
+    onLoginWithPassword: suspend (url: String, username: String, password: String, deviceName: String, allowLan: Boolean) -> PairOutcome = { _, _, _, _, _ ->
+        PairOutcome.Failure(null, "Password login unavailable")
+    },
     onClosePairing: () -> Unit,
     onSelectCompletion: (CompletionItem) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
@@ -326,6 +329,7 @@ fun InstrumentDeckShell(
                         state.showPairingScreen || state.activeWorkspaceDestination == WorkspaceDestination.PAIRING -> {
                             PairingScreen(
                                 onPairHost = onPairHost,
+                                onLoginWithPassword = onLoginWithPassword,
                                 onDone = onClosePairing,
                                 modifier = contentModifier,
                             )

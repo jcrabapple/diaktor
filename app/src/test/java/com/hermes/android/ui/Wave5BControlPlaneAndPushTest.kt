@@ -252,6 +252,44 @@ class Wave5BControlPlaneAndPushTest {
     }
 
     @Test
+    fun pairingScreenSupportsDashboardUsernameAndPasswordLoginWithCleartextGuardrail() {
+        var submittedLogin: Triple<String, String, String>? = null
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                Box(modifier = Modifier.width(360.dp).height(760.dp)) {
+                    com.hermes.android.ui.pairing.PairingScreen(
+                        onPairHost = { _, _, _, _, _ -> PairOutcome.Failure(null, "unused") },
+                        onLoginWithPassword = { url, user, pass, _, _ ->
+                            submittedLogin = Triple(url, user, pass)
+                            PairOutcome.Success(
+                                com.hermes.android.protocol.model.MobilePairResponse(
+                                    serverId = "0123456789abcdef0123456789abcdef",
+                                    serverName = "hermes-home",
+                                    deviceId = "dev_112233445566",
+                                    bearerToken = "hm_dev_112233445566_tok",
+                                    defaultProfile = "default",
+                                    profileScope = "host",
+                                    endpoints = emptyList(),
+                                )
+                            )
+                        },
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("pairing_tab_login").performClick()
+        composeRule.onNodeWithTag("pairing_host_url_input").performTextInput("https://hermes.tailnet.ts.net")
+        composeRule.onNodeWithTag("pairing_username_input").performTextInput("jason")
+        composeRule.onNodeWithTag("pairing_password_input").performTextInput("secret-pass")
+        composeRule.onNodeWithTag("pairing_submit_button").performClick()
+
+        assertEquals(Triple("https://hermes.tailnet.ts.net", "jason", "secret-pass"), submittedLogin)
+        composeRule.onNodeWithTag("pairing_success_card").assertIsDisplayed()
+    }
+
+    @Test
     fun mainActivityColdStartsWithoutUninitializedViewModelCrash() {
         val controller = Robolectric.buildActivity(com.hermes.android.MainActivity::class.java).setup()
         assertTrue(!controller.get().isFinishing)

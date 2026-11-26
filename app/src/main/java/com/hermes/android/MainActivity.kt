@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectPreviewSkin = shellViewModel::previewSkin,
                     onPairHost = shellViewModel::pairHost,
+                    onLoginWithPassword = shellViewModel::loginWithPassword,
                     onClosePairing = {
                         shellViewModel.setPairingVisible(false)
                         shellViewModel.navigateToWorkspace(null)

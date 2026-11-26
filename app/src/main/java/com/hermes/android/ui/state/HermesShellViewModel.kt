@@ -1079,6 +1079,36 @@ class HermesShellViewModel(
         return outcome
     }
 
+    suspend fun loginWithPassword(
+        endpointUrl: String,
+        username: String,
+        password: String,
+        deviceName: String,
+        allowInsecureLan: Boolean = false,
+    ): PairOutcome {
+        val kind = when {
+            endpointUrl.contains(".ts.net", ignoreCase = true) || endpointUrl.contains("100.") -> EndpointKind.TAILSCALE
+            endpointUrl.contains("192.168.") || endpointUrl.contains("10.") || endpointUrl.contains("172.") -> EndpointKind.LAN
+            else -> EndpointKind.PUBLIC
+        }
+        val descriptor = EndpointDescriptor(
+            url = endpointUrl.trim().trimEnd('/'),
+            kind = kind,
+        )
+        val outcome = restClient.loginWithPassword(
+            endpoint = descriptor,
+            username = username.trim(),
+            password = password,
+            deviceName = deviceName.trim().ifBlank { "Android Device" },
+            appVersion = "2.2",
+            allowInsecureLan = allowInsecureLan,
+        )
+        if (outcome is PairOutcome.Success) {
+            persistPairedHost(outcome.response, descriptor, allowInsecureLan)
+        }
+        return outcome
+    }
+
     fun retryConnection() {
         val server = _uiState.value.activeServer ?: return
         viewModelScope.launch {

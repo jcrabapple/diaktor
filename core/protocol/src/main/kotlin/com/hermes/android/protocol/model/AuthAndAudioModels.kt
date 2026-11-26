@@ -21,6 +21,69 @@ data class MobilePairRequest(
         "MobilePairRequest(pairCode=${SecretRedactor.REDACTED}, deviceName=$deviceName, platform=$platform, appVersion=$appVersion)"
 }
 
+@Serializable
+data class MobilePasswordPairRequest(
+    val username: String,
+    val password: String,
+    @SerialName("device_name") val deviceName: String,
+    val platform: String = "android",
+    @SerialName("app_version") val appVersion: String,
+    val provider: String = "",
+) {
+    override fun toString(): String =
+        "MobilePasswordPairRequest(username=$username, password=${SecretRedactor.REDACTED}, deviceName=$deviceName, platform=$platform)"
+}
+
+@Serializable
+data class AuthProviderSummary(
+    val name: String,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("supports_password") val supportsPassword: Boolean = false,
+)
+
+@Serializable
+data class AuthProvidersResponse(
+    val providers: List<AuthProviderSummary> = emptyList(),
+)
+
+@Serializable
+data class DashboardPasswordLoginRequest(
+    val provider: String,
+    val username: String,
+    val password: String,
+    val next: String = "",
+) {
+    override fun toString(): String =
+        "DashboardPasswordLoginRequest(provider=$provider, username=$username, password=${SecretRedactor.REDACTED})"
+}
+
+@Serializable
+data class DashboardPasswordLoginResponse(
+    val ok: Boolean = false,
+    val next: String = "",
+)
+
+@Serializable
+data class NativeTokenExchangeRequest(
+    val code: String,
+    @SerialName("code_verifier") val codeVerifier: String,
+) {
+    override fun toString(): String =
+        "NativeTokenExchangeRequest(code=${SecretRedactor.REDACTED}, codeVerifier=${SecretRedactor.REDACTED})"
+}
+
+@Serializable
+data class NativeTokenExchangeResponse(
+    @SerialName("access_token") val accessToken: String = "",
+    @SerialName("refresh_token") val refreshToken: String = "",
+    @SerialName("token_type") val tokenType: String = "Bearer",
+    @SerialName("expires_in") val expiresIn: Int = 0,
+    val provider: String = "",
+) {
+    override fun toString(): String =
+        "NativeTokenExchangeResponse(accessToken=${SecretRedactor.REDACTED}, refreshToken=${SecretRedactor.REDACTED}, expiresIn=$expiresIn)"
+}
+
 /**
  * Forward-compatible endpoint classification (`"tailscale" | "lan" | "public"` or future kinds).
  */
