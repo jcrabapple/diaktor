@@ -4,6 +4,8 @@ import com.hermes.android.audio.bridge.HermesVoiceBridge
 import com.hermes.android.audio.chained.ChainedVoiceAudioPlayer
 import com.hermes.android.audio.chained.ChainedVoiceBackend
 import com.hermes.android.audio.chained.EnergyVadUtteranceDetector
+import com.hermes.android.audio.chained.StreamingSentenceChunker
+import com.hermes.android.audio.chained.SynthesizedAudio
 import com.hermes.android.audio.pcm.AudioCaptureSource
 import com.hermes.android.audio.pcm.AudioPlaybackSink
 import com.hermes.android.audio.pcm.BargeInFlushMetrics
@@ -17,9 +19,15 @@ import com.hermes.android.audio.wire.GeminiLiveEvent
 import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.security.SecretRedactor
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -207,6 +215,39 @@ class VoiceSessionController(
                     throw t
                 }
             }
+        }
+    }
+
+    /**
+     * Synchronously releases microphone capture, playback sinks, MediaPlayer, and AudioManager
+     * communication mode without waiting on coroutines or mutexes. Safe to call from
+     * `Service.onDestroy()` / `Service.onTaskRemoved()` / `stopVoiceForeground()`.
+     */
+    fun releaseAudioHardwareImmediate(preserveError: Boolean = false) {
+        socketReadyForAudio.set(false)
+        chainedModeActive.set(false)
+        chainedTurnBusy.set(false)
+        vadDetector.reset()
+        runCatching { chainedPlayer?.stop() }
+        runCatching { bridge.cancelAllToolCalls() }
+        runCatching { capture.stop() }
+        runCatching { playback.stop() }
+        preRollBuffer.clear()
+        runCatching { routeController.release() }
+        sessionJob?.cancel()
+        sessionJob = null
+        _state.update { current ->
+            val keepErr = preserveError && current.phase == VoicePhase.ERROR
+            current.copy(
+                phase = if (keepErr) VoicePhase.ERROR else VoicePhase.IDLE,
+                isMuted = false,
+                privacyCurtainActive = false,
+                inputRms = 0f,
+                outputRms = 0f,
+                activeTools = emptyList(),
+                startedAtMs = null,
+                errorMessage = if (keepErr) current.errorMessage else null,
+            )
         }
     }
 
@@ -527,23 +568,89 @@ class VoiceSessionController(
         try {
             _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f) }
             val transcript = backend.transcribeWav(wavBytes).trim()
-            if (transcript.isEmpty()) {
+            if (transcript.isEmpty() || !chainedModeActive.get()) {
                 return
             }
             _state.update { it.copy(userCaption = transcript, assistantCaption = "Thinking…") }
-            val reply = backend.askAgent(transcript) { partial ->
-                if (partial.isNotBlank()) {
-                    _state.update { it.copy(assistantCaption = partial) }
+
+            coroutineScope {
+                val chunker = StreamingSentenceChunker()
+                // Prefetch up to 2 sentences ahead while sentence N is playing so playback is gapless.
+                val audioQueue = Channel<Deferred<SynthesizedAudio?>>(capacity = 2)
+                var playedAny = false
+
+                fun enqueueSentences(sentences: List<String>) {
+                    for (sentence in sentences) {
+                        if (!chainedModeActive.get() || _state.value.isMuted) return
+                        val job = async(Dispatchers.IO) {
+                            runCatching { backend.synthesizeSpeech(sentence) }.getOrNull()
+                        }
+                        if (audioQueue.trySend(job).isFailure) {
+                            // Queue full — launch suspended send preserving strict ordering.
+                            launch {
+                                try {
+                                    audioQueue.send(job)
+                                } catch (_: Throwable) {
+                                    job.cancel()
+                                }
+                            }
+                        }
+                    }
                 }
-            }.trim()
-            if (reply.isEmpty()) {
-                return
+
+                // Concurrent playback consumer: speaks Sentence 1 as soon as it is ready while
+                // the LLM is still streaming Sentence 2, 3, 4…
+                val playbackJob = launch {
+                    for (deferredAudio in audioQueue) {
+                        if (!chainedModeActive.get() || _state.value.isMuted) {
+                            deferredAudio.cancel()
+                            continue
+                        }
+                        val audio = runCatching { deferredAudio.await() }.getOrNull() ?: continue
+                        if (!chainedModeActive.get() || _state.value.isMuted) break
+                        playedAny = true
+                        _state.update { current ->
+                            if (current.isMuted || current.privacyCurtainActive) {
+                                current
+                            } else {
+                                current.copy(phase = VoicePhase.SPEAKING, outputRms = 0.5f)
+                            }
+                        }
+                        chainedPlayer?.play(audio)
+                    }
+                }
+
+                try {
+                    val reply = backend.streamAgentReply(transcript) { delta, fullSoFar ->
+                        if (fullSoFar.isNotBlank()) {
+                            _state.update { it.copy(assistantCaption = fullSoFar) }
+                        }
+                        if (delta.isNotEmpty() && chainedModeActive.get() && !_state.value.isMuted) {
+                            val ready = chunker.feed(delta)
+                            if (ready.isNotEmpty()) {
+                                enqueueSentences(ready)
+                            }
+                        }
+                    }.trim()
+
+                    if (reply.isNotEmpty()) {
+                        _state.update { it.copy(assistantCaption = reply) }
+                    }
+                    if (chainedModeActive.get() && !_state.value.isMuted) {
+                        val remaining = chunker.flush()
+                        if (remaining.isNotEmpty()) {
+                            enqueueSentences(remaining)
+                        } else if (!playedAny && reply.isNotEmpty()) {
+                            enqueueSentences(listOf(reply))
+                        }
+                    }
+                } finally {
+                    audioQueue.close()
+                }
+                playbackJob.join()
             }
-            _state.update { it.copy(assistantCaption = reply, phase = VoicePhase.SPEAKING, outputRms = 0.5f) }
-            val audio = runCatching { backend.synthesizeSpeech(reply) }.getOrNull()
-            if (audio != null && chainedModeActive.get() && !_state.value.isMuted) {
-                chainedPlayer?.play(audio)
-            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             val safe = SecretRedactor.redact(t.message ?: "Voice turn failed")
             _state.update { it.copy(assistantCaption = safe) }

@@ -118,13 +118,14 @@ class AndroidAudioRouteController(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             api31Router?.release()
             api31Router = null
+            runCatching { audioManager.clearCommunicationDevice() }
         } else {
             legacyRouter?.release()
             legacyRouter = null
         }
-        previousAudioMode?.let { prev ->
-            runCatching { audioManager.mode = prev }
-        }
+        val targetMode = previousAudioMode?.takeIf { it != AudioManager.MODE_IN_COMMUNICATION }
+            ?: AudioManager.MODE_NORMAL
+        runCatching { audioManager.mode = targetMode }
         previousAudioMode = null
     }
 

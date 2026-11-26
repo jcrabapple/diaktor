@@ -5,8 +5,10 @@ import com.hermes.android.audio.bridge.VoiceBridgeSessionTarget
 import com.hermes.android.audio.chained.ChainedVoiceAudioPlayer
 import com.hermes.android.audio.chained.ChainedVoiceBackend
 import com.hermes.android.audio.chained.EnergyVadUtteranceDetector
+import com.hermes.android.audio.chained.StreamingSentenceChunker
 import com.hermes.android.audio.chained.SynthesizedAudio
 import com.hermes.android.audio.chained.pcm16kMonoToWav
+import com.hermes.android.audio.chained.stripMarkdownForSpeech
 import com.hermes.android.audio.pcm.AudioCaptureSource
 import com.hermes.android.audio.pcm.AudioPlaybackSink
 import com.hermes.android.audio.pcm.BargeInFlushMetrics
@@ -159,5 +161,151 @@ class ChainedVoiceFallbackTest {
         assertTrue(controller.state.value.isActive)
 
         controller.stopSession()
+    }
+
+    @Test
+    fun streamingSentenceChunkerSplitsSentencesAndStripsMarkdown() {
+        val chunker = StreamingSentenceChunker(minSentenceChars = 20)
+        val first = chunker.feed("Here is **bold** info with a [link](https://example.com). Next sentence ")
+        assertEquals(listOf("Here is bold info with a link."), first)
+
+        val second = chunker.feed("continues smoothly without waiting! And a trailing bit")
+        assertEquals(listOf("Next sentence continues smoothly without waiting!"), second)
+
+        val tail = chunker.flush()
+        assertEquals(listOf("And a trailing bit"), tail)
+
+        assertEquals(
+            "Hello world",
+            stripMarkdownForSpeech("<think>secret</think> **Hello** `world`"),
+        )
+    }
+
+    @Test
+    fun chainedVoiceStreamsAudioBeforeModelFinishesAndReleasesMicImmediately() = runBlocking {
+        val synthesizedSentences = mutableListOf<String>()
+        val playedTexts = mutableListOf<String>()
+        var capturedCallback: ((ByteArray, Float) -> Unit)? = null
+        var captureStoppedCount = 0
+        var routeReleasedCount = 0
+        val secondSentenceGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val firstClipPlayed = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val fakeCapture = object : AudioCaptureSource {
+            private var mutedFlag = false
+            override val isMuted: Boolean get() = mutedFlag
+            override var isRunning: Boolean = false
+            override fun setMuted(muted: Boolean) { mutedFlag = muted }
+            override fun start(scope: CoroutineScope, onPcmFrame: (ByteArray, Float) -> Unit) {
+                isRunning = true
+                capturedCallback = onPcmFrame
+            }
+            override fun stop() {
+                isRunning = false
+                captureStoppedCount++
+            }
+        }
+        val fakePlayback = object : AudioPlaybackSink {
+            override val currentGeneration: Long = 0L
+            override fun start() {}
+            override fun enqueueBase64Pcm(base64Pcm24k: String, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun writePcm(pcm24kBytes: ByteArray, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun flushBargeIn() = BargeInFlushMetrics(1L, 0L)
+            override fun stop() {}
+        }
+        val defaultRoute = AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true)
+        val fakeRoute = object : AudioRouteController {
+            override val availableRoutes: StateFlow<List<AudioRouteOption>> = MutableStateFlow(listOf(defaultRoute))
+            override val activeRoute: StateFlow<AudioRouteOption> = MutableStateFlow(defaultRoute)
+            override fun activateCommunicationMode() {}
+            override fun refreshRoutes() {}
+            override fun selectRoute(routeId: String) = true
+            override fun release() { routeReleasedCount++ }
+        }
+        val failingTokenProvider = GeminiLiveTokenProvider { _, _ ->
+            throw IllegalStateException("Gemini Live unavailable", RestApiException(405, "Method Not Allowed"))
+        }
+        val fakeGateway = object : com.hermes.android.audio.bridge.HermesVoiceGatewayAdapter {
+            override val events: Flow<GatewayEvent> = emptyFlow()
+            override suspend fun submitPrompt(params: PromptSubmitParams): PromptSubmitResult = error("unused")
+            override suspend fun appendVoiceTranscript(params: VoiceTranscriptAppendParams): VoiceTranscriptAppendResult = error("unused")
+            override suspend fun sessionStatus(sessionId: String, profile: String?): SessionStatusResult = error("unused")
+            override suspend fun interruptSession(sessionId: String, profile: String?): SessionInterruptResult = error("unused")
+            override suspend fun listSubagents(sessionId: String, profile: String?): SubagentListResult = error("unused")
+            override suspend fun listPendingApprovals(sessionId: String, profile: String?): ApprovalPendingResult = error("unused")
+        }
+        val streamingBackend = object : ChainedVoiceBackend {
+            override suspend fun transcribeWav(wavBytes: ByteArray): String = "Tell me a story."
+            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String = error("unused")
+            override suspend fun streamAgentReply(
+                transcript: String,
+                onDelta: (delta: String, fullSoFar: String) -> Unit,
+            ): String {
+                val s1 = "First sentence is ready to speak right away. "
+                onDelta(s1, s1)
+                // Hold the LLM stream open until Sentence 1 has ALREADY started playing!
+                secondSentenceGate.await()
+                val s2 = "Second sentence arrives much later."
+                onDelta(s2, s1 + s2)
+                return s1 + s2
+            }
+            override suspend fun synthesizeSpeech(text: String): SynthesizedAudio {
+                synthesizedSentences.add(text)
+                return SynthesizedAudio(text.toByteArray(Charsets.UTF_8), "audio/mpeg")
+            }
+        }
+        val fakePlayer = object : ChainedVoiceAudioPlayer {
+            override suspend fun play(audio: SynthesizedAudio) {
+                playedTexts.add(String(audio.bytes, Charsets.UTF_8))
+                if (!firstClipPlayed.isCompleted) {
+                    firstClipPlayed.complete(Unit)
+                }
+            }
+            override fun stop() {}
+        }
+
+        val controller = VoiceSessionController(
+            scope = this,
+            socket = GeminiLiveSocket(scope = this, tokenProvider = failingTokenProvider),
+            capture = fakeCapture,
+            playback = fakePlayback,
+            routeController = fakeRoute,
+            bridge = HermesVoiceBridge(fakeGateway, { VoiceBridgeSessionTarget("sess-1", "default") }),
+            chainedBackend = streamingBackend,
+            chainedPlayer = fakePlayer,
+            vadDetector = EnergyVadUtteranceDetector(onsetFramesRequired = 2, silenceFramesToFinish = 3, preRollFrames = 2),
+        )
+
+        controller.startSession()
+        val pcm = ByteArray(640) { 2 }
+        repeat(25) { capturedCallback?.invoke(pcm, 0.2f) }
+        repeat(3) { capturedCallback?.invoke(pcm, 0.005f) }
+
+        // Prove Sentence 1 ALREADY played BEFORE the model even finished generating Sentence 2!
+        kotlinx.coroutines.withTimeout(3_000L) { firstClipPlayed.await() }
+        assertEquals(listOf("First sentence is ready to speak right away."), playedTexts)
+
+        // Now release Sentence 2 and verify both played in order.
+        secondSentenceGate.complete(Unit)
+        repeat(40) {
+            if (playedTexts.size >= 2) return@repeat
+            delay(25)
+        }
+        assertEquals(
+            listOf(
+                "First sentence is ready to speak right away.",
+                "Second sentence arrives much later.",
+            ),
+            playedTexts,
+        )
+
+        // Verify synchronous immediate hardware release frees mic + audio route immediately!
+        val beforeStop = captureStoppedCount
+        val beforeRoute = routeReleasedCount
+        controller.releaseAudioHardwareImmediate()
+        assertTrue(!fakeCapture.isRunning)
+        assertTrue(captureStoppedCount > beforeStop)
+        assertTrue(routeReleasedCount > beforeRoute)
+        assertEquals(VoicePhase.IDLE, controller.state.value.phase)
     }
 }

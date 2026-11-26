@@ -273,7 +273,12 @@ class HermesVoiceService : Service() {
         telecomHandle = null
 
         val controller = VoiceServiceRuntimeRegistry.controller
-        serviceScope.launch {
+        // Release microphone, AudioTrack, MediaPlayer, and AudioManager communication mode
+        // SYNCHRONOUSLY before stopSelf()/onDestroy() can cancel serviceScope!
+        controller?.releaseAudioHardwareImmediate(preserveError = preserveError)
+
+        // Complete async Telecom/socket teardown on a detached scope that outlives serviceScope.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             if (!preserveError) {
                 runCatching { controller?.stopSession("service_stopped") }
             }
@@ -288,6 +293,11 @@ class HermesVoiceService : Service() {
         stopSelf()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopVoiceForeground(preserveError = false)
+        super.onTaskRemoved(rootIntent)
+    }
+
     internal fun isWakeLockHeld(): Boolean = powerLockHandle?.isWakeLockHeld == true
 
     internal fun isWifiLockHeld(): Boolean = powerLockHandle?.isWifiLockHeld == true
@@ -295,6 +305,14 @@ class HermesVoiceService : Service() {
     override fun onDestroy() {
         stateCollectorJob?.cancel()
         stateCollectorJob = null
+        VoiceServiceRuntimeRegistry.controller?.releaseAudioHardwareImmediate(preserveError = true)
+        val handle = telecomHandle
+        telecomHandle = null
+        if (handle != null) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { handle.disconnect() }
+            }
+        }
         releaseActiveLocks()
         foregroundActive.set(false)
         _isForegroundRunning.value = false

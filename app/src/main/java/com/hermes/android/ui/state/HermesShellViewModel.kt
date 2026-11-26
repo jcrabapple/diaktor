@@ -65,6 +65,9 @@ class HermesShellViewModel(
     val uiState: StateFlow<HermesShellUiState> = _uiState.asStateFlow()
 
     private val openServerRequests = ConcurrentHashMap<String, IncomingServerRequest>()
+    // Tracks (profileName -> Set<sessionId>) currently subscribed via session.create / session.resume
+    // on the active WS connection; cleared whenever the WS disconnects so re-attach runs on reconnect.
+    private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val coordinator = GatewaySessionCoordinator(
         store = store,
@@ -130,6 +133,8 @@ class HermesShellViewModel(
                 }
                 if (conn is ConnectionState.Connected) {
                     refreshProfilesAndFlushOutbox(conn.serverId)
+                } else {
+                    subscribedServerSessions.clear()
                 }
             }
         }
@@ -569,6 +574,48 @@ class HermesShellViewModel(
         _uiState.update { it.copy(sessionSearchQuery = query) }
     }
 
+    private suspend fun ensureServerSessionAttached(
+        serverId: String,
+        profileName: String,
+        localOrServerSessionId: String,
+        titleHint: String,
+        forceCreateNew: Boolean = false,
+    ): String {
+        val profileSet = subscribedServerSessions.computeIfAbsent(profileName) {
+            java.util.Collections.newSetFromMap(ConcurrentHashMap())
+        }
+        if (!forceCreateNew &&
+            !localOrServerSessionId.startsWith("local-") &&
+            profileSet.contains(localOrServerSessionId)
+        ) {
+            return localOrServerSessionId
+        }
+        if (!forceCreateNew && !localOrServerSessionId.startsWith("local-")) {
+            val resumed = runCatching {
+                gatewayClient.resumeSession(localOrServerSessionId, profile = profileName)
+            }.getOrNull()
+            if (resumed != null) {
+                profileSet.add(resumed.sessionId)
+                return resumed.sessionId
+            }
+        }
+        val created = gatewayClient.createSession(profile = profileName, title = titleHint.take(48))
+        profileSet.add(created.sessionId)
+        val now = System.currentTimeMillis()
+        store.upsertSession(
+            SessionEntity(
+                serverId = serverId,
+                profileName = profileName,
+                sessionId = created.sessionId,
+                storedSessionId = created.sessionId,
+                title = titleHint.take(48).ifBlank { "New Chat" },
+                startedAt = now,
+                lastActiveAt = now,
+            )
+        )
+        return created.sessionId
+    }
+
     fun sendCurrentDraft(queued: Boolean = false) {
         val state = _uiState.value
         val text = state.composerDraft.trim()
@@ -577,7 +624,23 @@ class HermesShellViewModel(
         viewModelScope.launch {
             val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
             val profileName = state.activeProfileName
-            val sessionId = state.activeSessionId ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
+            var sessionId = state.activeSessionId ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
+            val isConnected = _uiState.value.connectionState is ConnectionState.Connected
+            if (isConnected) {
+                val attached = runCatching {
+                    ensureServerSessionAttached(
+                        serverId = serverId,
+                        profileName = profileName,
+                        localOrServerSessionId = sessionId,
+                        titleHint = text.take(48),
+                    )
+                }.getOrNull()
+                if (attached != null && attached != sessionId) {
+                    sessionId = attached
+                    _uiState.update { it.copy(activeSessionId = attached) }
+                    observeTimelineFor(SessionKey(serverId, profileName, attached))
+                }
+            }
             val key = SessionKey(serverId, profileName, sessionId)
             val submissionId = "sub-${UUID.randomUUID()}"
             val nowMs = System.currentTimeMillis()
@@ -620,7 +683,24 @@ class HermesShellViewModel(
                     store.ackOutboundAction(submissionId)
                 }.onFailure { err ->
                     val msg = err.message.orEmpty()
-                    if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
+                    if (msg.contains("permission_denied", ignoreCase = true)) {
+                        // Subscription may have expired or belonged to another profile — attach a fresh session and retry once.
+                        subscribedServerSessions[profileName]?.remove(sessionId)
+                        runCatching {
+                            val freshSid = ensureServerSessionAttached(
+                                serverId = serverId,
+                                profileName = profileName,
+                                localOrServerSessionId = sessionId,
+                                titleHint = text.take(48),
+                                forceCreateNew = true,
+                            )
+                            _uiState.update { it.copy(activeSessionId = freshSid) }
+                            observeTimelineFor(SessionKey(serverId, profileName, freshSid))
+                            gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
+                        }.onSuccess {
+                            store.ackOutboundAction(submissionId)
+                        }
+                    } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
                         // Restore draft so user never loses typed prompt on gone session!
                         _uiState.update { it.copy(composerDraft = text) }
                         handleGoneSession(sessionId, "session not found")

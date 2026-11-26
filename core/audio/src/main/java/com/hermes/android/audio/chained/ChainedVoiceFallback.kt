@@ -20,6 +20,29 @@ import kotlinx.coroutines.withContext
 interface ChainedVoiceBackend {
     suspend fun transcribeWav(wavBytes: ByteArray): String
     suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String
+
+    /**
+     * Streams incremental text deltas as the agent responds so TTS can synthesize and play
+     * completed sentences concurrently while the model is still generating.
+     */
+    suspend fun streamAgentReply(
+        transcript: String,
+        onDelta: (delta: String, fullSoFar: String) -> Unit,
+    ): String {
+        var lastLen = 0
+        val finalReply = askAgent(transcript) { full ->
+            if (full.length > lastLen) {
+                val delta = full.substring(lastLen)
+                lastLen = full.length
+                onDelta(delta, full)
+            }
+        }
+        if (finalReply.length > lastLen) {
+            onDelta(finalReply.substring(lastLen), finalReply)
+        }
+        return finalReply
+    }
+
     suspend fun synthesizeSpeech(text: String): SynthesizedAudio?
 }
 
@@ -221,4 +244,140 @@ fun decodeDataUrlAudio(dataUrl: String, fallbackMime: String = "audio/mpeg"): Sy
     val bytes = runCatching { Base64.getDecoder().decode(b64) }.getOrNull() ?: return null
     if (bytes.isEmpty()) return null
     return SynthesizedAudio(bytes = bytes, mimeType = mime)
+}
+
+/**
+ * Incrementally splits streamed LLM text deltas into natural speakable sentence chunks so TTS can
+ * start speaking the opening sentence while the model is still generating the rest of the reply.
+ */
+class StreamingSentenceChunker(
+    private val minSentenceChars: Int = 28,
+    private val softClauseSplitChars: Int = 140,
+    private val hardSplitChars: Int = 260,
+) {
+    private val buf = StringBuilder()
+
+    @Synchronized
+    fun feed(delta: String): List<String> {
+        if (delta.isEmpty()) return emptyList()
+        buf.append(delta)
+        return drainReady(flushAll = false)
+    }
+
+    @Synchronized
+    fun flush(): List<String> = drainReady(flushAll = true)
+
+    @Synchronized
+    fun reset() {
+        buf.setLength(0)
+    }
+
+    private fun drainReady(flushAll: Boolean): List<String> {
+        val out = mutableListOf<String>()
+        while (buf.isNotEmpty()) {
+            val current = buf.toString()
+            // Hold back incomplete <think>...</think> blocks so internal reasoning isn't spoken.
+            val thinkStart = current.indexOf("<think", ignoreCase = true)
+            if (thinkStart >= 0 && current.indexOf("</think>", thinkStart, ignoreCase = true) < 0) {
+                if (!flushAll) {
+                    if (thinkStart > 0) {
+                        val before = stripMarkdownForSpeech(current.substring(0, thinkStart))
+                        if (before.isNotEmpty()) out.add(before)
+                        buf.delete(0, thinkStart)
+                    }
+                    break
+                }
+            }
+
+            if (flushAll) {
+                val cleaned = stripMarkdownForSpeech(current)
+                buf.setLength(0)
+                if (cleaned.isNotEmpty()) {
+                    out.addAll(splitOversized(cleaned))
+                }
+                break
+            }
+
+            val splitIdx = findSplitIndex(current)
+            if (splitIdx <= 0) break
+
+            val rawPiece = current.substring(0, splitIdx)
+            buf.delete(0, splitIdx)
+            val cleaned = stripMarkdownForSpeech(rawPiece)
+            if (cleaned.isNotEmpty()) {
+                out.addAll(splitOversized(cleaned))
+            }
+        }
+        return out
+    }
+
+    private fun findSplitIndex(text: String): Int {
+        // 1. Prefer paragraph / newline break once we have enough text.
+        val nl = text.indexOf('\n')
+        if (nl >= minSentenceChars) {
+            return nl + 1
+        }
+        // 2. Sentence-ending punctuation followed by whitespace (avoids splitting decimals like 3.14).
+        for (i in minSentenceChars until text.length - 1) {
+            val ch = text[i]
+            val next = text[i + 1]
+            if ((ch == '.' || ch == '!' || ch == '?' || ch == '…') && next.isWhitespace()) {
+                return i + 1
+            }
+        }
+        // 3. Long run-on sentence: split on clause punctuation (comma/semicolon/colon) past soft limit.
+        if (text.length >= softClauseSplitChars) {
+            for (i in softClauseSplitChars until text.length - 1) {
+                val ch = text[i]
+                if ((ch == ',' || ch == ';' || ch == ':') && text[i + 1].isWhitespace()) {
+                    return i + 1
+                }
+            }
+        }
+        // 4. Hard cap: split at the last whitespace before hardSplitChars.
+        if (text.length >= hardSplitChars) {
+            val ws = text.lastIndexOf(' ', hardSplitChars)
+            return if (ws > minSentenceChars) ws + 1 else hardSplitChars
+        }
+        return -1
+    }
+
+    private fun splitOversized(text: String): List<String> {
+        if (text.length <= hardSplitChars) return listOf(text)
+        val pieces = mutableListOf<String>()
+        var start = 0
+        while (start < text.length) {
+            val end = (start + hardSplitChars).coerceAtMost(text.length)
+            if (end == text.length) {
+                pieces.add(text.substring(start).trim())
+                break
+            }
+            val ws = text.lastIndexOf(' ', end)
+            val cut = if (ws > start + minSentenceChars) ws else end
+            val piece = text.substring(start, cut).trim()
+            if (piece.isNotEmpty()) pieces.add(piece)
+            start = cut
+            while (start < text.length && text[start].isWhitespace()) start++
+        }
+        return pieces.filter { it.isNotEmpty() }
+    }
+}
+
+private val THINK_BLOCK_RE = Regex("""<think[^>]*>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+private val FENCED_CODE_RE = Regex("""```[\s\S]*?```""")
+private val MARKDOWN_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
+private val INLINE_CODE_RE = Regex("""`([^`]+)`""")
+private val MARKDOWN_HEADING_OR_BULLET_RE = Regex("""(?m)^\s*(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+)""")
+private val MARKDOWN_EMPHASIS_RE = Regex("""[*_~]{1,3}""")
+private val MULTI_SPACE_RE = Regex("""\s+""")
+
+fun stripMarkdownForSpeech(raw: String): String {
+    var text = THINK_BLOCK_RE.replace(raw, " ")
+    text = FENCED_CODE_RE.replace(text, " ")
+    text = MARKDOWN_LINK_RE.replace(text, "$1")
+    text = INLINE_CODE_RE.replace(text, "$1")
+    text = MARKDOWN_HEADING_OR_BULLET_RE.replace(text, "")
+    text = MARKDOWN_EMPHASIS_RE.replace(text, "")
+    text = MULTI_SPACE_RE.replace(text, " ").trim()
+    return text
 }

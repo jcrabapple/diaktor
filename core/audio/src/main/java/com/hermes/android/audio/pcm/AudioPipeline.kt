@@ -153,9 +153,9 @@ class AndroidAudioRecordCapture(
 
     override fun stop() {
         running.set(false)
+        releaseHardware()
         captureJob?.cancel()
         captureJob = null
-        releaseHardware()
     }
 
     @Synchronized

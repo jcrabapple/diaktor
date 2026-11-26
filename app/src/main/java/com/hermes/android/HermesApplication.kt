@@ -40,10 +40,13 @@ import com.hermes.android.push.FlavorPushTransport
 import com.hermes.android.push.PushKeyManager
 import com.hermes.android.security.AndroidKeystoreTokenStore
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -133,8 +136,19 @@ class HermesApplication : Application() {
             },
         )
         val chainedBackend = object : ChainedVoiceBackend {
-            @Volatile
-            private var attachedServerSessionId: String? = null
+            // Keyed by profileName -> subscribed server sessionId on the current WS connection.
+            private val attachedServerSessions = ConcurrentHashMap<String, String>()
+
+            init {
+                // Whenever the WS drops/reconnects, server-side subscriptions reset — clear cache!
+                appScope.launch {
+                    gatewayClient.state.collect { st ->
+                        if (st !is com.hermes.android.protocol.ws.ConnectionState.Connected) {
+                            attachedServerSessions.clear()
+                        }
+                    }
+                }
+            }
 
             private suspend fun activeEndpoint(): Triple<String, EndpointDescriptor, Boolean> {
                 val server = database.serverDao().getActiveServer()
@@ -149,26 +163,31 @@ class HermesApplication : Application() {
                 )
             }
 
-            private suspend fun ensureAttachedSession(): String {
-                val current = activeVoiceSessionId.takeIf {
-                    it.isNotBlank() && it != "live" && !it.startsWith("local-")
-                }
-                if (current != null && attachedServerSessionId == current) {
-                    return current
-                }
-                if (current != null) {
-                    val resumed = runCatching {
-                        gatewayClient.resumeSession(current, profile = activeVoiceProfile)
-                    }.getOrNull()
-                    if (resumed != null) {
-                        attachedServerSessionId = resumed.sessionId
-                        activeVoiceSessionId = resumed.sessionId
-                        return resumed.sessionId
+            private suspend fun ensureAttachedSession(profile: String, forceCreateNew: Boolean = false): String {
+                if (!forceCreateNew) {
+                    val current = activeVoiceSessionId.takeIf {
+                        it.isNotBlank() && it != "live" && !it.startsWith("local-")
+                    }
+                    val cachedForProfile = attachedServerSessions[profile]
+                    if (current != null && cachedForProfile == current) {
+                        return current
+                    }
+                    if (current != null) {
+                        val resumed = runCatching {
+                            gatewayClient.resumeSession(current, profile = profile)
+                        }.getOrNull()
+                        if (resumed != null) {
+                            attachedServerSessions[profile] = resumed.sessionId
+                            activeVoiceSessionId = resumed.sessionId
+                            return resumed.sessionId
+                        }
+                    }
+                    if (cachedForProfile != null) {
+                        return cachedForProfile
                     }
                 }
-                attachedServerSessionId?.let { existing -> return existing }
-                val created = gatewayClient.createSession(profile = activeVoiceProfile, title = "Voice Chat")
-                attachedServerSessionId = created.sessionId
+                val created = gatewayClient.createSession(profile = profile, title = "Voice Chat")
+                attachedServerSessions[profile] = created.sessionId
                 activeVoiceSessionId = created.sessionId
                 return created.sessionId
             }
@@ -185,29 +204,54 @@ class HermesApplication : Application() {
                 return resp.transcript.trim()
             }
 
-            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String {
+            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String =
+                streamAgentReply(transcript) { _, full -> onPartialReply(full) }
+
+            override suspend fun streamAgentReply(
+                transcript: String,
+                onDelta: (delta: String, fullSoFar: String) -> Unit,
+            ): String {
                 if (gatewayClient.state.value !is com.hermes.android.protocol.ws.ConnectionState.Connected) {
                     withTimeoutOrNull(8_000L) {
                         gatewayClient.state.first { it is com.hermes.android.protocol.ws.ConnectionState.Connected }
                     }
                 }
-                val sid = ensureAttachedSession()
+                val profile = activeVoiceProfile
+                var sid = try {
+                    ensureAttachedSession(profile = profile, forceCreateNew = false)
+                } catch (t: Throwable) {
+                    Log.w("HermesVoice", "Failed to attach session for profile '$profile': ${t.message}", t)
+                    throw t
+                }
                 val replyDeferred = CompletableDeferred<String>()
                 val partialBuilder = StringBuilder()
+                val lastActivityMs = AtomicLong(System.currentTimeMillis())
+
                 val collector = appScope.launch {
                     gatewayClient.events.collect { ev ->
                         when (ev) {
                             is GatewayEvent.MessageDelta -> {
                                 if (ev.meta.sessionId == sid) {
+                                    lastActivityMs.set(System.currentTimeMillis())
                                     val chunk = ev.payload.text ?: ev.payload.rendered.orEmpty()
                                     if (chunk.isNotEmpty()) {
                                         partialBuilder.append(chunk)
-                                        onPartialReply(partialBuilder.toString())
+                                        onDelta(chunk, partialBuilder.toString())
                                     }
+                                }
+                            }
+                            is GatewayEvent.ReasoningDelta,
+                            is GatewayEvent.ThinkingDelta,
+                            is GatewayEvent.ToolStart,
+                            is GatewayEvent.ToolProgress,
+                            is GatewayEvent.ToolComplete -> {
+                                if (ev.meta.sessionId == sid) {
+                                    lastActivityMs.set(System.currentTimeMillis())
                                 }
                             }
                             is GatewayEvent.MessageComplete -> {
                                 if (ev.meta.sessionId == sid) {
+                                    lastActivityMs.set(System.currentTimeMillis())
                                     val payloadText = (ev.payload.text as? JsonPrimitive)?.contentOrNull
                                         ?: ev.payload.rendered
                                         ?: ev.payload.error
@@ -229,19 +273,52 @@ class HermesApplication : Application() {
                         }
                     }
                 }
+                // Sliding 60s inactivity watchdog: resets on every streamed token or tool event so
+                // long responses NEVER time out while actively generating.
+                val watchdog = appScope.launch {
+                    while (!replyDeferred.isCompleted) {
+                        delay(2_000L)
+                        if (System.currentTimeMillis() - lastActivityMs.get() >= 60_000L) {
+                            if (!replyDeferred.isCompleted) {
+                                val partial = partialBuilder.toString()
+                                replyDeferred.complete(
+                                    partial.ifBlank { "The response timed out waiting for the agent." }
+                                )
+                            }
+                        }
+                    }
+                }
                 return try {
-                    gatewayClient.submitPrompt(
-                        PromptSubmitParams(
-                            sessionId = sid,
-                            profile = activeVoiceProfile,
-                            text = transcript,
-                            submissionId = "voice-${UUID.randomUUID()}",
-                            surface = "voice-live",
-                            voiceTurn = true,
+                    suspend fun submitFor(targetSid: String) {
+                        gatewayClient.submitPrompt(
+                            PromptSubmitParams(
+                                sessionId = targetSid,
+                                profile = profile,
+                                text = transcript,
+                                submissionId = "voice-${UUID.randomUUID()}",
+                                surface = "voice-live",
+                                voiceTurn = true,
+                            )
                         )
-                    )
-                    withTimeout(90_000L) { replyDeferred.await() }
+                    }
+                    try {
+                        submitFor(sid)
+                    } catch (e: Exception) {
+                        val msg = e.message.orEmpty()
+                        if (msg.contains("permission_denied", ignoreCase = true) ||
+                            msg.contains("not_found", ignoreCase = true)
+                        ) {
+                            Log.i("HermesVoice", "Voice session $sid not subscribed on profile '$profile'; creating fresh session")
+                            attachedServerSessions.remove(profile)
+                            sid = ensureAttachedSession(profile = profile, forceCreateNew = true)
+                            submitFor(sid)
+                        } else {
+                            throw e
+                        }
+                    }
+                    replyDeferred.await()
                 } finally {
+                    watchdog.cancel()
                     collector.cancel()
                 }
             }
