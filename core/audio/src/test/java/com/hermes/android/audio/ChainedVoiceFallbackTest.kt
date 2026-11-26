@@ -239,6 +239,7 @@ class ChainedVoiceFallbackTest {
             override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String = error("unused")
             override suspend fun streamAgentReply(
                 transcript: String,
+                onToolActivity: (List<String>) -> Unit,
                 onDelta: (delta: String, fullSoFar: String) -> Unit,
             ): String {
                 val s1 = "First sentence is ready to speak right away. "
@@ -428,9 +429,12 @@ class ChainedVoiceFallbackTest {
             }
             override suspend fun streamAgentReply(
                 transcript: String,
+                onToolActivity: (List<String>) -> Unit,
                 onDelta: (delta: String, fullSoFar: String) -> Unit,
             ): String {
+                onToolActivity(listOf("web search"))
                 onDelta("It is sunny and 72 degrees.", "It is sunny and 72 degrees.")
+                onToolActivity(emptyList())
                 return "It is sunny and 72 degrees."
             }
         }
@@ -485,5 +489,14 @@ class ChainedVoiceFallbackTest {
 
         controller.stopSession()
         assertEquals(1, leasesReleased)
+    }
+
+    @Test
+    fun voiceEarconSynthesizerProducesNonEmpty16BitPcmForAllCues() {
+        for (cue in com.hermes.android.audio.chained.VoiceEarconCue.entries) {
+            val pcm = com.hermes.android.audio.chained.AndroidVoiceEarconPlayer.synthesizeEarconPcm(cue)
+            assertTrue("Expected non-empty PCM for $cue", pcm.size >= 1000)
+            assertEquals("Expected 16-bit aligned PCM for $cue", 0, pcm.size % 2)
+        }
     }
 }

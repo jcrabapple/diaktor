@@ -1,5 +1,15 @@
 package com.hermes.android.ui.dock
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -63,8 +73,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -777,6 +790,7 @@ fun FullScreenVoiceStage(
     onEndPushToTalk: () -> Unit = {},
     onSelectInputMode: (VoiceInputMode) -> Unit = {},
     onSelectVadSpeed: (VadSpeedPreset) -> Unit = {},
+    onToggleEarcons: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val hermesColors = LocalHermesColors.current
@@ -956,9 +970,15 @@ fun FullScreenVoiceStage(
                     (voiceState.chainedMode && voiceState.phase == VoicePhase.THINKING)
                 val ringAccent = when {
                     voiceState.isMuted -> stageMuted
-                    voiceState.isPushToTalkPressed -> hermesColors.voiceStagePrimary
-                    voiceState.phase == VoicePhase.SPEAKING -> hermesColors.ok
-                    else -> hermesColors.voiceStagePrimary
+                    voiceState.isPushToTalkPressed -> Color(0xFF7DCFFF) // Tokyo Night cyan active PTT
+                    voiceState.phase == VoicePhase.THINKING -> Color(0xFFBB9AF7) // Tokyo Night violet thinking
+                    voiceState.phase == VoicePhase.SPEAKING -> hermesColors.ok // Luminous mint speaking
+                    else -> hermesColors.voiceStagePrimary // Tokyo Night neon blue listening
+                }
+                val secondaryRingAccent = when (voiceState.phase) {
+                    VoicePhase.THINKING -> Color(0xFF7AA2F7)
+                    VoicePhase.SPEAKING -> Color(0xFF7DCFFF)
+                    else -> Color(0xFFBB9AF7)
                 }
                 val ringInteractionModifier = when {
                     isPttMode -> Modifier.pointerInput(Unit) {
@@ -990,10 +1010,13 @@ fun FullScreenVoiceStage(
                     ) {
                         SpatialVoiceRing(
                             amplitude = if (reducedMotion) 0f else activeAmplitude,
+                            phase = voiceState.phase,
                             isActive = !voiceState.isMuted && voiceState.phase != VoicePhase.IDLE,
+                            reducedMotion = reducedMotion,
                             ringColor = ringAccent,
+                            secondaryColor = secondaryRingAccent,
                             modifier = Modifier
-                                .size(180.dp)
+                                .size(188.dp)
                                 .semantics {
                                     contentDescription = when {
                                         isPttMode -> "Hold to talk"
@@ -1137,6 +1160,26 @@ fun FullScreenVoiceStage(
                             )
                         }
                     }
+
+                    Surface(
+                        color = hermesColors.voiceStageSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (voiceState.earconsEnabled) hermesColors.voiceStagePrimary.copy(alpha = 0.35f) else stageMuted.copy(alpha = 0.25f),
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onToggleEarcons)
+                            .testTag("voice_stage_earcons_toggle"),
+                    ) {
+                        Text(
+                            text = if (voiceState.earconsEnabled) "Chimes: On" else "Chimes: Off",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (voiceState.earconsEnabled) stageInk else stageMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
@@ -1207,22 +1250,76 @@ fun FullScreenVoiceStage(
 @Composable
 private fun SpatialVoiceRing(
     amplitude: Float,
+    phase: VoicePhase,
     isActive: Boolean,
+    reducedMotion: Boolean,
     ringColor: Color,
+    secondaryColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val smoothedAmplitude by animateFloatAsState(
+        targetValue = if (reducedMotion) 0f else amplitude.coerceIn(0f, 1f),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "voice_ring_amplitude",
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "voice_ring_motion")
+    val breathPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "voice_ring_breath",
+    )
+    val orbitAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "voice_ring_orbit",
+    )
+
+    val effectiveBreath = if (reducedMotion || !isActive) 0f else breathPhase
+    val effectiveOrbit = if (reducedMotion || !isActive) 0f else orbitAngle
+
     Canvas(modifier = modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)
-        val baseRadius = size.minDimension * 0.34f
-        val dynamicRadius = baseRadius + (amplitude.coerceIn(0f, 1f) * size.minDimension * 0.10f)
-        val strokeWidth = if (isActive) 4.dp.toPx() else 2.dp.toPx()
+        val baseRadius = size.minDimension * 0.31f
+        val breathOffset = effectiveBreath * 4.dp.toPx()
+        val dynamicRadius = baseRadius + breathOffset + (smoothedAmplitude * size.minDimension * 0.11f)
+        val strokeWidth = if (isActive) 3.5.dp.toPx() else 2.dp.toPx()
 
+        // 1. Soft Tokyo Night luminous core aura
         drawCircle(
-            color = ringColor.copy(alpha = 0.25f),
-            radius = dynamicRadius + 10.dp.toPx(),
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    ringColor.copy(alpha = if (isActive) 0.24f + smoothedAmplitude * 0.18f else 0.08f),
+                    secondaryColor.copy(alpha = if (isActive) 0.10f else 0.03f),
+                    Color.Transparent,
+                ),
+                center = center,
+                radius = dynamicRadius + 24.dp.toPx(),
+            ),
+            radius = dynamicRadius + 24.dp.toPx(),
+            center = center,
+        )
+
+        // 2. Outer harmonic halo ring
+        drawCircle(
+            color = secondaryColor.copy(alpha = if (isActive) 0.22f + effectiveBreath * 0.14f else 0.12f),
+            radius = dynamicRadius + 12.dp.toPx(),
             center = center,
             style = Stroke(width = 1.5.dp.toPx()),
         )
+
+        // 3. Inner primary voice ring
         drawCircle(
             color = ringColor,
             radius = dynamicRadius,
@@ -1230,12 +1327,40 @@ private fun SpatialVoiceRing(
             style = Stroke(width = strokeWidth),
         )
 
-        // 24 radial instrument tick marks around the acoustic dial
+        // 4. Orbital sweep arc while Hermes is thinking or connecting
+        if (isActive && (phase == VoicePhase.THINKING || phase == VoicePhase.CONNECTING || phase == VoicePhase.ROTATING)) {
+            val arcRadius = dynamicRadius + 6.dp.toPx()
+            drawArc(
+                color = secondaryColor.copy(alpha = 0.85f),
+                startAngle = effectiveOrbit,
+                sweepAngle = 95f,
+                useCenter = false,
+                topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
+                size = Size(arcRadius * 2f, arcRadius * 2f),
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = ringColor.copy(alpha = 0.65f),
+                startAngle = (effectiveOrbit + 180f) % 360f,
+                sweepAngle = 60f,
+                useCenter = false,
+                topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
+                size = Size(arcRadius * 2f, arcRadius * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
+
+        // 5. 24 radial acoustic instrument tick marks around the dial
         val tickCount = 24
         for (i in 0 until tickCount) {
             val angleRad = Math.toRadians((i * 360.0) / tickCount)
-            val tickLen = (if (i % 3 == 0) 10.dp else 5.dp).toPx() * (1f + amplitude * 0.6f)
-            val inner = dynamicRadius + 14.dp.toPx()
+            val waveMod = if (phase == VoicePhase.SPEAKING) {
+                (0.5f + 0.5f * sin(angleRad * 3.0 + Math.toRadians(effectiveOrbit.toDouble())).toFloat()) * smoothedAmplitude
+            } else {
+                smoothedAmplitude
+            }
+            val tickLen = (if (i % 3 == 0) 10.dp else 5.dp).toPx() * (1f + waveMod * 0.85f)
+            val inner = dynamicRadius + 15.dp.toPx()
             val outer = inner + tickLen
             val start = Offset(
                 x = center.x + (cos(angleRad) * inner).toFloat(),
@@ -1246,10 +1371,13 @@ private fun SpatialVoiceRing(
                 y = center.y + (sin(angleRad) * outer).toFloat(),
             )
             drawLine(
-                color = ringColor.copy(alpha = if (i % 3 == 0) 0.85f else 0.45f),
+                color = (if (i % 6 == 0) secondaryColor else ringColor).copy(
+                    alpha = if (i % 3 == 0) 0.85f else 0.42f,
+                ),
                 start = start,
                 end = end,
-                strokeWidth = 1.5.dp.toPx(),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round,
             )
         }
     }

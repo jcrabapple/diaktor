@@ -234,6 +234,7 @@ fun InstrumentDeckShell(
     onEndPushToTalk: () -> Unit = {},
     onSelectVoiceInputMode: (VoiceInputMode) -> Unit = {},
     onSelectVoiceVadSpeed: (VadSpeedPreset) -> Unit = {},
+    onToggleVoiceEarcons: () -> Unit = {},
     onRefreshKanban: () -> Unit = {},
     onSelectKanbanBoard: (String) -> Unit = {},
     onToggleKanbanArchived: () -> Unit = {},
@@ -932,6 +933,7 @@ fun InstrumentDeckShell(
                 onEndPushToTalk = onEndPushToTalk,
                 onSelectInputMode = onSelectVoiceInputMode,
                 onSelectVadSpeed = onSelectVoiceVadSpeed,
+                onToggleEarcons = onToggleVoiceEarcons,
                 modifier = Modifier.fillMaxSize(),
             )
         }

@@ -9,6 +9,8 @@ import com.hermes.android.audio.chained.StreamingSttSession
 import com.hermes.android.audio.chained.StreamingTtsSession
 import com.hermes.android.audio.chained.SynthesizedAudio
 import com.hermes.android.audio.chained.VadSpeedPreset
+import com.hermes.android.audio.chained.VoiceEarconCue
+import com.hermes.android.audio.chained.VoiceEarconPlayer
 import com.hermes.android.audio.chained.VoiceInputMode
 import com.hermes.android.audio.pcm.AudioCaptureSource
 import com.hermes.android.audio.pcm.AudioPlaybackSink
@@ -72,6 +74,7 @@ data class VoiceSessionState(
     val vadSpeed: VadSpeedPreset = VadSpeedPreset.BALANCED,
     val isPushToTalkPressed: Boolean = false,
     val streamingAudioActive: Boolean = false,
+    val earconsEnabled: Boolean = true,
 ) {
     val isActive: Boolean
         get() = phase != VoicePhase.IDLE && phase != VoicePhase.ERROR
@@ -96,6 +99,7 @@ class VoiceSessionController(
     private val chainedBackend: ChainedVoiceBackend? = null,
     private val chainedPlayer: ChainedVoiceAudioPlayer? = null,
     private val vadDetector: EnergyVadUtteranceDetector = EnergyVadUtteranceDetector(),
+    private val earconPlayer: VoiceEarconPlayer? = null,
 ) {
     private val _state = MutableStateFlow(VoiceSessionState())
     val state: StateFlow<VoiceSessionState> = _state.asStateFlow()
@@ -260,6 +264,7 @@ class VoiceSessionController(
                 runScope.launch(Dispatchers.IO) {
                     runCatching { chainedBackend.acquireVoiceLeases() }
                 }
+                earconPlayer?.play(VoiceEarconCue.CONNECTED)
                 _state.update { current ->
                     current.copy(
                         phase = VoicePhase.LISTENING,
@@ -272,6 +277,7 @@ class VoiceSessionController(
                         chainedMode = true,
                         inputMode = preferredInputMode,
                         vadSpeed = preferredVadSpeed,
+                        earconsEnabled = earconPlayer?.enabled ?: current.earconsEnabled,
                     )
                 }
                 return@withLock
@@ -347,6 +353,7 @@ class VoiceSessionController(
                     runScope.launch(Dispatchers.IO) {
                         runCatching { chainedBackend.acquireVoiceLeases() }
                     }
+                    earconPlayer?.play(VoiceEarconCue.CONNECTED)
                     _state.update { current ->
                         current.copy(
                             phase = if (current.isMuted || current.privacyCurtainActive) {
@@ -363,6 +370,7 @@ class VoiceSessionController(
                             chainedMode = true,
                             inputMode = preferredInputMode,
                             vadSpeed = preferredVadSpeed,
+                            earconsEnabled = earconPlayer?.enabled ?: current.earconsEnabled,
                         )
                     }
                 } else {
@@ -447,6 +455,11 @@ class VoiceSessionController(
         _state.update { it.copy(vadSpeed = preset) }
     }
 
+    fun setEarconsEnabled(enabled: Boolean) {
+        earconPlayer?.enabled = enabled
+        _state.update { it.copy(earconsEnabled = enabled) }
+    }
+
     /**
      * Begins Push-to-Talk capture. If Hermes is mid-reply, automatically barges in first.
      */
@@ -517,6 +530,7 @@ class VoiceSessionController(
         cancelActiveStreamingStt()
         vadDetector.reset()
         chainedTurnBusy.set(false)
+        earconPlayer?.play(VoiceEarconCue.INTERRUPTED)
         val runScope = activeRunScope
         if (runScope != null) {
             runScope.launch(Dispatchers.IO) {
@@ -825,6 +839,7 @@ class VoiceSessionController(
         routeController.release()
         socket.disconnect(disconnectReason)
         if (wasChained) {
+            earconPlayer?.play(VoiceEarconCue.ENDED)
             runCatching { chainedBackend?.releaseVoiceLeases() }
         }
         sessionJob?.cancel()
@@ -883,7 +898,8 @@ class VoiceSessionController(
             // Pause microphone capture during chained half-duplex playback so the audio HAL never
             // ducks stereo media speaker volume into narrowband call/AEC mode and never echoes.
             capture.stop()
-            _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f) }
+            _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f, activeTools = emptyList()) }
+            earconPlayer?.play(VoiceEarconCue.THINKING)
 
             val streamedTranscript = runCatching { sttSession?.finishAndGetTranscript()?.trim() }.getOrNull()
             val transcript = if (!streamedTranscript.isNullOrBlank()) {
@@ -921,7 +937,12 @@ class VoiceSessionController(
                 var streamedReply = ""
                 var streamSucceeded = false
                 try {
-                    streamedReply = backend.streamAgentReply(transcript) { delta, fullSoFar ->
+                    streamedReply = backend.streamAgentReply(
+                        transcript = transcript,
+                        onToolActivity = { tools ->
+                            _state.update { it.copy(activeTools = tools) }
+                        },
+                    ) { delta, fullSoFar ->
                         if (fullSoFar.isNotBlank()) {
                             _state.update { it.copy(assistantCaption = fullSoFar) }
                         }
@@ -1002,7 +1023,12 @@ class VoiceSessionController(
                 }
 
                 try {
-                    val reply = backend.streamAgentReply(transcript) { delta, fullSoFar ->
+                    val reply = backend.streamAgentReply(
+                        transcript = transcript,
+                        onToolActivity = { tools ->
+                            _state.update { it.copy(activeTools = tools) }
+                        },
+                    ) { delta, fullSoFar ->
                         if (fullSoFar.isNotBlank()) {
                             _state.update { it.copy(assistantCaption = fullSoFar) }
                         }
@@ -1048,6 +1074,7 @@ class VoiceSessionController(
                 _state.update { current ->
                     current.copy(
                         outputRms = 0f,
+                        activeTools = emptyList(),
                         streamingAudioActive = false,
                         phase = if (current.isMuted || current.privacyCurtainActive) {
                             VoicePhase.MUTED

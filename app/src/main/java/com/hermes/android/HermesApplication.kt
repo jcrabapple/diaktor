@@ -14,6 +14,7 @@ import com.hermes.android.audio.bridge.JsonRpcGatewayVoiceAdapter
 import com.hermes.android.audio.bridge.VoiceBridgeSessionTarget
 import com.hermes.android.audio.chained.AndroidMediaPlayerVoicePlayer
 import com.hermes.android.audio.chained.AndroidStreamingMediaPcmPlayer
+import com.hermes.android.audio.chained.AndroidVoiceEarconPlayer
 import com.hermes.android.audio.chained.ChainedVoiceBackend
 import com.hermes.android.audio.chained.StreamingSttSession
 import com.hermes.android.audio.chained.StreamingTtsSession
@@ -247,6 +248,7 @@ class HermesApplication : Application() {
 
             override suspend fun streamAgentReply(
                 transcript: String,
+                onToolActivity: (List<String>) -> Unit,
                 onDelta: (delta: String, fullSoFar: String) -> Unit,
             ): String {
                 if (gatewayClient.state.value !is com.hermes.android.protocol.ws.ConnectionState.Connected) {
@@ -264,6 +266,7 @@ class HermesApplication : Application() {
                 val replyDeferred = CompletableDeferred<String>()
                 val partialBuilder = StringBuilder()
                 val lastActivityMs = AtomicLong(System.currentTimeMillis())
+                val runningTools = LinkedHashMap<String, String>()
 
                 val collector = appScope.launch {
                     gatewayClient.events.collect { ev ->
@@ -278,11 +281,24 @@ class HermesApplication : Application() {
                                     }
                                 }
                             }
+                            is GatewayEvent.ToolStart -> {
+                                if (ev.meta.sessionId == sid) {
+                                    lastActivityMs.set(System.currentTimeMillis())
+                                    val label = ev.payload.name.replace('_', ' ').trim().ifBlank { "tool" }
+                                    runningTools[ev.payload.toolId] = label
+                                    onToolActivity(runningTools.values.toList())
+                                }
+                            }
+                            is GatewayEvent.ToolComplete -> {
+                                if (ev.meta.sessionId == sid) {
+                                    lastActivityMs.set(System.currentTimeMillis())
+                                    runningTools.remove(ev.payload.toolId)
+                                    onToolActivity(runningTools.values.toList())
+                                }
+                            }
                             is GatewayEvent.ReasoningDelta,
                             is GatewayEvent.ThinkingDelta,
-                            is GatewayEvent.ToolStart,
-                            is GatewayEvent.ToolProgress,
-                            is GatewayEvent.ToolComplete -> {
+                            is GatewayEvent.ToolProgress -> {
                                 if (ev.meta.sessionId == sid) {
                                     lastActivityMs.set(System.currentTimeMillis())
                                 }
@@ -492,6 +508,7 @@ class HermesApplication : Application() {
             bridge = bridge,
             chainedBackend = chainedBackend,
             chainedPlayer = AndroidMediaPlayerVoicePlayer(this),
+            earconPlayer = AndroidVoiceEarconPlayer(scope = appScope),
         )
     }
 

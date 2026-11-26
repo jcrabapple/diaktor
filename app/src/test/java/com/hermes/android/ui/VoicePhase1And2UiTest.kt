@@ -108,6 +108,7 @@ class VoicePhase1And2UiTest {
         var interrupted = false
         var selectedMode: VoiceInputMode? = null
         var selectedSpeed: VadSpeedPreset? = null
+        var earconsToggled = false
 
         val speakingState = VoiceSessionState(
             phase = VoicePhase.SPEAKING,
@@ -115,6 +116,7 @@ class VoicePhase1And2UiTest {
             streamingAudioActive = true,
             inputMode = VoiceInputMode.HANDS_FREE,
             vadSpeed = VadSpeedPreset.BALANCED,
+            activeTools = listOf("web search"),
             assistantCaption = "Checking your calendar now.",
         )
 
@@ -135,10 +137,12 @@ class VoicePhase1And2UiTest {
                     onInterruptSpeaking = { interrupted = true },
                     onSelectInputMode = { selectedMode = it },
                     onSelectVadSpeed = { selectedSpeed = it },
+                    onToggleEarcons = { earconsToggled = true },
                 )
             }
         }
 
+        composeRule.onNodeWithText("web search").assertIsDisplayed()
         composeRule.onNodeWithTag("voice_stage_ring_hint").assertIsDisplayed().performClick()
         assertTrue(interrupted)
 
@@ -147,6 +151,9 @@ class VoicePhase1And2UiTest {
 
         composeRule.onNodeWithTag("voice_stage_vad_speed_toggle").assertIsDisplayed().performClick()
         assertEquals(VadSpeedPreset.THOUGHTFUL, selectedSpeed)
+
+        composeRule.onNodeWithTag("voice_stage_earcons_toggle").assertIsDisplayed().performClick()
+        assertTrue(earconsToggled)
     }
 
     @Test

@@ -40,6 +40,7 @@ class SettingsRepository(
         private val VOICE_ENGINE_PREF = stringPreferencesKey("voice_engine_pref")
         private val VOICE_INPUT_MODE = stringPreferencesKey("voice_input_mode")
         private val VOICE_VAD_SPEED = stringPreferencesKey("voice_vad_speed")
+        private val VOICE_EARCONS_ENABLED = booleanPreferencesKey("voice_earcons_enabled")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -71,6 +72,7 @@ class SettingsRepository(
             voiceEnginePreference = prefs[VOICE_ENGINE_PREF] ?: "auto",
             voiceInputMode = prefs[VOICE_INPUT_MODE] ?: "HANDS_FREE",
             voiceVadSpeed = prefs[VOICE_VAD_SPEED] ?: "BALANCED",
+            voiceEarconsEnabled = prefs[VOICE_EARCONS_ENABLED] ?: true,
         )
     }
 
@@ -131,6 +133,10 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[VOICE_VAD_SPEED] = speed }
     }
 
+    suspend fun setVoiceEarconsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[VOICE_EARCONS_ENABLED] = enabled }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -151,5 +157,6 @@ class SettingsRepository(
         val voiceEnginePreference: String = "auto",
         val voiceInputMode: String = "HANDS_FREE",
         val voiceVadSpeed: String = "BALANCED",
+        val voiceEarconsEnabled: Boolean = true,
     )
 }

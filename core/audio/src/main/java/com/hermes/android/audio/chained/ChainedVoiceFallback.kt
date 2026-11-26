@@ -61,6 +61,7 @@ interface ChainedVoiceBackend {
      */
     suspend fun streamAgentReply(
         transcript: String,
+        onToolActivity: (List<String>) -> Unit = {},
         onDelta: (delta: String, fullSoFar: String) -> Unit,
     ): String {
         var lastLen = 0

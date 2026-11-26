@@ -107,7 +107,12 @@ class MainActivity : ComponentActivity() {
                 app.activeVoiceSessionId = uiState.activeSessionId ?: "live"
             }
 
-            LaunchedEffect(settings.voiceEnginePreference, settings.voiceInputMode, settings.voiceVadSpeed) {
+            LaunchedEffect(
+                settings.voiceEnginePreference,
+                settings.voiceInputMode,
+                settings.voiceVadSpeed,
+                settings.voiceEarconsEnabled,
+            ) {
                 app.voiceSessionController.preferChainedDirectly = (settings.voiceEnginePreference == "chained_stream")
                 runCatching { VoiceInputMode.valueOf(settings.voiceInputMode) }.getOrNull()?.let { mode ->
                     if (app.voiceSessionController.state.value.inputMode != mode) {
@@ -118,6 +123,9 @@ class MainActivity : ComponentActivity() {
                     if (app.voiceSessionController.state.value.vadSpeed != speed) {
                         app.voiceSessionController.setVadSpeed(speed)
                     }
+                }
+                if (app.voiceSessionController.state.value.earconsEnabled != settings.voiceEarconsEnabled) {
+                    app.voiceSessionController.setEarconsEnabled(settings.voiceEarconsEnabled)
                 }
             }
 
@@ -185,6 +193,11 @@ class MainActivity : ComponentActivity() {
                     onSelectVoiceVadSpeed = { speed ->
                         app.voiceSessionController.setVadSpeed(speed)
                         scope.launch { app.settingsRepository.setVoiceVadSpeed(speed.name) }
+                    },
+                    onToggleVoiceEarcons = {
+                        val next = !app.voiceSessionController.state.value.earconsEnabled
+                        app.voiceSessionController.setEarconsEnabled(next)
+                        scope.launch { app.settingsRepository.setVoiceEarconsEnabled(next) }
                     },
                     onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
                     onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },
