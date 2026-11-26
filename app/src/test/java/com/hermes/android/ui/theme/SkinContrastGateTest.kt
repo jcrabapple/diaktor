@@ -12,7 +12,9 @@ class SkinContrastGateTest {
 
     @Test
     fun allNineBuiltinSkinsMeetWcagAaContrastInDarkAndLightPolarity() {
-        assertTrue("Expected all 9 built-in Hermes skins", BuiltinSkins.all.size == 9)
+        assertTrue("Expected at least 11 built-in skins including Tokyo Night and Catppuccin", BuiltinSkins.all.size >= 11)
+        assertTrue("Tokyo Night must be the default first skin", BuiltinSkins.all.first().name == "tokyo-night")
+        assertTrue("Catppuccin must be the secondary skin option", BuiltinSkins.all[1].name == "catppuccin")
 
         for (skin in BuiltinSkins.all) {
             for (dark in listOf(true, false)) {

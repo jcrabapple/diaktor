@@ -3,8 +3,8 @@ package com.hermes.android.ui.theme
 import com.hermes.android.protocol.model.SkinPayload
 
 /**
- * Exact 9 built-in Hermes skins matching `hermes_cli/skin_engine.py::_BUILTIN_SKINS`
- * (`docs/DESIGN.md` §3). Used for cold-start fallback, skin previews, and the WCAG AA contrast gate.
+ * Built-in Diaktor & Hermes skins (`tokyo-night` default, `catppuccin` secondary, plus the 9 classic
+ * Hermes skins). Used for default appearance, Settings theme switcher, and the WCAG AA contrast gate.
  */
 object BuiltinSkins {
     private val hermesBranding = mapOf(
@@ -14,6 +14,68 @@ object BuiltinSkins {
         "prompt_symbol" to "❯",
         "response_label" to "Hermes",
         "help_header" to "(^_^)? Available Commands",
+    )
+
+    val tokyoNight = SkinPayload(
+        name = "tokyo-night",
+        description = "Tokyo Night — deep storm indigo, electric blue, and soft violet",
+        colors = mapOf(
+            "banner_border" to "#3B4261", "banner_title" to "#BB9AF7", "banner_accent" to "#7AA2F7",
+            "banner_dim" to "#565F89", "banner_text" to "#C0CAF5", "ui_accent" to "#7AA2F7",
+            "ui_label" to "#BB9AF7", "ui_ok" to "#9ECE6A", "ui_error" to "#F7768E", "ui_warn" to "#E0AF68",
+            "prompt" to "#C0CAF5", "input_rule" to "#3B4261", "response_border" to "#7AA2F7",
+            "status_bar_bg" to "#1A1B26", "status_bar_text" to "#A9B1D6",
+            "status_bar_strong" to "#7AA2F7", "status_bar_dim" to "#565F89",
+            "status_bar_good" to "#9ECE6A", "status_bar_warn" to "#E0AF68", "status_bar_bad" to "#FF9E64",
+            "status_bar_critical" to "#F7768E", "session_label" to "#BB9AF7",
+            "session_border" to "#414868", "completion_menu_bg" to "#1A1B26",
+            "completion_menu_current_bg" to "#24283B", "selection_bg" to "#283457",
+            "shell_dollar" to "#7DCFFF", "voice_status_bg" to "#16161E",
+        ),
+        lightColors = mapOf(
+            "banner_title" to "#7847BD", "banner_accent" to "#2E7DE9", "banner_dim" to "#6172B0",
+            "banner_text" to "#3760BF", "ui_accent" to "#2E7DE9", "ui_label" to "#7847BD",
+            "ui_ok" to "#387068", "ui_error" to "#C64343", "ui_warn" to "#8C6C3E", "prompt" to "#3760BF",
+            "response_border" to "#2E7DE9", "session_label" to "#7847BD", "status_bar_text" to "#3760BF",
+            "status_bar_strong" to "#2E7DE9", "status_bar_dim" to "#6172B0",
+            "status_bar_good" to "#387068", "status_bar_warn" to "#8C6C3E", "status_bar_bad" to "#B15C00",
+            "status_bar_critical" to "#C64343", "shell_dollar" to "#007197",
+            "completion_menu_bg" to "#E1E2E7", "completion_menu_current_bg" to "#D5D6DB",
+            "selection_bg" to "#C4C8DA", "status_bar_bg" to "#E1E2E7", "voice_status_bg" to "#E1E2E7",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "┊",
+    )
+
+    val catppuccin = SkinPayload(
+        name = "catppuccin",
+        description = "Catppuccin Mocha — cozy pastel mauve, sapphire, and deep crust",
+        colors = mapOf(
+            "banner_border" to "#45475A", "banner_title" to "#89B4FA", "banner_accent" to "#CBA6F7",
+            "banner_dim" to "#6C7086", "banner_text" to "#CDD6F4", "ui_accent" to "#CBA6F7",
+            "ui_label" to "#89B4FA", "ui_ok" to "#A6E3A1", "ui_error" to "#F38BA8", "ui_warn" to "#F9E2AF",
+            "prompt" to "#CDD6F4", "input_rule" to "#45475A", "response_border" to "#CBA6F7",
+            "status_bar_bg" to "#1E1E2E", "status_bar_text" to "#BAC2DE",
+            "status_bar_strong" to "#CBA6F7", "status_bar_dim" to "#6C7086",
+            "status_bar_good" to "#A6E3A1", "status_bar_warn" to "#F9E2AF", "status_bar_bad" to "#FAB387",
+            "status_bar_critical" to "#F38BA8", "session_label" to "#89B4FA",
+            "session_border" to "#585B70", "completion_menu_bg" to "#1E1E2E",
+            "completion_menu_current_bg" to "#313244", "selection_bg" to "#45475A",
+            "shell_dollar" to "#94E2D5", "voice_status_bg" to "#181825",
+        ),
+        lightColors = mapOf(
+            "banner_title" to "#1E66F5", "banner_accent" to "#8839EF", "banner_dim" to "#6C6F85",
+            "banner_text" to "#4C4F69", "ui_accent" to "#8839EF", "ui_label" to "#1E66F5",
+            "ui_ok" to "#40A02B", "ui_error" to "#D20F39", "ui_warn" to "#DF8E1D", "prompt" to "#4C4F69",
+            "response_border" to "#8839EF", "session_label" to "#1E66F5", "status_bar_text" to "#4C4F69",
+            "status_bar_strong" to "#8839EF", "status_bar_dim" to "#6C6F85",
+            "status_bar_good" to "#40A02B", "status_bar_warn" to "#DF8E1D", "status_bar_bad" to "#FE640B",
+            "status_bar_critical" to "#D20F39", "shell_dollar" to "#179299",
+            "completion_menu_bg" to "#EFF1F5", "completion_menu_current_bg" to "#E6E9EF",
+            "selection_bg" to "#CCD0DA", "status_bar_bg" to "#EFF1F5", "voice_status_bg" to "#EFF1F5",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "┊",
     )
 
     val default = SkinPayload(
@@ -232,6 +294,8 @@ object BuiltinSkins {
     )
 
     val all: List<SkinPayload> = listOf(
+        tokyoNight,
+        catppuccin,
         default,
         ares,
         mono,
@@ -242,6 +306,19 @@ object BuiltinSkins {
         sisyphus,
         charizard,
     )
+
+    fun findByName(name: String?): SkinPayload? {
+        val key = name?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        return all.firstOrNull { it.name.equals(key, ignoreCase = true) }
+    }
+
+    fun displayLabel(skinName: String): String = when (skinName.lowercase()) {
+        "tokyo-night" -> "Tokyo Night"
+        "catppuccin" -> "Catppuccin"
+        "default" -> "Classic Gold"
+        "warm-lightmode" -> "Warm Light"
+        else -> skinName.replaceFirstChar { it.uppercase() }
+    }
 
     fun byName(name: String?): SkinPayload =
         all.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: default

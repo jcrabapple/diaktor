@@ -5,7 +5,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Primary sweeping upper wing blade -->
+    <!-- Primary sweeping upper wing blade (Tokyo Night Blue -> Violet -> Ice Cyan) -->
     <path android:pathData="M27,79 L41,47 L81,27 C78,34 73,40 66,43.5 L45.5,53.5 L34.5,76.5 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -14,12 +14,12 @@
                 android:startY="79"
                 android:endX="81"
                 android:endY="27"
-                android:startColor="#D97A18"
-                android:centerColor="#F2A72C"
-                android:endColor="#FCE07A" />
+                android:startColor="#7AA2F7"
+                android:centerColor="#BB9AF7"
+                android:endColor="#7DCFFF" />
         </aapt:attr>
     </path>
-    <!-- Middle aerodynamic feather blade -->
+    <!-- Middle aerodynamic feather blade (Electric Indigo -> Tokyo Blue -> Ice Cyan) -->
     <path android:pathData="M45.5,58.5 L75.5,43.5 C72.5,50 67.5,55 60.5,58.5 L42,67.5 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -28,11 +28,12 @@
                 android:startY="68"
                 android:endX="75.5"
                 android:endY="43.5"
-                android:startColor="#D97A18"
-                android:endColor="#F7C74C" />
+                android:startColor="#5A7FD6"
+                android:centerColor="#7AA2F7"
+                android:endColor="#B4F9F8" />
         </aapt:attr>
     </path>
-    <!-- Lower precision wing blade -->
+    <!-- Lower precision wing blade (Deep Storm Purple -> Tokyo Violet) -->
     <path android:pathData="M39,73.5 L69,58.5 C66,64.5 61,69 54,72 L36.5,79 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -41,8 +42,8 @@
                 android:startY="79"
                 android:endX="69"
                 android:endY="58.5"
-                android:startColor="#C96D12"
-                android:endColor="#F2A72C" />
+                android:startColor="#7E61C2"
+                android:endColor="#BB9AF7" />
         </aapt:attr>
     </path>
 </vector>

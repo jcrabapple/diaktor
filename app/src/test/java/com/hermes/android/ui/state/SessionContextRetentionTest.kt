@@ -3,6 +3,9 @@ package com.hermes.android.ui.state
 import android.app.Application
 import android.os.Looper
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
@@ -47,6 +50,7 @@ class SessionContextRetentionTest {
         val dsFile = File(tempFolder.newFolder("ds"), "settings.preferences_pb")
         val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
 
+        val vmStore = ViewModelStore()
         try {
             val store = HermesDatabaseStore(db)
             val credStore = InMemoryDeviceCredentialStore()
@@ -102,13 +106,20 @@ class SessionContextRetentionTest {
                 )
             )
 
-            val vm = HermesShellViewModel(
-                store = store,
-                credentialStore = credStore,
-                restClient = restClient,
-                gatewayClient = gatewayClient,
-                settingsRepository = settingsRepo,
-            )
+            val vm = ViewModelProvider(
+                vmStore,
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        HermesShellViewModel(
+                            store = store,
+                            credentialStore = credStore,
+                            restClient = restClient,
+                            gatewayClient = gatewayClient,
+                            settingsRepository = settingsRepo,
+                        ) as T
+                },
+            )[HermesShellViewModel::class.java]
 
             // Wait for Room + Main looper observers to load activeServer & sessions
             repeat(50) {
@@ -169,6 +180,9 @@ class SessionContextRetentionTest {
             assertEquals(12_800L, vm.uiState.value.contextUsedTokens)
             assertEquals(12_800L, vm.uiState.value.sessionUsage.contextUsedTokens)
         } finally {
+            vmStore.clear()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(50L)
             scope.cancel()
             db.close()
         }

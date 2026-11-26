@@ -90,8 +90,8 @@ class HermesShellViewModel(
         onSessionReclaimedCallback = { sessionId, reason ->
             handleGoneSession(sessionId, reason)
         },
-        onSkinUpdatedCallback = { skin ->
-            _uiState.update { it.copy(activeSkin = skin) }
+        onSkinUpdatedCallback = { _ ->
+            // App theme defaults to Tokyo Night and respects the user's selected theme in Settings.
         },
     )
 
@@ -104,9 +104,23 @@ class HermesShellViewModel(
     private var inEphemeralNewChat: Boolean = false
 
     init {
+        observePersistedTheme()
         observeGateway()
         observeServers()
         observeLaneB()
+    }
+
+    private fun observePersistedTheme() {
+        viewModelScope.launch {
+            settingsRepository.settings.collect { settings ->
+                val resolvedSkin = com.hermes.android.ui.theme.BuiltinSkins.findByName(settings.previewSkinName)
+                    ?: com.hermes.android.ui.theme.BuiltinSkins.tokyoNight
+                _uiState.update { current ->
+                    if (current.activeSkin.name == resolvedSkin.name) current
+                    else current.copy(activeSkin = resolvedSkin)
+                }
+            }
+        }
     }
 
     private fun observeGateway() {
@@ -414,14 +428,10 @@ class HermesShellViewModel(
         viewModelScope.launch {
             store.database.serverDao().observeServers().collect { servers ->
                 val active = servers.firstOrNull { it.isActive } ?: servers.firstOrNull()
-                val cachedSkin = active?.cachedSkinJson?.let { raw ->
-                    runCatching { HermesJson.decodeFromString(SkinPayload.serializer(), raw) }.getOrNull()
-                }
                 _uiState.update { current ->
                     current.copy(
                         servers = servers,
                         activeServer = active,
-                        activeSkin = cachedSkin ?: current.activeSkin,
                         showPairingScreen = servers.isEmpty() && current.showPairingScreen,
                     )
                 }
@@ -2596,6 +2606,9 @@ class HermesShellViewModel(
 
     fun previewSkin(skin: SkinPayload) {
         _uiState.update { it.copy(activeSkin = skin) }
+        viewModelScope.launch {
+            settingsRepository.setPreviewSkinName(skin.name)
+        }
     }
 
     private suspend fun persistPairedHost(

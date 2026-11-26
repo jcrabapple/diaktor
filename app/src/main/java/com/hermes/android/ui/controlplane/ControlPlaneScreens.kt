@@ -1479,13 +1479,64 @@ fun SearchableSettingsScreen(
                                 ) { Text(label) }
                             }
                         }
-                        BuiltinSkins.all.chunked(3).forEach { rowSkins ->
+                        val featuredSkins = listOf(BuiltinSkins.tokyoNight, BuiltinSkins.catppuccin)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (skin in featuredSkins) {
+                                val selected = activeSkin.name.equals(skin.name, ignoreCase = true)
+                                val swatchHex = skin.colors["ui_accent"] ?: "#7AA2F7"
+                                val swatchColor = runCatching {
+                                    androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(swatchHex))
+                                }.getOrDefault(cs.primary)
+                                Surface(
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainer,
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) cs.primary else cs.outlineVariant),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 54.dp)
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .clickable { onSelectPreviewSkin(skin) }
+                                        .testTag("settings_skin_${skin.name}"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = BuiltinSkins.displayLabel(skin.name),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (skin.name == "tokyo-night") "Default" else "Secondary",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        BuiltinSkins.all.drop(2).chunked(3).forEach { rowSkins ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 for (skin in rowSkins) {
-                                    val selected = activeSkin.name == skin.name
+                                    val selected = activeSkin.name.equals(skin.name, ignoreCase = true)
                                     Surface(
                                         color = if (selected) cs.primaryContainer else cs.surfaceContainer,
                                         shape = MaterialTheme.shapes.small,
@@ -1494,11 +1545,12 @@ fun SearchableSettingsScreen(
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
                                             .clip(MaterialTheme.shapes.small)
-                                            .clickable { onSelectPreviewSkin(skin) },
+                                            .clickable { onSelectPreviewSkin(skin) }
+                                            .testTag("settings_skin_${skin.name}"),
                                     ) {
                                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                                             Text(
-                                                text = skin.name,
+                                                text = BuiltinSkins.displayLabel(skin.name),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (selected) cs.onPrimaryContainer else cs.onSurface,
                                                 maxLines = 1,

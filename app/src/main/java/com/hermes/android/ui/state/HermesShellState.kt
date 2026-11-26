@@ -101,7 +101,7 @@ data class ContextPaneState(
 )
 
 data class HermesShellUiState(
-    val activeSkin: SkinPayload = BuiltinSkins.default,
+    val activeSkin: SkinPayload = BuiltinSkins.tokyoNight,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val activeServer: ServerEntity? = null,
     val servers: List<ServerEntity> = emptyList(),

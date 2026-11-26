@@ -180,7 +180,7 @@ fun SessionAndBotRosterContent(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF0D1017)),
+                    .background(Color(0xFF1A1B26)),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(

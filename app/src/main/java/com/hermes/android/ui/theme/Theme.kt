@@ -18,7 +18,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.hermes.android.protocol.model.SkinPayload
 
-private val DefaultDarkBundle = SkinToColorScheme.convert(BuiltinSkins.default, darkTheme = true)
+private val DefaultDarkBundle = SkinToColorScheme.convert(BuiltinSkins.tokyoNight, darkTheme = true)
 
 val LocalHermesColors = staticCompositionLocalOf { DefaultDarkBundle.extendedColors }
 val LocalHermesBranding = staticCompositionLocalOf { DefaultDarkBundle.branding }
@@ -26,7 +26,7 @@ val LocalReducedMotion = staticCompositionLocalOf { false }
 
 @Composable
 fun HermesTheme(
-    skin: SkinPayload = BuiltinSkins.default,
+    skin: SkinPayload = BuiltinSkins.tokyoNight,
     themeSource: ThemeSource = ThemeSource.SYNC_WITH_SERVER,
     polarity: ThemePolarity = ThemePolarity.SYSTEM,
     forceDarkStatusBarIcons: Boolean = false,
