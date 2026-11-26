@@ -570,6 +570,36 @@ class HermesRestClient(
         allowInsecureLan = allowInsecureLan,
     ) { HermesJson.decodeFromString(VoiceLiveStatusResponse.serializer(), it) }
 
+    suspend fun getProfileConfig(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        includeDefaults: Boolean = true,
+        allowInsecureLan: Boolean = false,
+    ): kotlinx.serialization.json.JsonObject = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/config",
+        query = buildList {
+            profile?.takeIf { it.isNotBlank() }?.let { add("profile" to it) }
+            add("include_defaults" to includeDefaults.toString())
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject }
+
+    suspend fun getEnvVars(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): kotlinx.serialization.json.JsonObject = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/env",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject }
+
     suspend fun setTtsLease(
         serverId: String,
         endpoint: EndpointDescriptor,

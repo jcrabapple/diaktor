@@ -226,6 +226,8 @@ fun InstrumentDeckShell(
     onOpenVoiceWizard: () -> Unit = {},
     onDismissVoiceWizard: () -> Unit = {},
     onSelectVoiceEngine: (String) -> Unit = {},
+    onTestGeminiLive: () -> Unit = {},
+    onSelectExistingVoiceProfile: (ProfileEntity) -> Unit = {},
     onRefreshVoiceDiagnostics: () -> Unit = {},
     onCreateVoiceProfile: (VoiceProfileWizardConfig) -> Unit = {},
     onStartVoiceWithProfileName: (String) -> Unit = { onStartVoice() },
@@ -941,8 +943,12 @@ fun InstrumentDeckShell(
         if (state.voiceSetup.sheetOpen) {
             VoiceProfileWizardSheet(
                 setupState = state.voiceSetup,
+                profiles = state.profiles,
+                activeProfileName = state.activeProfileName,
                 availableModels = state.availableModelOptions,
                 onSelectEngine = onSelectVoiceEngine,
+                onTestGeminiLive = onTestGeminiLive,
+                onSelectExistingVoiceProfile = onSelectExistingVoiceProfile,
                 onRefreshDiagnostics = onRefreshVoiceDiagnostics,
                 onCopyTip = onCopyText,
                 onCreateVoiceProfile = onCreateVoiceProfile,

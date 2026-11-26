@@ -175,7 +175,9 @@ class MainActivity : ComponentActivity() {
                     onOpenVoiceWizard = shellViewModel::openVoiceProfileWizard,
                     onDismissVoiceWizard = shellViewModel::dismissVoiceProfileWizard,
                     onSelectVoiceEngine = shellViewModel::selectVoiceEngine,
-                    onRefreshVoiceDiagnostics = shellViewModel::refreshVoiceSetupDiagnostics,
+                    onTestGeminiLive = { shellViewModel.validateGeminiLiveSetup() },
+                    onSelectExistingVoiceProfile = shellViewModel::selectExistingVoiceProfile,
+                    onRefreshVoiceDiagnostics = { shellViewModel.refreshVoiceSetupDiagnostics() },
                     onCreateVoiceProfile = shellViewModel::createRecommendedVoiceProfile,
                     onStartVoiceWithProfileName = { createdName ->
                         requestAndStartVoice(

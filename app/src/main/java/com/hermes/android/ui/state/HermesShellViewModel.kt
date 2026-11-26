@@ -20,12 +20,14 @@ import com.hermes.android.protocol.auth.DeviceCredential
 import com.hermes.android.protocol.auth.DeviceCredentialStore
 import com.hermes.android.protocol.client.HermesRestClient
 import com.hermes.android.protocol.client.PairOutcome
+import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.model.ApprovalRespondParams
 import com.hermes.android.protocol.model.CanonicalModelOverride
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
 import com.hermes.android.protocol.model.GatewayEvent
+import com.hermes.android.protocol.model.GeminiLiveTokenRequest
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.ProfileCreateRequest
@@ -36,10 +38,14 @@ import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.model.ToolsetSummary
 import com.hermes.android.protocol.model.ValueResult
 import com.hermes.android.protocol.model.VoiceConfigResponse
+import com.hermes.android.protocol.model.VoiceEndpointChannelConfig
 import com.hermes.android.protocol.model.VoiceLiveStatusResponse
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.protocol.ws.IncomingServerRequest
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
+import com.hermes.android.ui.controlplane.GeminiLiveValidationState
+import com.hermes.android.ui.controlplane.GeminiLiveValidationStatus
+import com.hermes.android.ui.controlplane.VoiceEngineOption
 import com.hermes.android.ui.controlplane.VoiceProfileWizardConfig
 import com.hermes.android.ui.controlplane.VoiceRecommendationItem
 import com.hermes.android.ui.dock.ActiveComposerTrigger
@@ -59,6 +65,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -126,10 +133,14 @@ class HermesShellViewModel(
                 _uiState.update { current ->
                     val skinChanged = current.activeSkin.name != resolvedSkin.name
                     val engineChanged = current.voiceSetup.selectedEngine != settings.voiceEnginePreference
-                    if (!skinChanged && !engineChanged) current
+                    val profileChanged = current.voiceSetup.selectedVoiceProfile != settings.preferredVoiceProfile
+                    if (!skinChanged && !engineChanged && !profileChanged) current
                     else current.copy(
                         activeSkin = resolvedSkin,
-                        voiceSetup = current.voiceSetup.copy(selectedEngine = settings.voiceEnginePreference),
+                        voiceSetup = current.voiceSetup.copy(
+                            selectedEngine = settings.voiceEnginePreference,
+                            selectedVoiceProfile = settings.preferredVoiceProfile,
+                        ),
                     )
                 }
             }
@@ -1649,9 +1660,13 @@ class HermesShellViewModel(
 
     fun openVoiceProfileWizard() {
         _uiState.update { cur ->
+            val targetProfile = cur.voiceSetup.selectedVoiceProfile
+                ?.takeIf { cand -> cur.profiles.any { it.name == cand } }
+                ?: cur.activeProfileName
             cur.copy(
                 voiceSetup = cur.voiceSetup.copy(
                     sheetOpen = true,
+                    inspectedProfileName = targetProfile,
                     errorMessage = null,
                     createErrorMessage = null,
                     createSuccessMessage = null,
@@ -1676,9 +1691,154 @@ class HermesShellViewModel(
         viewModelScope.launch {
             runCatching { settingsRepository.setVoiceEnginePreference(engineId) }
         }
+        if (engineId == VoiceEngineOption.GEMINI_LIVE.id) {
+            validateGeminiLiveSetup()
+        }
     }
 
-    fun refreshVoiceSetupDiagnostics() {
+    fun selectExistingVoiceProfile(profile: ProfileEntity) {
+        selectProfileOnHome(profile)
+        _uiState.update { cur ->
+            cur.copy(
+                voiceSetup = cur.voiceSetup.copy(
+                    selectedVoiceProfile = profile.name,
+                    inspectedProfileName = profile.name,
+                )
+            )
+        }
+        viewModelScope.launch {
+            runCatching { settingsRepository.setPreferredVoiceProfile(profile.name) }
+        }
+        refreshVoiceSetupDiagnostics(targetProfileOverride = profile.name)
+    }
+
+    fun validateGeminiLiveSetup(targetProfileOverride: String? = null) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext()
+            if (ctx == null) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        voiceSetup = cur.voiceSetup.copy(
+                            geminiValidation = GeminiLiveValidationState(
+                                status = GeminiLiveValidationStatus.ERROR,
+                                detail = "Connect to a Hermes host first to validate Gemini Live.",
+                            )
+                        )
+                    )
+                }
+                return@launch
+            }
+            val targetProfile = targetProfileOverride
+                ?: _uiState.value.voiceSetup.selectedVoiceProfile
+                    ?.takeIf { cand -> _uiState.value.profiles.any { it.name == cand } }
+                ?: ctx.profile
+
+            _uiState.update { cur ->
+                cur.copy(
+                    voiceSetup = cur.voiceSetup.copy(
+                        inspectedProfileName = targetProfile,
+                        geminiValidation = GeminiLiveValidationState(
+                            status = GeminiLiveValidationStatus.CHECKING,
+                            detail = "Checking GEMINI_API_KEY and testing Gemini Live on profile '$targetProfile'…",
+                        ),
+                    )
+                )
+            }
+
+            val envVars = runCatching {
+                restClient.getEnvVars(ctx.serverId, ctx.endpoint, targetProfile, ctx.allowInsecureLan)
+            }.getOrNull()
+            val geminiRow = (envVars?.get("GEMINI_API_KEY") as? JsonObject)
+                ?: (envVars?.get("GOOGLE_API_KEY") as? JsonObject)
+            val keyPresent = (geminiRow?.get("is_set") as? JsonPrimitive)?.booleanOrNull == true
+            val keyPreview = (geminiRow?.get("redacted_value") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+
+            val result = try {
+                restClient.mintGeminiLiveToken(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    request = GeminiLiveTokenRequest(),
+                    profile = targetProfile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+                GeminiLiveValidationState(
+                    status = GeminiLiveValidationStatus.READY,
+                    keyPresent = true,
+                    keyPreview = keyPreview,
+                    detail = buildString {
+                        append("GEMINI_API_KEY is present")
+                        if (keyPreview != null) append(" ($keyPreview)")
+                        append(" and Gemini Live token minting succeeded! Full-duplex calls are ready.")
+                    },
+                )
+            } catch (e: RestApiException) {
+                when (e.statusCode) {
+                    404, 405 -> {
+                        if (keyPresent) {
+                            GeminiLiveValidationState(
+                                status = GeminiLiveValidationStatus.KEY_OK_NO_ENDPOINT,
+                                keyPresent = true,
+                                keyPreview = keyPreview,
+                                detail = buildString {
+                                    append("GEMINI_API_KEY is present on Hermes")
+                                    if (keyPreview != null) append(" ($keyPreview)")
+                                    append(", so Gemini models and Gemini TTS work — but this Hermes server does not expose /api/audio/gemini-live/token yet. Calls will automatically use Hermes Streaming Voice instead.")
+                                },
+                            )
+                        } else {
+                            GeminiLiveValidationState(
+                                status = GeminiLiveValidationStatus.KEY_MISSING,
+                                keyPresent = false,
+                                detail = "GEMINI_API_KEY is not set on profile '$targetProfile', and /api/audio/gemini-live/token is not enabled on this server. Use Auto or Hermes Streaming Voice.",
+                            )
+                        }
+                    }
+                    503 -> GeminiLiveValidationState(
+                        status = GeminiLiveValidationStatus.KEY_MISSING,
+                        keyPresent = keyPresent,
+                        keyPreview = keyPreview,
+                        detail = "GEMINI_API_KEY is not configured for Gemini Live on profile '$targetProfile'.",
+                    )
+                    400, 401, 403, 500, 502 -> GeminiLiveValidationState(
+                        status = GeminiLiveValidationStatus.KEY_INVALID,
+                        keyPresent = keyPresent,
+                        keyPreview = keyPreview,
+                        detail = buildString {
+                            if (keyPresent) {
+                                append("GEMINI_API_KEY is set")
+                                if (keyPreview != null) append(" ($keyPreview)")
+                                append(", but the live Gemini test failed (HTTP ${e.statusCode}).")
+                            } else {
+                                append("Gemini Live test failed (HTTP ${e.statusCode}).")
+                            }
+                            val detailText = e.message.orEmpty().take(120).trim()
+                            if (detailText.isNotBlank()) append(" $detailText")
+                        },
+                    )
+                    else -> GeminiLiveValidationState(
+                        status = GeminiLiveValidationStatus.ERROR,
+                        keyPresent = keyPresent,
+                        keyPreview = keyPreview,
+                        detail = "Gemini Live check returned HTTP ${e.statusCode}.",
+                    )
+                }
+            } catch (t: Throwable) {
+                GeminiLiveValidationState(
+                    status = GeminiLiveValidationStatus.ERROR,
+                    keyPresent = keyPresent,
+                    keyPreview = keyPreview,
+                    detail = t.message?.take(160) ?: "Unable to test Gemini Live on host.",
+                )
+            }
+
+            _uiState.update { cur ->
+                cur.copy(voiceSetup = cur.voiceSetup.copy(geminiValidation = result))
+            }
+        }
+    }
+
+    fun refreshVoiceSetupDiagnostics(targetProfileOverride: String? = null) {
         viewModelScope.launch {
             val ctx = activeEndpointContext()
             if (ctx == null) {
@@ -1692,10 +1852,16 @@ class HermesShellViewModel(
                 }
                 return@launch
             }
+            val targetProfile = targetProfileOverride
+                ?: _uiState.value.voiceSetup.selectedVoiceProfile
+                    ?.takeIf { cand -> _uiState.value.profiles.any { it.name == cand } }
+                ?: ctx.profile
+
             _uiState.update { cur ->
                 cur.copy(
                     voiceSetup = cur.voiceSetup.copy(
                         isLoading = true,
+                        inspectedProfileName = targetProfile,
                         errorMessage = null,
                     )
                 )
@@ -1705,22 +1871,41 @@ class HermesShellViewModel(
                 refreshModelOptionsCatalog()
             }
 
-            val voiceCfg = runCatching {
-                restClient.getVoiceConfig(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+            val profileConfig = runCatching {
+                restClient.getProfileConfig(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    profile = targetProfile,
+                    includeDefaults = true,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.getOrNull()
+            val envVars = runCatching {
+                restClient.getEnvVars(ctx.serverId, ctx.endpoint, targetProfile, ctx.allowInsecureLan)
+            }.getOrNull()
+            val clientVoiceCfg = runCatching {
+                restClient.getVoiceConfig(ctx.serverId, ctx.endpoint, targetProfile, ctx.allowInsecureLan)
             }.getOrNull()
             val liveStatus = runCatching {
-                restClient.getVoiceLiveStatus(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                restClient.getVoiceLiveStatus(ctx.serverId, ctx.endpoint, targetProfile, ctx.allowInsecureLan)
             }.getOrNull()
             val toolsets = runCatching {
-                restClient.getToolsets(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                restClient.getToolsets(ctx.serverId, ctx.endpoint, targetProfile, ctx.allowInsecureLan)
             }.getOrElse { emptyList() }
+
+            val resolvedVoiceCfg = resolveAuthoritativeVoiceConfig(
+                profileConfig = profileConfig,
+                clientDirectConfig = clientVoiceCfg,
+                envVars = envVars,
+            )
 
             val models = _uiState.value.availableModelOptions
             val recommendedModel = pickRecommendedFastVoiceModel(models)
             val profiles = _uiState.value.profiles
             val recommendations = buildVoiceRecommendations(
-                voiceConfig = voiceCfg,
+                voiceConfig = resolvedVoiceCfg,
                 liveStatus = liveStatus,
+                envVars = envVars,
                 profiles = profiles,
                 recommendedModel = recommendedModel,
             )
@@ -1729,13 +1914,14 @@ class HermesShellViewModel(
                 cur.copy(
                     voiceSetup = cur.voiceSetup.copy(
                         isLoading = false,
-                        voiceConfig = voiceCfg,
+                        inspectedProfileName = targetProfile,
+                        voiceConfig = resolvedVoiceCfg,
                         voiceLiveStatus = liveStatus,
                         availableToolsets = toolsets,
                         recommendations = recommendations,
                         suggestedProfileName = suggestVoiceProfileName(cur.profiles),
                         recommendedModel = recommendedModel ?: pickRecommendedFastVoiceModel(cur.availableModelOptions),
-                        errorMessage = if (voiceCfg == null && liveStatus == null && toolsets.isEmpty()) {
+                        errorMessage = if (profileConfig == null && clientVoiceCfg == null && liveStatus == null && toolsets.isEmpty()) {
                             "Could not read voice diagnostics from Hermes. Ensure your host is online."
                         } else {
                             null
@@ -1743,7 +1929,82 @@ class HermesShellViewModel(
                     )
                 )
             }
+
+            if (_uiState.value.voiceSetup.selectedEngine == VoiceEngineOption.GEMINI_LIVE.id) {
+                validateGeminiLiveSetup(targetProfileOverride = targetProfile)
+            }
         }
+    }
+
+    private fun resolveAuthoritativeVoiceConfig(
+        profileConfig: JsonObject?,
+        clientDirectConfig: VoiceConfigResponse?,
+        envVars: JsonObject?,
+    ): VoiceConfigResponse {
+        fun JsonObject.str(key: String): String? =
+            (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+        fun envIsSet(varName: String): Boolean =
+            ((envVars?.get(varName) as? JsonObject)?.get("is_set") as? JsonPrimitive)?.booleanOrNull == true
+
+        // ── TTS from /api/config (`tts.provider` + `tts.<provider>.model/voice`) ──
+        val ttsObj = profileConfig?.get("tts") as? JsonObject
+        val ttsProvider = ttsObj?.str("provider")
+            ?: clientDirectConfig?.tts?.provider?.takeIf { it.isNotBlank() }
+        val ttsSub = ttsProvider?.let { ttsObj?.get(it.lowercase()) as? JsonObject }
+        val ttsModel = ttsSub?.str("model")
+            ?: ttsSub?.str("model_id")
+            ?: clientDirectConfig?.tts?.model
+        val ttsVoice = ttsSub?.str("voice")
+            ?: ttsSub?.str("voice_id")
+            ?: ttsSub?.str("voice_name")
+            ?: clientDirectConfig?.tts?.voice
+        val resolvedTts = VoiceEndpointChannelConfig(
+            mode = clientDirectConfig?.tts?.mode ?: "relay",
+            provider = ttsProvider,
+            model = ttsModel,
+            voice = ttsVoice,
+            reason = clientDirectConfig?.tts?.reason,
+        )
+
+        // ── STT from /api/config (`stt.enabled`, `stt.provider` or autodetected `local`) ──
+        val sttObj = profileConfig?.get("stt") as? JsonObject
+        val sttEnabled = (sttObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true
+        val explicitSttProvider = sttObj?.str("provider")
+            ?: clientDirectConfig?.stt?.provider?.takeIf { it.isNotBlank() }
+        val sttProvider = when {
+            !sttEnabled -> null
+            !explicitSttProvider.isNullOrBlank() -> explicitSttProvider
+            sttObj != null -> {
+                // Hermes autodetects STT when `stt.enabled: true` and `stt.provider` is unset.
+                when {
+                    (sttObj["local"] as? JsonObject)?.str("model") != null -> "local"
+                    envIsSet("GROQ_API_KEY") -> "groq"
+                    envIsSet("OPENAI_API_KEY") -> "openai"
+                    envIsSet("ELEVENLABS_API_KEY") -> "elevenlabs"
+                    envIsSet("MISTRAL_API_KEY") -> "mistral"
+                    else -> "local"
+                }
+            }
+            else -> null
+        }
+        val sttSub = sttProvider?.let { sttObj?.get(it.lowercase()) as? JsonObject }
+        val sttModel = sttSub?.str("model")
+            ?: sttSub?.str("model_id")
+            ?: clientDirectConfig?.stt?.model
+        val sttStreaming = (sttObj?.get("streaming") as? JsonPrimitive)?.booleanOrNull == true
+        val resolvedStt = VoiceEndpointChannelConfig(
+            mode = if (sttStreaming) "streaming" else (clientDirectConfig?.stt?.mode ?: "relay"),
+            provider = sttProvider,
+            model = sttModel,
+            reason = if (!sttEnabled) "disabled in config.yaml" else clientDirectConfig?.stt?.reason,
+        )
+
+        return VoiceConfigResponse(
+            ok = profileConfig != null || clientDirectConfig?.ok == true,
+            stt = resolvedStt,
+            tts = resolvedTts,
+        )
     }
 
     fun createRecommendedVoiceProfile(config: VoiceProfileWizardConfig) {
@@ -1842,12 +2103,15 @@ class HermesShellViewModel(
 
                 // Refresh profile list from host and select the newly created voice profile.
                 runCatching { refreshProfilesAndFlushOutbox(ctx.serverId) }
+                runCatching { settingsRepository.setPreferredVoiceProfile(finalName) }
                 _uiState.update { cur ->
                     val modelNote = config.modelId?.substringAfterLast('/')?.let { " · $it" }.orEmpty()
                     cur.copy(
                         activeProfileName = finalName,
                         voiceSetup = cur.voiceSetup.copy(
                             isCreatingProfile = false,
+                            selectedVoiceProfile = finalName,
+                            inspectedProfileName = finalName,
                             createdProfileName = finalName,
                             createSuccessMessage = "Created '$finalName'$modelNote (thinking: ${config.reasoningEffort}, ${config.enabledToolsets.size} tools). You can customize it anytime in Hermes.",
                         ),
@@ -1898,9 +2162,12 @@ class HermesShellViewModel(
     private fun buildVoiceRecommendations(
         voiceConfig: VoiceConfigResponse?,
         liveStatus: VoiceLiveStatusResponse?,
+        envVars: JsonObject?,
         profiles: List<ProfileEntity>,
         recommendedModel: ModelChoiceItem?,
     ): List<VoiceRecommendationItem> = buildList {
+        val geminiKeySet = ((envVars?.get("GEMINI_API_KEY") as? JsonObject)?.get("is_set") as? JsonPrimitive)?.booleanOrNull == true ||
+            ((envVars?.get("GOOGLE_API_KEY") as? JsonObject)?.get("is_set") as? JsonPrimitive)?.booleanOrNull == true
         val sttProv = voiceConfig?.stt?.provider?.trim().orEmpty()
         val sttModel = voiceConfig?.stt?.model?.trim().orEmpty()
         if (sttProv.isBlank() || sttProv.equals("none", ignoreCase = true)) {
@@ -1922,7 +2189,11 @@ class HermesShellViewModel(
                     detail = buildString {
                         append("Hermes is transcribing speech with $sttProv")
                         if (sttModel.isNotBlank()) append(" ($sttModel)")
-                        append(". Streaming STT is used automatically when supported.")
+                        if (voiceConfig?.stt?.mode == "streaming") {
+                            append(" with live partial streaming enabled.")
+                        } else {
+                            append(". Streaming STT is used automatically when supported.")
+                        }
                     },
                     badge = "Active",
                     isConfigured = true,
@@ -1932,6 +2203,7 @@ class HermesShellViewModel(
 
         val ttsProv = voiceConfig?.tts?.provider?.trim().orEmpty()
         val ttsVoice = voiceConfig?.tts?.voice?.trim().orEmpty()
+        val ttsModel = voiceConfig?.tts?.model?.trim().orEmpty()
         if (ttsProv.isBlank() || ttsProv.equals("none", ignoreCase = true)) {
             add(
                 VoiceRecommendationItem(
@@ -1944,19 +2216,27 @@ class HermesShellViewModel(
                 )
             )
         } else {
-            val isEdgeOrLocal = ttsProv.lowercase() in setOf("kokoro", "piper", "local", "edge", "openai", "elevenlabs", "neu", "neutts")
+            val isFastStreaming = ttsProv.lowercase() in setOf(
+                "kokoro", "piper", "kittentts", "local", "edge", "openai", "elevenlabs", "gemini", "neutts",
+            )
             add(
                 VoiceRecommendationItem(
                     id = "tts_ok",
                     title = "TTS Ready: $ttsProv",
                     detail = buildString {
                         append("Speaking via /api/audio/speak-stream using $ttsProv")
-                        if (ttsVoice.isNotBlank()) append(" ($ttsVoice)")
-                        if (!isEdgeOrLocal) append(". Tip: local Kokoro/Piper or OpenAI/ElevenLabs delivers the lowest first-word latency.")
+                        val details = listOfNotNull(
+                            ttsVoice.takeIf { it.isNotBlank() },
+                            ttsModel.takeIf { it.isNotBlank() },
+                        )
+                        if (details.isNotEmpty()) append(" (${details.joinToString(" · ")})")
+                        if (!isFastStreaming) {
+                            append(". Tip: local Piper/KittenTTS/Kokoro or Edge/OpenAI/ElevenLabs delivers the lowest first-word latency.")
+                        }
                     },
                     badge = "Streaming",
                     isConfigured = true,
-                    commandOrTip = if (!isEdgeOrLocal) "hermes voice setup" else null,
+                    commandOrTip = if (!isFastStreaming) "hermes voice setup" else null,
                 )
             )
         }
@@ -1967,8 +2247,18 @@ class HermesShellViewModel(
                 VoiceRecommendationItem(
                     id = "live_ok",
                     title = "Realtime Live Voice Available",
-                    detail = "Your host supports native realtime voice (${liveStatus?.model ?: liveStatus?.mode}). Select Auto or Gemini Live above.",
+                    detail = "Your host supports native realtime voice (${liveStatus?.model ?: liveStatus?.mode}).",
                     badge = "Available",
+                    isConfigured = true,
+                )
+            )
+        } else if (geminiKeySet) {
+            add(
+                VoiceRecommendationItem(
+                    id = "gemini_key_present",
+                    title = "GEMINI_API_KEY Detected on Host",
+                    detail = "Your Hermes host already has GEMINI_API_KEY configured. Select Gemini Live above to test live token support, or use Hermes Streaming Voice with your configured TTS.",
+                    badge = "Key Set",
                     isConfigured = true,
                 )
             )
@@ -1977,7 +2267,7 @@ class HermesShellViewModel(
                 VoiceRecommendationItem(
                     id = "live_optional",
                     title = "Optional: Native Full-Duplex Voice",
-                    detail = "Hermes Streaming Voice works great right now with any model. To also enable native speech-to-speech, add GEMINI_API_KEY (or OPENAI_API_KEY for GPT-Live) on your host.",
+                    detail = "Hermes Streaming Voice works great right now with any model. To also enable Gemini Live or GPT-Live, set GEMINI_API_KEY or OPENAI_API_KEY on your host.",
                     badge = "Optional",
                     isConfigured = false,
                     commandOrTip = "hermes env set GEMINI_API_KEY <your-key>",
@@ -1995,7 +2285,7 @@ class HermesShellViewModel(
                 VoiceRecommendationItem(
                     id = "fast_profile",
                     title = "Create a Dedicated Fast Voice Profile",
-                    detail = "Use the wizard below to create a lean profile with $fastHint, low thinking, and spoken SOUL.md for snappy calls.",
+                    detail = "Pick an existing profile below, or create a lean profile with $fastHint, low thinking, and spoken SOUL.md for snappy calls.",
                     badge = "1-Tap Below",
                     isConfigured = false,
                 )

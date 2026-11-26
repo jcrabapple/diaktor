@@ -15,9 +15,12 @@ import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.chained.VadSpeedPreset
 import com.hermes.android.audio.chained.VoiceInputMode
+import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.protocol.model.ToolsetSummary
 import com.hermes.android.protocol.model.VoiceConfigResponse
 import com.hermes.android.protocol.model.VoiceEndpointChannelConfig
+import com.hermes.android.ui.controlplane.GeminiLiveValidationState
+import com.hermes.android.ui.controlplane.GeminiLiveValidationStatus
 import com.hermes.android.ui.controlplane.VoiceEngineOption
 import com.hermes.android.ui.controlplane.VoiceProfileWizardConfig
 import com.hermes.android.ui.controlplane.VoiceProfileWizardSheet
@@ -218,5 +221,75 @@ class VoicePhase1And2UiTest {
         assertTrue("web" in createdConfig!!.enabledToolsets)
         assertTrue("memory" in createdConfig!!.enabledToolsets)
         assertTrue("terminal" !in createdConfig!!.enabledToolsets)
+    }
+
+    @Test
+    fun voiceProfileWizardShowsGeminiLiveValidationAndExistingProfileSelector() {
+        var retested = false
+        var selectedExisting: ProfileEntity? = null
+        var calledProfileName: String? = null
+
+        val profiles = listOf(
+            ProfileEntity(
+                serverId = "srv-1",
+                name = "default",
+                displayName = "Default",
+                model = "claude-sonnet-4-6",
+                updatedAt = 0L,
+            ),
+            ProfileEntity(
+                serverId = "srv-1",
+                name = "home-assistant",
+                displayName = "Home Assistant Voice",
+                model = "gemini-2.5-flash",
+                updatedAt = 0L,
+            ),
+        )
+        val setupState = VoiceSetupUiState(
+            sheetOpen = true,
+            inspectedProfileName = "home-assistant",
+            selectedVoiceProfile = "home-assistant",
+            selectedEngine = VoiceEngineOption.GEMINI_LIVE.id,
+            geminiValidation = GeminiLiveValidationState(
+                status = GeminiLiveValidationStatus.KEY_OK_NO_ENDPOINT,
+                keyPresent = true,
+                keyPreview = "AIza...9012",
+                detail = "GEMINI_API_KEY is present on Hermes (AIza...9012).",
+            ),
+            voiceConfig = VoiceConfigResponse(
+                ok = true,
+                stt = VoiceEndpointChannelConfig(provider = "local", model = "base"),
+                tts = VoiceEndpointChannelConfig(provider = "gemini", model = "gemini-2.5-flash-preview-tts", voice = "Leda"),
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                VoiceProfileWizardSheet(
+                    setupState = setupState,
+                    profiles = profiles,
+                    activeProfileName = "home-assistant",
+                    availableModels = listOf(ModelChoiceItem("gemini-2.5-flash", "gemini-2.5-flash", "google", "Google")),
+                    onSelectEngine = {},
+                    onTestGeminiLive = { retested = true },
+                    onSelectExistingVoiceProfile = { selectedExisting = it },
+                    onRefreshDiagnostics = {},
+                    onCopyTip = {},
+                    onCreateVoiceProfile = {},
+                    onStartVoiceWithCreatedProfile = { calledProfileName = it },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("voice_gemini_validation_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_gemini_retest_button").performScrollTo().performClick()
+        assertTrue(retested)
+
+        composeRule.onNodeWithTag("voice_wizard_existing_profile_home-assistant").performScrollTo().performClick()
+        assertEquals("home-assistant", selectedExisting?.name)
+
+        composeRule.onNodeWithTag("voice_wizard_call_selected_profile_button").performScrollTo().performClick()
+        assertEquals("home-assistant", calledProfileName)
     }
 }

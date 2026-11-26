@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.protocol.model.ToolsetSummary
 import com.hermes.android.protocol.model.VoiceConfigResponse
 import com.hermes.android.protocol.model.VoiceLiveStatusResponse
@@ -131,6 +132,23 @@ enum class VoiceSoulPreset(
     ),
 }
 
+enum class GeminiLiveValidationStatus {
+    IDLE,
+    CHECKING,
+    READY,
+    KEY_OK_NO_ENDPOINT,
+    KEY_MISSING,
+    KEY_INVALID,
+    ERROR,
+}
+
+data class GeminiLiveValidationState(
+    val status: GeminiLiveValidationStatus = GeminiLiveValidationStatus.IDLE,
+    val keyPresent: Boolean = false,
+    val keyPreview: String? = null,
+    val detail: String = "",
+)
+
 data class VoiceRecommendationItem(
     val id: String,
     val title: String,
@@ -144,8 +162,11 @@ data class VoiceSetupUiState(
     val sheetOpen: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val inspectedProfileName: String = "default",
+    val selectedVoiceProfile: String? = null,
     val voiceConfig: VoiceConfigResponse? = null,
     val voiceLiveStatus: VoiceLiveStatusResponse? = null,
+    val geminiValidation: GeminiLiveValidationState = GeminiLiveValidationState(),
     val availableToolsets: List<ToolsetSummary> = emptyList(),
     val recommendations: List<VoiceRecommendationItem> = emptyList(),
     val selectedEngine: String = VoiceEngineOption.AUTO.id,
@@ -181,8 +202,12 @@ val DEFAULT_FAST_VOICE_TOOLSETS = setOf(
 @Composable
 fun VoiceProfileWizardSheet(
     setupState: VoiceSetupUiState,
+    profiles: List<ProfileEntity> = emptyList(),
+    activeProfileName: String = "default",
     availableModels: List<ModelChoiceItem>,
     onSelectEngine: (String) -> Unit,
+    onTestGeminiLive: () -> Unit = {},
+    onSelectExistingVoiceProfile: (ProfileEntity) -> Unit = {},
     onRefreshDiagnostics: () -> Unit,
     onCopyTip: (String) -> Unit,
     onCreateVoiceProfile: (VoiceProfileWizardConfig) -> Unit,
@@ -380,6 +405,129 @@ fun VoiceProfileWizardSheet(
                         }
                     }
                 }
+
+                // Gemini Live Key & Endpoint Live Validation Card (shown when Gemini Live is chosen)
+                if (setupState.selectedEngine == VoiceEngineOption.GEMINI_LIVE.id) {
+                    val gv = setupState.geminiValidation
+                    val borderColor = when (gv.status) {
+                        GeminiLiveValidationStatus.READY -> hermesColors.ok.copy(alpha = 0.65f)
+                        GeminiLiveValidationStatus.KEY_OK_NO_ENDPOINT -> hermesColors.warn.copy(alpha = 0.65f)
+                        GeminiLiveValidationStatus.KEY_MISSING,
+                        GeminiLiveValidationStatus.KEY_INVALID,
+                        GeminiLiveValidationStatus.ERROR -> cs.error.copy(alpha = 0.65f)
+                        else -> cs.outlineVariant
+                    }
+                    val statusBadge = when (gv.status) {
+                        GeminiLiveValidationStatus.IDLE -> "Not tested"
+                        GeminiLiveValidationStatus.CHECKING -> "Testing…"
+                        GeminiLiveValidationStatus.READY -> "Verified"
+                        GeminiLiveValidationStatus.KEY_OK_NO_ENDPOINT -> "Key OK · Server N/A"
+                        GeminiLiveValidationStatus.KEY_MISSING -> "Key Missing"
+                        GeminiLiveValidationStatus.KEY_INVALID -> "Key Invalid"
+                        GeminiLiveValidationStatus.ERROR -> "Test Failed"
+                    }
+                    val badgeColor = when (gv.status) {
+                        GeminiLiveValidationStatus.READY -> hermesColors.ok
+                        GeminiLiveValidationStatus.KEY_OK_NO_ENDPOINT -> hermesColors.warn
+                        GeminiLiveValidationStatus.KEY_MISSING,
+                        GeminiLiveValidationStatus.KEY_INVALID,
+                        GeminiLiveValidationStatus.ERROR -> cs.error
+                        else -> cs.primary
+                    }
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.2.dp, borderColor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_gemini_validation_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (gv.status == GeminiLiveValidationStatus.CHECKING) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = if (gv.status == GeminiLiveValidationStatus.READY) {
+                                                Icons.Outlined.CheckCircle
+                                            } else {
+                                                Icons.Outlined.Info
+                                            },
+                                            contentDescription = null,
+                                            tint = badgeColor,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Gemini Live Key Check (${setupState.inspectedProfileName})",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    color = badgeColor.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text(
+                                        text = statusBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeColor,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                            if (gv.detail.isNotBlank()) {
+                                Text(
+                                    text = gv.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = onTestGeminiLive,
+                                    enabled = gv.status != GeminiLiveValidationStatus.CHECKING,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .testTag("voice_gemini_retest_button"),
+                                ) {
+                                    Text(
+                                        text = if (gv.status == GeminiLiveValidationStatus.CHECKING) "Testing…" else "Test Gemini Live",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                                if (gv.status == GeminiLiveValidationStatus.KEY_MISSING) {
+                                    OutlinedButton(
+                                        onClick = { onCopyTip("hermes env set GEMINI_API_KEY <your-key>") },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.height(36.dp),
+                                    ) {
+                                        Text("Copy set-key cmd", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // ── Section 2: Host Voice Stack & Recommendations ────────────────────────
@@ -508,6 +656,117 @@ fun VoiceProfileWizardSheet(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
+
+            // ── Section 2b: Choose Existing Profile for Voice ────────────────────────
+            if (profiles.isNotEmpty()) {
+                val chosenProfileName = setupState.selectedVoiceProfile
+                    ?.takeIf { candidate -> profiles.any { it.name == candidate } }
+                    ?: activeProfileName
+                val chosenProfile = profiles.firstOrNull { it.name == chosenProfileName } ?: profiles.first()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "USE AN EXISTING PROFILE FOR VOICE",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.primary,
+                        )
+                        Text(
+                            text = "Pick any existing Hermes profile (such as a custom voice or Home Assistant profile) to use for calls.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        profiles.forEach { profile ->
+                            val selected = profile.name == chosenProfile.name
+                            val display = profile.displayName.ifBlank { profile.name }
+                            val modelShort = profile.model?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                            Surface(
+                                color = if (selected) cs.primaryContainer else cs.surfaceContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) cs.primary else cs.outlineVariant,
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectExistingVoiceProfile(profile) }
+                                    .testTag("voice_wizard_existing_profile_${profile.name}"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = cs.onPrimaryContainer,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = display,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (modelShort != null) {
+                                            Text(
+                                                text = modelShort,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) {
+                                                    cs.onPrimaryContainer.copy(alpha = 0.8f)
+                                                } else {
+                                                    cs.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { onStartVoiceWithCreatedProfile(chosenProfile.name) },
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("voice_wizard_call_selected_profile_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Call,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Start Voice Call with ${chosenProfile.displayName.ifBlank { chosenProfile.name }}",
+                            color = cs.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
