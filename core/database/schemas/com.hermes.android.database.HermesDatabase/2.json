@@ -1,0 +1,914 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "38f66eebeb99c0ecbc3a7634a6fa44a9",
+    "entities": [
+      {
+        "tableName": "servers",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverId` TEXT NOT NULL, `serverName` TEXT NOT NULL, `deviceId` TEXT NOT NULL, `defaultProfile` TEXT NOT NULL, `profileScope` TEXT NOT NULL, `cachedSkinJson` TEXT, `isActive` INTEGER NOT NULL, `lastConnectedAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`))",
+        "fields": [
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverName",
+            "columnName": "serverName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "defaultProfile",
+            "columnName": "defaultProfile",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "profileScope",
+            "columnName": "profileScope",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cachedSkinJson",
+            "columnName": "cachedSkinJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isActive",
+            "columnName": "isActive",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastConnectedAt",
+            "columnName": "lastConnectedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_servers_isActive",
+            "unique": false,
+            "columnNames": [
+              "isActive"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_servers_isActive` ON `${TABLE_NAME}` (`isActive`)"
+          }
+        ]
+      },
+      {
+        "tableName": "server_endpoints",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverId` TEXT NOT NULL, `url` TEXT NOT NULL, `kind` TEXT NOT NULL, `spkiSha256` TEXT, `allowInsecureLan` INTEGER NOT NULL, `priority` INTEGER NOT NULL, `lastReachableAt` INTEGER, `lastLatencyMs` INTEGER, PRIMARY KEY(`serverId`, `url`), FOREIGN KEY(`serverId`) REFERENCES `servers`(`serverId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "spkiSha256",
+            "columnName": "spkiSha256",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "allowInsecureLan",
+            "columnName": "allowInsecureLan",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priority",
+            "columnName": "priority",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastReachableAt",
+            "columnName": "lastReachableAt",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastLatencyMs",
+            "columnName": "lastLatencyMs",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverId",
+            "url"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_server_endpoints_serverId_priority",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "priority"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_server_endpoints_serverId_priority` ON `${TABLE_NAME}` (`serverId`, `priority`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "servers",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "serverId"
+            ],
+            "referencedColumns": [
+              "serverId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "profiles",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverId` TEXT NOT NULL, `name` TEXT NOT NULL, `displayName` TEXT NOT NULL, `model` TEXT, `provider` TEXT, `description` TEXT NOT NULL, `isDefault` INTEGER NOT NULL, `hasAvatar` INTEGER NOT NULL, `canonicalBotSessionId` TEXT, `workerSessionId` TEXT, `unreadCount` INTEGER NOT NULL, `openRequestCount` INTEGER NOT NULL, `pendingRequestKindsJson` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `name`), FOREIGN KEY(`serverId`) REFERENCES `servers`(`serverId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "displayName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "model",
+            "columnName": "model",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "provider",
+            "columnName": "provider",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "description",
+            "columnName": "description",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDefault",
+            "columnName": "isDefault",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hasAvatar",
+            "columnName": "hasAvatar",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "canonicalBotSessionId",
+            "columnName": "canonicalBotSessionId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "workerSessionId",
+            "columnName": "workerSessionId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "unreadCount",
+            "columnName": "unreadCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openRequestCount",
+            "columnName": "openRequestCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pendingRequestKindsJson",
+            "columnName": "pendingRequestKindsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverId",
+            "name"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_profiles_serverId_isDefault",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "isDefault"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_profiles_serverId_isDefault` ON `${TABLE_NAME}` (`serverId`, `isDefault`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "servers",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "serverId"
+            ],
+            "referencedColumns": [
+              "serverId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `storedSessionId` TEXT NOT NULL, `lineageRootId` TEXT, `title` TEXT NOT NULL, `preview` TEXT NOT NULL, `model` TEXT, `source` TEXT, `isCanonicalBotChat` INTEGER NOT NULL, `isRunning` INTEGER NOT NULL, `isArchived` INTEGER NOT NULL, `isHidden` INTEGER NOT NULL, `isPinned` INTEGER NOT NULL, `unread` INTEGER NOT NULL, `messageCount` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `executionGeneration` INTEGER NOT NULL, `authorityEpoch` INTEGER NOT NULL, `replayEpoch` TEXT, `lastSeq` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `lastActiveAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `profileName`, `sessionId`), FOREIGN KEY(`serverId`, `profileName`) REFERENCES `profiles`(`serverId`, `name`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "profileName",
+            "columnName": "profileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "storedSessionId",
+            "columnName": "storedSessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineageRootId",
+            "columnName": "lineageRootId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "preview",
+            "columnName": "preview",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "model",
+            "columnName": "model",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isCanonicalBotChat",
+            "columnName": "isCanonicalBotChat",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isRunning",
+            "columnName": "isRunning",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isArchived",
+            "columnName": "isArchived",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isHidden",
+            "columnName": "isHidden",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPinned",
+            "columnName": "isPinned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unread",
+            "columnName": "unread",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "messageCount",
+            "columnName": "messageCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "revision",
+            "columnName": "revision",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "executionGeneration",
+            "columnName": "executionGeneration",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "authorityEpoch",
+            "columnName": "authorityEpoch",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "replayEpoch",
+            "columnName": "replayEpoch",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSeq",
+            "columnName": "lastSeq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastActiveAt",
+            "columnName": "lastActiveAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverId",
+            "profileName",
+            "sessionId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_sessions_serverId_profileName_lastActiveAt",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "lastActiveAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sessions_serverId_profileName_lastActiveAt` ON `${TABLE_NAME}` (`serverId`, `profileName`, `lastActiveAt`)"
+          },
+          {
+            "name": "index_sessions_serverId_profileName_isCanonicalBotChat",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "isCanonicalBotChat"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sessions_serverId_profileName_isCanonicalBotChat` ON `${TABLE_NAME}` (`serverId`, `profileName`, `isCanonicalBotChat`)"
+          },
+          {
+            "name": "index_sessions_serverId_profileName_title",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "title"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sessions_serverId_profileName_title` ON `${TABLE_NAME}` (`serverId`, `profileName`, `title`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "profiles",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "serverId",
+              "profileName"
+            ],
+            "referencedColumns": [
+              "serverId",
+              "name"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "timeline_items",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `itemId` TEXT NOT NULL, `serverRowId` INTEGER, `clientTurnId` TEXT, `submissionId` TEXT, `turnId` TEXT, `role` TEXT NOT NULL, `itemKind` TEXT NOT NULL, `content` TEXT NOT NULL, `renderedContent` TEXT, `toolName` TEXT, `toolCallId` TEXT, `toolArgsJson` TEXT, `toolResultSummary` TEXT, `inlineDiff` TEXT, `displayKind` TEXT, `displayMetadataJson` TEXT, `interrupted` INTEGER NOT NULL, `status` TEXT NOT NULL, `seq` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `profileName`, `sessionId`, `itemId`), FOREIGN KEY(`serverId`, `profileName`, `sessionId`) REFERENCES `sessions`(`serverId`, `profileName`, `sessionId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "profileName",
+            "columnName": "profileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "itemId",
+            "columnName": "itemId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverRowId",
+            "columnName": "serverRowId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "clientTurnId",
+            "columnName": "clientTurnId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "submissionId",
+            "columnName": "submissionId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "turnId",
+            "columnName": "turnId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "role",
+            "columnName": "role",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "itemKind",
+            "columnName": "itemKind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "content",
+            "columnName": "content",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "renderedContent",
+            "columnName": "renderedContent",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "toolName",
+            "columnName": "toolName",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "toolCallId",
+            "columnName": "toolCallId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "toolArgsJson",
+            "columnName": "toolArgsJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "toolResultSummary",
+            "columnName": "toolResultSummary",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "inlineDiff",
+            "columnName": "inlineDiff",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "displayKind",
+            "columnName": "displayKind",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "displayMetadataJson",
+            "columnName": "displayMetadataJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "interrupted",
+            "columnName": "interrupted",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "seq",
+            "columnName": "seq",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverId",
+            "profileName",
+            "sessionId",
+            "itemId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_timeline_items_serverId_profileName_sessionId_createdAt",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "sessionId",
+              "createdAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_timeline_items_serverId_profileName_sessionId_createdAt` ON `${TABLE_NAME}` (`serverId`, `profileName`, `sessionId`, `createdAt`)"
+          },
+          {
+            "name": "index_timeline_items_serverId_profileName_sessionId_serverRowId",
+            "unique": true,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "sessionId",
+              "serverRowId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_timeline_items_serverId_profileName_sessionId_serverRowId` ON `${TABLE_NAME}` (`serverId`, `profileName`, `sessionId`, `serverRowId`)"
+          },
+          {
+            "name": "index_timeline_items_serverId_profileName_sessionId_clientTurnId",
+            "unique": true,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "sessionId",
+              "clientTurnId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_timeline_items_serverId_profileName_sessionId_clientTurnId` ON `${TABLE_NAME}` (`serverId`, `profileName`, `sessionId`, `clientTurnId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "pending_server_requests",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`serverId` TEXT NOT NULL, `requestId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `kind` TEXT NOT NULL, `method` TEXT NOT NULL, `payloadJson` TEXT NOT NULL, `status` TEXT NOT NULL, `executionGeneration` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `requestId`), FOREIGN KEY(`serverId`, `profileName`, `sessionId`) REFERENCES `sessions`(`serverId`, `profileName`, `sessionId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestId",
+            "columnName": "requestId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "profileName",
+            "columnName": "profileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "method",
+            "columnName": "method",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "payloadJson",
+            "columnName": "payloadJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "executionGeneration",
+            "columnName": "executionGeneration",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "serverId",
+            "requestId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pending_server_requests_serverId_profileName_sessionId_status",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "sessionId",
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_server_requests_serverId_profileName_sessionId_status` ON `${TABLE_NAME}` (`serverId`, `profileName`, `sessionId`, `status`)"
+          },
+          {
+            "name": "index_pending_server_requests_serverId_status",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_server_requests_serverId_status` ON `${TABLE_NAME}` (`serverId`, `status`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "pending_outbound_actions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`idempotencyKey` TEXT NOT NULL, `serverId` TEXT NOT NULL, `profileName` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `actionType` TEXT NOT NULL, `payloadJson` TEXT NOT NULL, `attemptCount` INTEGER NOT NULL, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastAttemptAt` INTEGER, PRIMARY KEY(`idempotencyKey`), FOREIGN KEY(`serverId`, `profileName`, `sessionId`) REFERENCES `sessions`(`serverId`, `profileName`, `sessionId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "idempotencyKey",
+            "columnName": "idempotencyKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverId",
+            "columnName": "serverId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "profileName",
+            "columnName": "profileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "actionType",
+            "columnName": "actionType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "payloadJson",
+            "columnName": "payloadJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attemptCount",
+            "columnName": "attemptCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastAttemptAt",
+            "columnName": "lastAttemptAt",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "idempotencyKey"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pending_outbound_actions_serverId_status_createdAt",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "status",
+              "createdAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_outbound_actions_serverId_status_createdAt` ON `${TABLE_NAME}` (`serverId`, `status`, `createdAt`)"
+          },
+          {
+            "name": "index_pending_outbound_actions_serverId_profileName_sessionId",
+            "unique": false,
+            "columnNames": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_outbound_actions_serverId_profileName_sessionId` ON `${TABLE_NAME}` (`serverId`, `profileName`, `sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "serverId",
+              "profileName",
+              "sessionId"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '38f66eebeb99c0ecbc3a7634a6fa44a9')"
+    ]
+  }
+}

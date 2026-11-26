@@ -1,26 +1,13 @@
 package com.hermes.android.data.db
 
-import androidx.room.Entity
-import androidx.room.ForeignKey
-import androidx.room.Index
-import androidx.room.PrimaryKey
-
-@Entity(
-    tableName = "messages",
-    foreignKeys = [
-        ForeignKey(
-            entity = ConversationEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["conversationId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
-    indices = [Index("conversationId")]
-)
+/**
+ * Lightweight compatibility projection of `:core:database` `TimelineItemEntity` for the legacy v0
+ * Compose screens until Wave 4 replaces the UI shell (`WAVE2_ANDROID_SPEC.md` §5.1).
+ */
 data class MessageEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val id: Long = 0,
     val conversationId: Long,
     val role: String,
     val content: String,
-    val timestamp: Long
+    val timestamp: Long,
 )

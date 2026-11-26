@@ -7,8 +7,18 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.hermes.android.R
+import com.hermes.android.data.repository.ConversationRepository
+import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.database.HermesDatabase
+import com.hermes.android.database.HermesDatabaseStore
+import com.hermes.android.database.SessionKey
 import com.hermes.android.protocol.auth.DeviceCredential
+import com.hermes.android.protocol.model.EventMeta
+import com.hermes.android.protocol.model.GatewayEvent
+import com.hermes.android.protocol.model.MessageCompletePayload
+import com.hermes.android.protocol.model.MessageDeltaPayload
+import com.hermes.android.protocol.model.ServerRequestPayload
 import java.io.File
 import java.nio.charset.StandardCharsets
 import javax.crypto.KeyGenerator
@@ -161,6 +171,88 @@ class AppSecurityAndKeystoreTest {
             assertFalse("New password argument must never be written to DataStore", diskText.contains("attempted_new_plaintext_password"))
         } finally {
             dsScope.cancel()
+        }
+    }
+
+    @Test
+    fun `GatewaySessionCoordinator bridges protocol events into HermesDatabaseStore and isolates Lane B prompts in memory`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        try {
+            val store = HermesDatabaseStore(db)
+            val coordinator = GatewaySessionCoordinator(store)
+            val repo = ConversationRepository(store)
+
+            // 1. Legacy v0 ConversationRepository compat round-trip backed by HermesDatabase v2
+            val convId = repo.createConversation("Wave 2B Compat")
+            repo.addMessage(convId, "user", "Hello v2")
+            val compatMsgs = repo.getMessagesList(convId)
+            assertEquals(1, compatMsgs.size)
+            assertEquals("Hello v2", compatMsgs.single().content)
+
+            // 2. GatewayEvent MessageDelta stays in overlay until MessageComplete commits
+            val key = SessionKey("srv-bridge", "coder", "sess-bridge")
+            coordinator.onGatewayEvent(
+                serverId = key.serverId,
+                defaultProfileName = key.profileName,
+                event = GatewayEvent.MessageDelta(
+                    meta = EventMeta(sessionId = key.sessionId, seq = 5L, replayEpoch = "ep-1"),
+                    payload = MessageDeltaPayload(text = "Bridged ", turnId = "t-1", segment = 0, offset = 0),
+                ),
+            )
+            coordinator.onGatewayEvent(
+                serverId = key.serverId,
+                defaultProfileName = key.profileName,
+                event = GatewayEvent.MessageDelta(
+                    meta = EventMeta(sessionId = key.sessionId, seq = 6L, replayEpoch = "ep-1"),
+                    payload = MessageDeltaPayload(text = "reply", turnId = "t-1", segment = 0, offset = 8),
+                ),
+            )
+            assertEquals(0, db.timelineDao().countSessionItems(key.serverId, key.profileName, key.sessionId))
+
+            coordinator.onGatewayEvent(
+                serverId = key.serverId,
+                defaultProfileName = key.profileName,
+                event = GatewayEvent.MessageComplete(
+                    meta = EventMeta(sessionId = key.sessionId, seq = 7L, replayEpoch = "ep-1"),
+                    payload = MessageCompletePayload(status = "complete"),
+                ),
+            )
+            val committed = db.timelineDao().listSessionItems(key.serverId, key.profileName, key.sessionId)
+            assertEquals(1, committed.size)
+            assertEquals("Bridged reply", committed.single().content)
+
+            // 3. Lane A Approval persists to Room; Lane B Secret stays volatile in activeLaneBPrompt only
+            coordinator.onServerRequest(
+                serverId = key.serverId,
+                profileName = key.profileName,
+                requestId = "srq-approve-1",
+                payload = ServerRequestPayload.Approval(
+                    sessionId = key.sessionId,
+                    requestId = "req-1",
+                    command = "git diff",
+                    description = "Inspect diff",
+                    choices = listOf("allow_once", "deny"),
+                ),
+            )
+            assertEquals(1, db.pendingRequestDao().listOpenRequestsForServer(key.serverId).size)
+
+            coordinator.onServerRequest(
+                serverId = key.serverId,
+                profileName = key.profileName,
+                requestId = "srq-secret-1",
+                payload = ServerRequestPayload.Secret(
+                    sessionId = key.sessionId,
+                    envVar = "PROD_API_KEY",
+                    prompt = "Enter API key",
+                ),
+            )
+            assertNotNull(coordinator.activeLaneBPrompt.value)
+            assertEquals("srq-secret-1", coordinator.activeLaneBPrompt.value?.requestId)
+            // Still strictly 1 row in pending_server_requests (the Lane A approval)
+            assertEquals(1, db.pendingRequestDao().listOpenRequestsForServer(key.serverId).size)
+        } finally {
+            db.close()
         }
     }
 }

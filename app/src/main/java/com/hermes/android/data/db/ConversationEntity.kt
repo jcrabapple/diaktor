@@ -1,12 +1,12 @@
 package com.hermes.android.data.db
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
-@Entity(tableName = "conversations")
+/**
+ * Lightweight compatibility projection of `:core:database` `SessionEntity` for the legacy v0
+ * Compose screens until Wave 4 replaces the UI shell (`WAVE2_ANDROID_SPEC.md` §5.1).
+ */
 data class ConversationEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val id: Long = 0,
     val title: String,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
 )
