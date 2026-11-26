@@ -49,11 +49,49 @@ import com.hermes.android.ui.theme.LocalHermesColors
 fun ConnectionStatusStrip(
     connectionState: ConnectionState,
     serverName: String,
+    hasPairedHost: Boolean = true,
     onRetry: () -> Unit,
+    onOpenPairing: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val hermesColors = LocalHermesColors.current
     val cs = MaterialTheme.colorScheme
+
+    if (!hasPairedHost && connectionState is ConnectionState.Disconnected && onOpenPairing != null) {
+        Surface(
+            color = cs.primaryContainer,
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("connection_unpaired_banner"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "No Hermes host paired yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onPrimaryContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onOpenPairing,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("banner_pair_host_button"),
+                ) {
+                    Text("Pair Host", color = cs.onPrimaryContainer)
+                }
+            }
+        }
+        return
+    }
 
     when (connectionState) {
         is ConnectionState.Connected -> Unit
@@ -118,10 +156,17 @@ fun ConnectionStatusStrip(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        onClick = onRetry,
+                        onClick = if (connectionState is ConnectionState.AuthRevoked && onOpenPairing != null) {
+                            onOpenPairing
+                        } else {
+                            onRetry
+                        },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Retry", color = cs.onErrorContainer)
+                        Text(
+                            text = if (connectionState is ConnectionState.AuthRevoked) "Re-Pair" else "Retry",
+                            color = cs.onErrorContainer,
+                        )
                     }
                 }
             }

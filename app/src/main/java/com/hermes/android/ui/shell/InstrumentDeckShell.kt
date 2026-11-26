@@ -301,7 +301,9 @@ fun InstrumentDeckShell(
                 ConnectionStatusStrip(
                     connectionState = state.connectionState,
                     serverName = state.activeServer?.serverName ?: "Hermes",
+                    hasPairedHost = state.servers.isNotEmpty() || state.activeServer != null,
                     onRetry = onRetryConnection,
+                    onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
                 )
 
                 // Main content slot (Chat timeline, Workspace Hub, Settings, Pairing, or Workspace screen)
