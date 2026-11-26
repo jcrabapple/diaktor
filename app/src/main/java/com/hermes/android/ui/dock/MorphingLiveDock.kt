@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.routing.AudioRouteType
+import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -91,12 +92,21 @@ fun BottomLiveDockBar(
     isGenerating: Boolean,
     queuedPromptCount: Int,
     activeModelLabel: String,
+    reasoningEffort: String? = null,
+    reasoningEffortWire: String? = null,
+    attachments: List<ComposerAttachmentChip> = emptyList(),
+    slashCompletions: List<CompletionItem> = ComposerTriggerDetector.defaultBuiltinSlashItems,
+    pathCompletions: List<CompletionItem> = emptyList(),
     voiceState: VoiceSessionState,
     inlineKeyboardOpen: Boolean,
     onDraftChange: (String) -> Unit,
+    onSelectCompletion: (CompletionItem) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
     onSend: () -> Unit,
+    onQueuePrompt: () -> Unit = onSend,
     onStopGenerating: () -> Unit,
     onInsertSlash: () -> Unit,
+    onInsertAtRef: () -> Unit = {},
     onStartVoice: () -> Unit,
     onExpandVoiceStage: () -> Unit,
     onToggleMute: () -> Unit,
@@ -105,18 +115,38 @@ fun BottomLiveDockBar(
 ) {
     when (dockState) {
         LiveDockState.TEXT_COMPOSER -> {
-            TextReadyComposerDock(
-                draft = draft,
-                isGenerating = isGenerating,
-                queuedPromptCount = queuedPromptCount,
-                activeModelLabel = activeModelLabel,
-                onDraftChange = onDraftChange,
-                onSend = onSend,
-                onStopGenerating = onStopGenerating,
-                onInsertSlash = onInsertSlash,
-                onStartVoice = onStartVoice,
-                modifier = modifier,
-            )
+            Column(modifier = modifier.fillMaxWidth()) {
+                val trigger = ComposerTriggerDetector.detect(draft)
+                if (trigger != null) {
+                    val items = when (trigger) {
+                        is ActiveComposerTrigger.Slash -> slashCompletions
+                        is ActiveComposerTrigger.AtRef -> pathCompletions
+                    }
+                    ComposerCompletionPopover(
+                        trigger = trigger,
+                        items = items,
+                        onSelect = onSelectCompletion,
+                    )
+                }
+
+                TextReadyComposerDock(
+                    draft = draft,
+                    isGenerating = isGenerating,
+                    queuedPromptCount = queuedPromptCount,
+                    activeModelLabel = activeModelLabel,
+                    reasoningEffort = reasoningEffort,
+                    reasoningEffortWire = reasoningEffortWire,
+                    attachments = attachments,
+                    onDraftChange = onDraftChange,
+                    onRemoveAttachment = onRemoveAttachment,
+                    onSend = onSend,
+                    onQueuePrompt = onQueuePrompt,
+                    onStopGenerating = onStopGenerating,
+                    onInsertSlash = onInsertSlash,
+                    onInsertAtRef = onInsertAtRef,
+                    onStartVoice = onStartVoice,
+                )
+            }
         }
         LiveDockState.ACTIVE_MINI_BAR -> {
             Column(modifier = modifier.fillMaxWidth()) {
@@ -145,15 +175,22 @@ private fun TextReadyComposerDock(
     isGenerating: Boolean,
     queuedPromptCount: Int,
     activeModelLabel: String,
+    reasoningEffort: String?,
+    reasoningEffortWire: String?,
+    attachments: List<ComposerAttachmentChip>,
     onDraftChange: (String) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onSend: () -> Unit,
+    onQueuePrompt: () -> Unit,
     onStopGenerating: () -> Unit,
     onInsertSlash: () -> Unit,
+    onInsertAtRef: () -> Unit,
     onStartVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val branding = LocalHermesBranding.current
+    var actionMenuOpen by remember { mutableStateOf(false) }
 
     Surface(
         color = cs.surfaceContainerHigh,
@@ -165,36 +202,16 @@ private fun TextReadyComposerDock(
             .testTag("text_composer_dock"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Compact context strip when model pill or queued prompts exist
-            if (activeModelLabel.isNotBlank() || queuedPromptCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = activeModelLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (queuedPromptCount > 0) {
-                        Surface(
-                            color = cs.secondaryContainer,
-                            shape = MaterialTheme.shapes.extraSmall,
-                        ) {
-                            Text(
-                                text = "$queuedPromptCount queued",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
+            // Compact context strip (model + reasoning pill, queued prompts, @ref/attachment chips)
+            if (activeModelLabel.isNotBlank() || queuedPromptCount > 0 || attachments.isNotEmpty()) {
+                ComposerTopContextStrip(
+                    activeModelLabel = activeModelLabel,
+                    reasoningEffort = reasoningEffort,
+                    reasoningEffortWire = reasoningEffortWire,
+                    queuedPromptCount = queuedPromptCount,
+                    attachments = attachments,
+                    onRemoveAttachment = onRemoveAttachment,
+                )
             }
 
             Row(
@@ -205,17 +222,38 @@ private fun TextReadyComposerDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(
-                    onClick = onInsertSlash,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("composer_attach_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Attach or insert command",
-                        tint = cs.onSurfaceVariant,
-                    )
+                Box {
+                    IconButton(
+                        onClick = { actionMenuOpen = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("composer_attach_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Attach or insert command",
+                            tint = cs.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = actionMenuOpen,
+                        onDismissRequest = { actionMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Insert / command") },
+                            onClick = {
+                                actionMenuOpen = false
+                                onInsertSlash()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Insert @ file/context ref") },
+                            onClick = {
+                                actionMenuOpen = false
+                                onInsertAtRef()
+                            },
+                        )
+                    }
                 }
 
                 Box(
@@ -260,6 +298,35 @@ private fun TextReadyComposerDock(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(Icons.Outlined.Stop, contentDescription = null, tint = cs.onErrorContainer)
+                            }
+                        }
+                    }
+                    isGenerating && draft.isNotBlank() -> {
+                        Surface(
+                            color = cs.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onQueuePrompt)
+                                .testTag("composer_queue_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                Text("Queue", style = MaterialTheme.typography.labelMedium, color = cs.onSecondaryContainer)
+                            }
+                        }
+                        Surface(
+                            color = cs.primary,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onSend)
+                                .semantics { contentDescription = "Steer active turn" }
+                                .testTag("composer_send_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = cs.onPrimary)
                             }
                         }
                     }

@@ -8,12 +8,24 @@ import com.hermes.android.protocol.model.ApprovalPendingResult
 import com.hermes.android.protocol.model.ApprovalRespondParams
 import com.hermes.android.protocol.model.ClarifyLockParams
 import com.hermes.android.protocol.model.ClarifyLockResult
+import com.hermes.android.protocol.model.CommandDispatchParams
+import com.hermes.android.protocol.model.CommandDispatchResult
+import com.hermes.android.protocol.model.CommandsCatalogParams
+import com.hermes.android.protocol.model.CommandsCatalogResult
+import com.hermes.android.protocol.model.CompletePathParams
+import com.hermes.android.protocol.model.CompleteSlashParams
+import com.hermes.android.protocol.model.CompleteSlashResult
+import com.hermes.android.protocol.model.CompletionItemsResult
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EventMeta
 import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.GatewayEventDecoder
 import com.hermes.android.protocol.model.JsonRpcErrorCodes
 import com.hermes.android.protocol.model.JsonRpcGatewayException
+import com.hermes.android.protocol.model.ProcessKillParams
+import com.hermes.android.protocol.model.ProcessKillResult
+import com.hermes.android.protocol.model.ProcessListParams
+import com.hermes.android.protocol.model.ProcessListResult
 import com.hermes.android.protocol.model.ProfilesListParams
 import com.hermes.android.protocol.model.ProfilesListResult
 import com.hermes.android.protocol.model.PromptResponseResult
@@ -26,8 +38,15 @@ import com.hermes.android.protocol.model.SessionInterruptParams
 import com.hermes.android.protocol.model.SessionInterruptResult
 import com.hermes.android.protocol.model.SessionStatusParams
 import com.hermes.android.protocol.model.SessionStatusResult
+import com.hermes.android.protocol.model.SlashExecParams
+import com.hermes.android.protocol.model.SlashExecResult
+import com.hermes.android.protocol.model.SubagentIdParams
+import com.hermes.android.protocol.model.SubagentInterruptResult
 import com.hermes.android.protocol.model.SubagentListParams
 import com.hermes.android.protocol.model.SubagentListResult
+import com.hermes.android.protocol.model.SubagentSteerParams
+import com.hermes.android.protocol.model.SubagentSteerResult
+import com.hermes.android.protocol.model.SubagentTailResult
 import com.hermes.android.protocol.model.VoiceTranscriptAppendParams
 import com.hermes.android.protocol.model.VoiceTranscriptAppendResult
 import com.hermes.android.protocol.model.WsSubprotocol
@@ -472,6 +491,121 @@ class JsonRpcGatewayClient(
             ApprovalPendingParams.serializer(),
             ApprovalPendingParams(sessionId = sessionId, profile = profile),
             ApprovalPendingResult.serializer(),
+        )
+
+    suspend fun commandsCatalog(sessionId: String? = null, profile: String? = null): CommandsCatalogResult =
+        request(
+            "commands.catalog",
+            CommandsCatalogParams.serializer(),
+            CommandsCatalogParams(sessionId = sessionId, profile = profile),
+            CommandsCatalogResult.serializer(),
+        )
+
+    suspend fun completeSlash(
+        text: String,
+        sessionId: String? = null,
+        profile: String? = null,
+    ): CompleteSlashResult =
+        request(
+            "complete.slash",
+            CompleteSlashParams.serializer(),
+            CompleteSlashParams(text = text, sessionId = sessionId, profile = profile),
+            CompleteSlashResult.serializer(),
+        )
+
+    suspend fun completePath(
+        word: String,
+        sessionId: String? = null,
+        cwd: String? = null,
+        profile: String? = null,
+    ): CompletionItemsResult =
+        request(
+            "complete.path",
+            CompletePathParams.serializer(),
+            CompletePathParams(word = word, cwd = cwd, sessionId = sessionId, profile = profile),
+            CompletionItemsResult.serializer(),
+        )
+
+    suspend fun slashExec(
+        sessionId: String,
+        command: String,
+        profile: String? = null,
+    ): SlashExecResult =
+        request(
+            "slash.exec",
+            SlashExecParams.serializer(),
+            SlashExecParams(sessionId = sessionId, command = command, profile = profile),
+            SlashExecResult.serializer(),
+        )
+
+    suspend fun commandDispatch(
+        name: String,
+        arg: String? = null,
+        sessionId: String? = null,
+        profile: String? = null,
+    ): CommandDispatchResult =
+        request(
+            "command.dispatch",
+            CommandDispatchParams.serializer(),
+            CommandDispatchParams(name = name, arg = arg, sessionId = sessionId, profile = profile),
+            CommandDispatchResult.serializer(),
+        )
+
+    suspend fun subagentTail(
+        sessionId: String,
+        subagentId: String,
+        profile: String? = null,
+    ): SubagentTailResult =
+        request(
+            "subagent.tail",
+            SubagentIdParams.serializer(),
+            SubagentIdParams(sessionId = sessionId, subagentId = subagentId, profile = profile),
+            SubagentTailResult.serializer(),
+        )
+
+    suspend fun subagentSteer(
+        sessionId: String,
+        subagentId: String,
+        text: String,
+        profile: String? = null,
+    ): SubagentSteerResult =
+        request(
+            "subagent.steer",
+            SubagentSteerParams.serializer(),
+            SubagentSteerParams(sessionId = sessionId, subagentId = subagentId, text = text, profile = profile),
+            SubagentSteerResult.serializer(),
+        )
+
+    suspend fun subagentInterrupt(
+        sessionId: String,
+        subagentId: String,
+        profile: String? = null,
+    ): SubagentInterruptResult =
+        request(
+            "subagent.interrupt",
+            SubagentIdParams.serializer(),
+            SubagentIdParams(sessionId = sessionId, subagentId = subagentId, profile = profile),
+            SubagentInterruptResult.serializer(),
+        )
+
+    suspend fun listProcesses(sessionId: String, profile: String? = null): ProcessListResult =
+        request(
+            "process.list",
+            ProcessListParams.serializer(),
+            ProcessListParams(sessionId = sessionId, profile = profile),
+            ProcessListResult.serializer(),
+        )
+
+    suspend fun killProcess(
+        sessionId: String,
+        processId: String,
+        profile: String? = null,
+    ): ProcessKillResult =
+        request(
+            "process.kill",
+            ProcessKillParams.serializer(),
+            ProcessKillParams(sessionId = sessionId, processId = processId, profile = profile),
+            ProcessKillResult.serializer(),
         )
 
     internal fun computeBackoffMs(attempt: Int): Long {

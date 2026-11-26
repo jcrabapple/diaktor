@@ -6,11 +6,15 @@ import com.hermes.android.protocol.auth.DeviceCredentialStore
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.GeminiLiveTokenRequest
 import com.hermes.android.protocol.model.GeminiLiveTokenResponse
+import com.hermes.android.protocol.model.GitFileDiffResponse
+import com.hermes.android.protocol.model.GitStatusResponse
 import com.hermes.android.protocol.model.MobileDeviceRevokeResponse
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.MobilePushRegisterRequest
 import com.hermes.android.protocol.model.MobilePushRegisterResponse
+import com.hermes.android.protocol.model.WorkspaceFileListResponse
+import com.hermes.android.protocol.model.WorkspaceFileReadResponse
 import com.hermes.android.protocol.model.WsTicketResponse
 import com.hermes.android.protocol.network.HermesOkHttpFactory
 import com.hermes.android.protocol.security.LanSecurityPolicy
@@ -223,6 +227,104 @@ class HermesRestClient(
             val origin = cleanOrigin(endpoint.url)
             val response = client.get("$origin/health")
             response.status.value in 200..299
+        }
+    }
+
+    suspend fun listWorkspaceFiles(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): WorkspaceFileListResponse {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.get {
+                url("$origin/api/fs/list")
+                if (!path.isNullOrBlank()) parameter("path", path)
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            HermesJson.decodeFromString(WorkspaceFileListResponse.serializer(), body)
+        }
+    }
+
+    suspend fun readWorkspaceFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): WorkspaceFileReadResponse {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.get {
+                url("$origin/api/fs/read-text")
+                parameter("path", path)
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            HermesJson.decodeFromString(WorkspaceFileReadResponse.serializer(), body)
+        }
+    }
+
+    suspend fun getGitStatus(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        cwd: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): GitStatusResponse {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.get {
+                url("$origin/api/git/status")
+                if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            HermesJson.decodeFromString(GitStatusResponse.serializer(), body)
+        }
+    }
+
+    suspend fun getGitFileDiff(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        cwd: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): GitFileDiffResponse {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.get {
+                url("$origin/api/git/file-diff")
+                parameter("path", path)
+                if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            HermesJson.decodeFromString(GitFileDiffResponse.serializer(), body)
         }
     }
 

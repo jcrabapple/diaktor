@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.protocol.client.PairOutcome
+import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.ui.dock.BottomLiveDockBar
@@ -73,6 +74,11 @@ import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
+import com.hermes.android.ui.workspace.ArtifactItem
+import com.hermes.android.ui.workspace.CommandCenterScreen
+import com.hermes.android.ui.workspace.FilesAndGitScreen
+import com.hermes.android.ui.workspace.TerminalOutputScreen
+import com.hermes.android.ui.workspace.UnifiedDiffSheet
 import kotlinx.coroutines.launch
 
 /**
@@ -121,6 +127,21 @@ fun InstrumentDeckShell(
     onSelectPreviewSkin: (SkinPayload) -> Unit,
     onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
     onClosePairing: () -> Unit,
+    onSelectCompletion: (CompletionItem) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onQueuePrompt: () -> Unit = onSendDraft,
+    onRefreshCommandCenter: () -> Unit = {},
+    onSelectSubagent: (String?) -> Unit = {},
+    onSteerSubagent: (subagentId: String, text: String) -> Unit = { _, _ -> },
+    onInterruptSubagent: (String) -> Unit = {},
+    onKillProcess: (String) -> Unit = {},
+    onRefreshFilesAndGit: (String?) -> Unit = {},
+    onOpenWorkspaceFile: (String) -> Unit = {},
+    onOpenGitFileDiff: (String) -> Unit = {},
+    onOpenArtifact: (ArtifactItem?) -> Unit = {},
+    onDismissDiffOrPreview: () -> Unit = {},
+    onToggleSoftWrapDiffs: () -> Unit = {},
+    onCopyText: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -303,6 +324,54 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
+                        state.activeWorkspaceDestination == WorkspaceDestination.COMMAND_CENTER -> {
+                            CommandCenterScreen(
+                                state = state.commandCenter,
+                                onRefresh = onRefreshCommandCenter,
+                                onSelectSubagent = onSelectSubagent,
+                                onSteerSubagent = onSteerSubagent,
+                                onInterruptSubagent = onInterruptSubagent,
+                                onKillProcess = onKillProcess,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.FILES_GIT -> {
+                            FilesAndGitScreen(
+                                state = state.filesGit,
+                                softWrapDiffs = state.softWrapDiffs,
+                                onRefresh = { onRefreshFilesAndGit(null) },
+                                onOpenDirectory = { dir -> onRefreshFilesAndGit(dir) },
+                                onOpenFile = onOpenWorkspaceFile,
+                                onOpenGitFileDiff = onOpenGitFileDiff,
+                                onToggleSoftWrap = onToggleSoftWrapDiffs,
+                                onCopyText = onCopyText,
+                                onDismissDiffOrPreview = onDismissDiffOrPreview,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.ARTIFACTS -> {
+                            ArtifactsDestinationView(
+                                artifacts = state.artifacts,
+                                activeArtifact = state.activeArtifact,
+                                softWrapDiffs = state.softWrapDiffs,
+                                onSelectArtifact = onOpenArtifact,
+                                onToggleSoftWrap = onToggleSoftWrapDiffs,
+                                onCopyText = onCopyText,
+                                onCloseArtifact = { onOpenArtifact(null) },
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.TERMINAL -> {
+                            TerminalOutputScreen(
+                                streams = state.terminalStreams,
+                                onCopy = onCopyText,
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
                         state.activeWorkspaceDestination != null -> {
                             WorkspacePlaceholderDestination(
                                 destination = state.activeWorkspaceDestination,
@@ -363,15 +432,27 @@ fun InstrumentDeckShell(
                         isGenerating = state.isGenerating,
                         queuedPromptCount = state.queuedPromptCount,
                         activeModelLabel = state.activeModelLabel,
+                        reasoningEffort = state.reasoningEffort,
+                        reasoningEffortWire = state.reasoningEffortWire,
+                        attachments = state.attachments,
+                        slashCompletions = state.slashCompletions,
+                        pathCompletions = state.pathCompletions,
                         voiceState = state.voiceState,
                         inlineKeyboardOpen = state.inlineVoiceKeyboardOpen,
                         onDraftChange = onDraftChange,
+                        onSelectCompletion = onSelectCompletion,
+                        onRemoveAttachment = onRemoveAttachment,
                         onSend = onSendDraft,
+                        onQueuePrompt = onQueuePrompt,
                         onStopGenerating = onStopGenerating,
                         onInsertSlash = {
                             if (!state.composerDraft.startsWith("/")) {
                                 onDraftChange("/" + state.composerDraft)
                             }
+                        },
+                        onInsertAtRef = {
+                            val sep = if (state.composerDraft.isEmpty() || state.composerDraft.endsWith(" ")) "" else " "
+                            onDraftChange(state.composerDraft + sep + "@")
                         },
                         onStartVoice = onStartVoice,
                         onExpandVoiceStage = onExpandVoiceStage,
@@ -622,6 +703,96 @@ private fun InstrumentDeckTopBar(
             }
         }
         HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+    }
+}
+
+@Composable
+private fun ArtifactsDestinationView(
+    artifacts: List<ArtifactItem>,
+    activeArtifact: ArtifactItem?,
+    softWrapDiffs: Boolean,
+    onSelectArtifact: (ArtifactItem?) -> Unit,
+    onToggleSoftWrap: () -> Unit,
+    onCopyText: (String) -> Unit,
+    onCloseArtifact: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    var fullHeight by remember { mutableStateOf(true) }
+
+    if (activeArtifact != null) {
+        UnifiedDiffSheet(
+            filePath = activeArtifact.path,
+            rawDiff = activeArtifact.unifiedDiff ?: activeArtifact.contentText.orEmpty(),
+            softWrap = softWrapDiffs,
+            expandedFullHeight = fullHeight,
+            onToggleSoftWrap = onToggleSoftWrap,
+            onToggleHeightDetent = { fullHeight = !fullHeight },
+            onCopy = onCopyText,
+            onClose = onCloseArtifact,
+            modifier = modifier
+                .fillMaxSize()
+                .padding(8.dp),
+        )
+        return
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .testTag("artifacts_list_view"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Artifacts & Diffs", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onBack),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                    Text("Back to Chat", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+        if (artifacts.isEmpty()) {
+            Text("No artifacts or diffs generated in this session yet.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        } else {
+            for (art in artifacts) {
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable { onSelectArtifact(art) }
+                        .testTag("artifact_row_${art.id}"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(art.title, style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                        Text(
+                            text = com.hermes.android.ui.workspace.formatPathStartEllipsis(art.path),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

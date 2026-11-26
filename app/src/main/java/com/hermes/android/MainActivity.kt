@@ -1,6 +1,7 @@
 package com.hermes.android
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -144,6 +145,23 @@ class MainActivity : ComponentActivity() {
                     onClosePairing = {
                         shellViewModel.setPairingVisible(false)
                         shellViewModel.navigateToWorkspace(null)
+                    },
+                    onSelectCompletion = shellViewModel::selectCompletionItem,
+                    onRemoveAttachment = shellViewModel::removeAttachmentChip,
+                    onQueuePrompt = shellViewModel::queueCurrentDraft,
+                    onRefreshCommandCenter = shellViewModel::refreshCommandCenter,
+                    onSelectSubagent = shellViewModel::selectSubagentForTail,
+                    onSteerSubagent = shellViewModel::steerSubagent,
+                    onInterruptSubagent = shellViewModel::interruptSubagent,
+                    onKillProcess = shellViewModel::killBackgroundProcess,
+                    onRefreshFilesAndGit = shellViewModel::refreshFilesAndGit,
+                    onOpenWorkspaceFile = shellViewModel::openWorkspaceFile,
+                    onOpenGitFileDiff = shellViewModel::openGitFileDiff,
+                    onOpenArtifact = shellViewModel::openArtifact,
+                    onDismissDiffOrPreview = shellViewModel::dismissFilePreviewOrDiff,
+                    onToggleSoftWrapDiffs = shellViewModel::toggleSoftWrapDiffs,
+                    onCopyText = { text ->
+                        app.clipboardManager.setPrimaryClip(ClipData.newPlainText("Hermes", text))
                     },
                 )
             }

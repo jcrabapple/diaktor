@@ -21,8 +21,10 @@ import com.hermes.android.protocol.auth.DeviceCredentialStore
 import com.hermes.android.protocol.client.HermesRestClient
 import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.model.ApprovalRespondParams
+import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
+import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.PromptSubmitParams
@@ -31,7 +33,12 @@ import com.hermes.android.protocol.model.ValueResult
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.protocol.ws.IncomingServerRequest
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
+import com.hermes.android.ui.dock.ActiveComposerTrigger
+import com.hermes.android.ui.dock.ComposerAttachmentChip
+import com.hermes.android.ui.dock.ComposerTriggerDetector
 import com.hermes.android.ui.theme.BuiltinSkins
+import com.hermes.android.ui.workspace.ArtifactItem
+import com.hermes.android.ui.workspace.TerminalStreamEntry
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
@@ -136,7 +143,60 @@ class HermesShellViewModel(
                     defaultProfileName = profileName,
                     event = event,
                 )
+                handleWorkspaceStreamEvent(event)
             }
+        }
+    }
+
+    private fun handleWorkspaceStreamEvent(event: GatewayEvent) {
+        when (event) {
+            is GatewayEvent.TerminalOutput -> {
+                val pid = event.payload.processId
+                val chunk = event.payload.chunk
+                _uiState.update { current ->
+                    val existing = current.terminalStreams.firstOrNull { it.processId == pid }
+                    val updatedStreams = if (existing == null) {
+                        current.terminalStreams + TerminalStreamEntry(pid, chunk)
+                    } else {
+                        current.terminalStreams.map {
+                            if (it.processId == pid) it.copy(output = (it.output + chunk).takeLast(16_384)) else it
+                        }
+                    }
+                    val lines = (current.contextPaneState.liveStreamLines + chunk.lines().filter { it.isNotBlank() }).takeLast(40)
+                    current.copy(
+                        terminalStreams = updatedStreams,
+                        contextPaneState = current.contextPaneState.copy(liveStreamLines = lines),
+                    )
+                }
+            }
+            is GatewayEvent.TerminalClose -> {
+                val pid = event.payload.processId
+                _uiState.update { current ->
+                    current.copy(
+                        terminalStreams = current.terminalStreams.map {
+                            if (it.processId == pid) it.copy(isClosed = true) else it
+                        }
+                    )
+                }
+            }
+            is GatewayEvent.ToolComplete -> {
+                val diff = event.payload.inlineDiff?.takeIf { it.isNotBlank() } ?: return
+                val artifact = ArtifactItem(
+                    id = "tool-${event.payload.toolId}",
+                    path = event.payload.summary?.takeIf { it.isNotBlank() } ?: event.payload.name,
+                    title = event.payload.name,
+                    unifiedDiff = diff,
+                )
+                _uiState.update { current ->
+                    current.copy(
+                        artifacts = (listOf(artifact) + current.artifacts.filterNot { it.id == artifact.id }).take(50),
+                    )
+                }
+            }
+            is GatewayEvent.SubagentEvent -> {
+                refreshCommandCenter()
+            }
+            else -> Unit
         }
     }
 
@@ -247,13 +307,265 @@ class HermesShellViewModel(
 
     fun updateComposerDraft(draft: String) {
         _uiState.update { it.copy(composerDraft = draft) }
+        when (val trigger = ComposerTriggerDetector.detect(draft)) {
+            is ActiveComposerTrigger.Slash -> {
+                val query = trigger.query
+                val localMatches = ComposerTriggerDetector.defaultBuiltinSlashItems.filter {
+                    it.text.startsWith(query, ignoreCase = true)
+                }
+                _uiState.update { it.copy(slashCompletions = localMatches) }
+                if (_uiState.value.connectionState is ConnectionState.Connected) {
+                    viewModelScope.launch {
+                        runCatching {
+                            gatewayClient.completeSlash(
+                                text = query,
+                                sessionId = _uiState.value.activeSessionId,
+                                profile = _uiState.value.activeProfileName,
+                            )
+                        }.onSuccess { result ->
+                            if (result.items.isNotEmpty()) {
+                                _uiState.update { it.copy(slashCompletions = result.items) }
+                            }
+                        }
+                    }
+                }
+            }
+            is ActiveComposerTrigger.AtRef -> {
+                if (_uiState.value.connectionState is ConnectionState.Connected) {
+                    viewModelScope.launch {
+                        runCatching {
+                            gatewayClient.completePath(
+                                word = trigger.query,
+                                sessionId = _uiState.value.activeSessionId,
+                                profile = _uiState.value.activeProfileName,
+                            )
+                        }.onSuccess { result ->
+                            _uiState.update { it.copy(pathCompletions = result.items) }
+                        }
+                    }
+                }
+            }
+            null -> Unit
+        }
+    }
+
+    fun selectCompletionItem(item: CompletionItem) {
+        val currentDraft = _uiState.value.composerDraft
+        when (val trigger = ComposerTriggerDetector.detect(currentDraft)) {
+            is ActiveComposerTrigger.Slash -> {
+                val cmd = item.text.trim()
+                val sessionId = _uiState.value.activeSessionId
+                if (_uiState.value.connectionState is ConnectionState.Connected && sessionId != null) {
+                    _uiState.update { it.copy(composerDraft = "") }
+                    viewModelScope.launch {
+                        runCatching {
+                            gatewayClient.slashExec(
+                                sessionId = sessionId,
+                                command = cmd,
+                                profile = _uiState.value.activeProfileName,
+                            )
+                        }
+                    }
+                } else {
+                    _uiState.update { it.copy(composerDraft = "$cmd ") }
+                }
+            }
+            is ActiveComposerTrigger.AtRef -> {
+                val prefix = currentDraft.substring(0, trigger.tokenStartIndex)
+                val inserted = if (item.text.startsWith("@")) item.text else "@${item.text}"
+                val chip = ComposerAttachmentChip(
+                    id = "ref:${item.text}",
+                    label = inserted,
+                    kind = "ref",
+                )
+                _uiState.update { current ->
+                    current.copy(
+                        composerDraft = "$prefix$inserted ",
+                        attachments = (current.attachments.filterNot { it.id == chip.id } + chip),
+                    )
+                }
+            }
+            null -> Unit
+        }
+    }
+
+    fun removeAttachmentChip(chipId: String) {
+        _uiState.update { current ->
+            current.copy(attachments = current.attachments.filterNot { it.id == chipId })
+        }
+    }
+
+    fun queueCurrentDraft() {
+        val text = _uiState.value.composerDraft.trim()
+        if (text.isEmpty()) return
+        _uiState.update { it.copy(queuedPromptCount = it.queuedPromptCount + 1) }
+        sendCurrentDraft(queued = true)
+    }
+
+    fun refreshCommandCenter() {
+        val sessionId = _uiState.value.activeSessionId ?: return
+        val profile = _uiState.value.activeProfileName
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            val subagents = runCatching { gatewayClient.listSubagents(sessionId, profile).subagents }.getOrDefault(emptyList())
+            val processes = runCatching { gatewayClient.listProcesses(sessionId, profile).processes }.getOrDefault(emptyList())
+            _uiState.update { current ->
+                current.copy(
+                    commandCenter = current.commandCenter.copy(subagents = subagents, processes = processes),
+                    contextPaneState = current.contextPaneState.copy(
+                        activeSubagentCount = subagents.count { it.status == "running" || it.status == "queued" } +
+                            processes.count { it.status == "running" },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun selectSubagentForTail(subagentId: String?) {
+        _uiState.update { it.copy(commandCenter = it.commandCenter.copy(selectedSubagentId = subagentId)) }
+        val sid = _uiState.value.activeSessionId ?: return
+        if (subagentId == null || _uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.subagentTail(sid, subagentId, _uiState.value.activeProfileName)
+            }.onSuccess { tail ->
+                _uiState.update { current ->
+                    current.copy(
+                        commandCenter = current.commandCenter.copy(
+                            tailTextBySubagent = current.commandCenter.tailTextBySubagent + (subagentId to tail.text),
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun steerSubagent(subagentId: String, text: String) {
+        val sid = _uiState.value.activeSessionId ?: return
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching { gatewayClient.subagentSteer(sid, subagentId, text, _uiState.value.activeProfileName) }
+            selectSubagentForTail(subagentId)
+        }
+    }
+
+    fun interruptSubagent(subagentId: String) {
+        val sid = _uiState.value.activeSessionId ?: return
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching { gatewayClient.subagentInterrupt(sid, subagentId, _uiState.value.activeProfileName) }
+            refreshCommandCenter()
+        }
+    }
+
+    fun killBackgroundProcess(processId: String) {
+        val sid = _uiState.value.activeSessionId ?: return
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching { gatewayClient.killProcess(sid, processId, _uiState.value.activeProfileName) }
+            refreshCommandCenter()
+        }
+    }
+
+    fun refreshFilesAndGit(path: String? = null) {
+        val conn = _uiState.value.connectionState as? ConnectionState.Connected ?: return
+        val profile = _uiState.value.activeProfileName
+        val targetPath = path ?: _uiState.value.filesGit.currentPath
+        viewModelScope.launch {
+            val allowLan = store.database.serverDao().getEndpoints(conn.serverId).any { it.allowInsecureLan }
+            val filesResp = runCatching {
+                restClient.listWorkspaceFiles(conn.serverId, conn.endpoint, targetPath, profile, allowLan)
+            }.getOrNull()
+            val gitResp = runCatching {
+                restClient.getGitStatus(conn.serverId, conn.endpoint, null, profile, allowLan)
+            }.getOrNull()
+            _uiState.update { current ->
+                current.copy(
+                    filesGit = current.filesGit.copy(
+                        currentPath = filesResp?.path?.ifBlank { targetPath } ?: targetPath,
+                        entries = filesResp?.entries ?: current.filesGit.entries,
+                        gitStatus = gitResp ?: current.filesGit.gitStatus,
+                    )
+                )
+            }
+        }
+    }
+
+    fun openWorkspaceFile(path: String) {
+        val conn = _uiState.value.connectionState as? ConnectionState.Connected ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            val allowLan = store.database.serverDao().getEndpoints(conn.serverId).any { it.allowInsecureLan }
+            runCatching {
+                restClient.readWorkspaceFile(conn.serverId, conn.endpoint, path, profile, allowLan)
+            }.onSuccess { readResp ->
+                _uiState.update { current ->
+                    current.copy(
+                        filesGit = current.filesGit.copy(
+                            previewFilePath = readResp.path.ifBlank { path },
+                            previewFileContent = readResp.content,
+                            activeDiffPath = null,
+                            activeDiffContent = null,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun openGitFileDiff(path: String) {
+        val conn = _uiState.value.connectionState as? ConnectionState.Connected ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            val allowLan = store.database.serverDao().getEndpoints(conn.serverId).any { it.allowInsecureLan }
+            runCatching {
+                restClient.getGitFileDiff(conn.serverId, conn.endpoint, path, null, profile, allowLan)
+            }.onSuccess { diffResp ->
+                _uiState.update { current ->
+                    current.copy(
+                        filesGit = current.filesGit.copy(
+                            activeDiffPath = diffResp.path.ifBlank { path },
+                            activeDiffContent = diffResp.diff,
+                            previewFilePath = null,
+                            previewFileContent = null,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissFilePreviewOrDiff() {
+        _uiState.update { current ->
+            current.copy(
+                filesGit = current.filesGit.copy(
+                    previewFilePath = null,
+                    previewFileContent = null,
+                    activeDiffPath = null,
+                    activeDiffContent = null,
+                ),
+                activeArtifact = null,
+            )
+        }
+    }
+
+    fun openArtifact(item: ArtifactItem?) {
+        _uiState.update { it.copy(activeArtifact = item) }
+    }
+
+    fun toggleSoftWrapDiffs() {
+        val next = !_uiState.value.softWrapDiffs
+        _uiState.update { it.copy(softWrapDiffs = next) }
+        viewModelScope.launch {
+            settingsRepository.setSoftWrapDiffs(next)
+        }
     }
 
     fun updateSessionSearchQuery(query: String) {
         _uiState.update { it.copy(sessionSearchQuery = query) }
     }
 
-    fun sendCurrentDraft() {
+    fun sendCurrentDraft(queued: Boolean = false) {
         val state = _uiState.value
         val text = state.composerDraft.trim()
         if (text.isEmpty()) return
@@ -266,7 +578,7 @@ class HermesShellViewModel(
             val submissionId = "sub-${UUID.randomUUID()}"
             val nowMs = System.currentTimeMillis()
 
-            _uiState.update { it.copy(composerDraft = "", goneSessionRescue = null) }
+            _uiState.update { it.copy(composerDraft = "", attachments = emptyList(), goneSessionRescue = null) }
 
             store.commitUserMessage(
                 key = key,
@@ -281,6 +593,7 @@ class HermesShellViewModel(
                 profile = profileName,
                 text = text,
                 submissionId = submissionId,
+                queued = if (queued) true else null,
             )
             val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), params)
             store.enqueueOutboundAction(

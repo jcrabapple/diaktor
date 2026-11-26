@@ -7,9 +7,16 @@ import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.database.entity.TimelineItemEntity
+import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.dock.ComposerAttachmentChip
+import com.hermes.android.ui.dock.ComposerTriggerDetector
 import com.hermes.android.ui.theme.BuiltinSkins
+import com.hermes.android.ui.workspace.ArtifactItem
+import com.hermes.android.ui.workspace.CommandCenterUiState
+import com.hermes.android.ui.workspace.FilesGitUiState
+import com.hermes.android.ui.workspace.TerminalStreamEntry
 
 enum class LiveDockState {
     TEXT_COMPOSER,
@@ -71,7 +78,12 @@ data class HermesShellUiState(
     val isGenerating: Boolean = false,
     val queuedPromptCount: Int = 0,
     val activeModelLabel: String = "hermes-agent",
+    val reasoningEffort: String? = null,
+    val reasoningEffortWire: String? = null,
     val composerDraft: String = "",
+    val attachments: List<ComposerAttachmentChip> = emptyList(),
+    val slashCompletions: List<CompletionItem> = ComposerTriggerDetector.defaultBuiltinSlashItems,
+    val pathCompletions: List<CompletionItem> = emptyList(),
     val sessionSearchQuery: String = "",
     val goneSessionRescue: GoneSessionRescue? = null,
     val roamingMessage: String? = null,
@@ -85,6 +97,12 @@ data class HermesShellUiState(
     val workspaceHubOpen: Boolean = false,
     val rightContextPaneOpen: Boolean = true,
     val contextPaneState: ContextPaneState = ContextPaneState(),
+    val commandCenter: CommandCenterUiState = CommandCenterUiState(),
+    val filesGit: FilesGitUiState = FilesGitUiState(),
+    val artifacts: List<ArtifactItem> = emptyList(),
+    val activeArtifact: ArtifactItem? = null,
+    val terminalStreams: List<TerminalStreamEntry> = emptyList(),
+    val softWrapDiffs: Boolean = true,
     val showPairingScreen: Boolean = false,
     val launchedFromVoiceShortcut: Boolean = false,
     val micPermissionGranted: Boolean = false,
