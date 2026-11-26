@@ -58,7 +58,8 @@ interface ChainedVoiceAudioPlayer {
 
 /**
  * Plays synthesized TTS clips (`audio/mpeg`, `audio/wav`, `audio/ogg`) via Android [MediaPlayer]
- * routed through `USAGE_VOICE_COMMUNICATION` so it honors Bluetooth/Speaker routing.
+ * routed through `USAGE_MEDIA` / `CONTENT_TYPE_SPEECH` so chained half-duplex voice plays at full
+ * stereo speaker / Bluetooth A2DP media volume instead of the quiet narrowband call channel.
  */
 class AndroidMediaPlayerVoicePlayer(
     private val context: Context,
@@ -87,7 +88,7 @@ class AndroidMediaPlayerVoicePlayer(
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )

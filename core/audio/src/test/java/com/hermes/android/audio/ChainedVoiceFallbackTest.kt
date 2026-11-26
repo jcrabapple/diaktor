@@ -255,13 +255,14 @@ class ChainedVoiceFallbackTest {
             }
         }
         val fakePlayer = object : ChainedVoiceAudioPlayer {
+            var stopCalls = 0
             override suspend fun play(audio: SynthesizedAudio) {
                 playedTexts.add(String(audio.bytes, Charsets.UTF_8))
                 if (!firstClipPlayed.isCompleted) {
                     firstClipPlayed.complete(Unit)
                 }
             }
-            override fun stop() {}
+            override fun stop() { stopCalls++ }
         }
 
         val controller = VoiceSessionController(
@@ -277,6 +278,7 @@ class ChainedVoiceFallbackTest {
         )
 
         controller.startSession()
+        assertTrue(controller.state.value.chainedMode)
         val pcm = ByteArray(640) { 2 }
         repeat(25) { capturedCallback?.invoke(pcm, 0.2f) }
         repeat(3) { capturedCallback?.invoke(pcm, 0.005f) }
@@ -284,6 +286,13 @@ class ChainedVoiceFallbackTest {
         // Prove Sentence 1 ALREADY played BEFORE the model even finished generating Sentence 2!
         kotlinx.coroutines.withTimeout(3_000L) { firstClipPlayed.await() }
         assertEquals(listOf("First sentence is ready to speak right away."), playedTexts)
+
+        // Toggle mic mute/unmute mid-response -> must NOT stop or skip TTS playback!
+        val stopsBeforeMute = fakePlayer.stopCalls
+        controller.setMuted(true)
+        assertEquals(stopsBeforeMute, fakePlayer.stopCalls)
+        controller.setMuted(false)
+        assertEquals(stopsBeforeMute, fakePlayer.stopCalls)
 
         // Now release Sentence 2 and verify both played in order.
         secondSentenceGate.complete(Unit)
@@ -299,7 +308,11 @@ class ChainedVoiceFallbackTest {
             playedTexts,
         )
 
-        // Verify synchronous immediate hardware release frees mic + audio route immediately!
+        // Wait briefly for capture to resume in finally, then verify immediate hardware release!
+        repeat(20) {
+            if (fakeCapture.isRunning) return@repeat
+            delay(15)
+        }
         val beforeStop = captureStoppedCount
         val beforeRoute = routeReleasedCount
         controller.releaseAudioHardwareImmediate()

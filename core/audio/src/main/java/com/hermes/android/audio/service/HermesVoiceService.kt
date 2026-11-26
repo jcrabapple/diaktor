@@ -324,15 +324,28 @@ class HermesVoiceService : Service() {
         val phase: VoicePhase,
         val isMuted: Boolean,
         val privacyCurtainActive: Boolean,
+        val chainedMode: Boolean,
     )
 
     private fun observeControllerState(controller: VoiceSessionController) {
         stateCollectorJob?.cancel()
         stateCollectorJob = serviceScope.launch {
             controller.state
-                .map { NotificationKeyState(it.phase, it.isMuted, it.privacyCurtainActive) }
+                .map { NotificationKeyState(it.phase, it.isMuted, it.privacyCurtainActive, it.chainedMode) }
                 .distinctUntilChanged()
                 .collect { keyState ->
+                    if (keyState.chainedMode) {
+                        // Release VoIP Telecom call session in half-duplex chained mode so Android
+                        // routes TTS audio over the full-volume stereo MEDIA channel instead of
+                        // the quiet telephony earpiece/speakerphone channel.
+                        val handle = telecomHandle
+                        if (handle != null) {
+                            telecomHandle = null
+                            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                                runCatching { handle.disconnect() }
+                            }
+                        }
+                    }
                     if (foregroundActive.get()) {
                         updateNotification(
                             phase = keyState.phase,

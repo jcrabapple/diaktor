@@ -63,6 +63,7 @@ data class VoiceSessionState(
     val startedAtMs: Long? = null,
     val lastBargeInMetrics: BargeInFlushMetrics? = null,
     val errorMessage: String? = null,
+    val chainedMode: Boolean = false,
 ) {
     val isActive: Boolean
         get() = phase != VoicePhase.IDLE && phase != VoicePhase.ERROR
@@ -100,6 +101,33 @@ class VoiceSessionController(
     @Volatile
     private var sessionJob: Job? = null
 
+    @Volatile
+    private var activeRunScope: CoroutineScope? = null
+
+    private fun startCaptureLoop(runScope: CoroutineScope) {
+        capture.start(runScope) { pcmBytes, rms ->
+            val busyChained = chainedModeActive.get() && chainedTurnBusy.get()
+            _state.update { it.copy(inputRms = if (it.isMuted || busyChained) 0f else rms) }
+            if (pcmBytes.isEmpty() || capture.isMuted) return@start
+            if (chainedModeActive.get()) {
+                if (!busyChained) {
+                    val utteranceWav = vadDetector.onPcmFrame(pcmBytes, rms)
+                    if (utteranceWav != null && chainedTurnBusy.compareAndSet(false, true)) {
+                        runScope.launch {
+                            runChainedVoiceTurn(runScope, utteranceWav)
+                        }
+                    }
+                }
+                return@start
+            }
+            if (socketReadyForAudio.get()) {
+                socket.sendPcmAudio(pcmBytes)
+            } else {
+                preRollBuffer.write(pcmBytes)
+            }
+        }
+    }
+
     suspend fun startSession(voice: String? = null) {
         lifecycleMutex.withLock {
             cleanupSessionResourcesLocked(disconnectReason = "restart")
@@ -107,6 +135,7 @@ class VoiceSessionController(
             val job = SupervisorJob(scope.coroutineContext[Job])
             sessionJob = job
             val runScope = CoroutineScope(scope.coroutineContext + job)
+            activeRunScope = runScope
 
             socketReadyForAudio.set(false)
             preRollBuffer.clear()
@@ -153,27 +182,7 @@ class VoiceSessionController(
             chainedModeActive.set(false)
             chainedTurnBusy.set(false)
             capture.setMuted(false)
-            capture.start(runScope) { pcmBytes, rms ->
-                val busyChained = chainedModeActive.get() && chainedTurnBusy.get()
-                _state.update { it.copy(inputRms = if (it.isMuted || busyChained) 0f else rms) }
-                if (pcmBytes.isEmpty() || capture.isMuted) return@start
-                if (chainedModeActive.get()) {
-                    if (!busyChained) {
-                        val utteranceWav = vadDetector.onPcmFrame(pcmBytes, rms)
-                        if (utteranceWav != null && chainedTurnBusy.compareAndSet(false, true)) {
-                            runScope.launch {
-                                runChainedVoiceTurn(utteranceWav)
-                            }
-                        }
-                    }
-                    return@start
-                }
-                if (socketReadyForAudio.get()) {
-                    socket.sendPcmAudio(pcmBytes)
-                } else {
-                    preRollBuffer.write(pcmBytes)
-                }
-            }
+            startCaptureLoop(runScope)
 
             runScope.launch {
                 socket.state.collect { sockState ->
@@ -196,6 +205,9 @@ class VoiceSessionController(
                 if (chainedBackend != null && isChainedFallbackEligible(t)) {
                     chainedModeActive.set(true)
                     playback.stop()
+                    // Chained mode is half-duplex: exit MODE_IN_COMMUNICATION so TTS plays at full
+                    // stereo media volume instead of the quiet narrowband call/speakerphone DSP.
+                    routeController.release()
                     preRollBuffer.clear()
                     vadDetector.reset()
                     _state.update { current ->
@@ -207,6 +219,7 @@ class VoiceSessionController(
                             },
                             assistantCaption = "Listening (Hermes voice mode)…",
                             errorMessage = null,
+                            chainedMode = true,
                         )
                     }
                 } else {
@@ -247,6 +260,7 @@ class VoiceSessionController(
                 activeTools = emptyList(),
                 startedAtMs = null,
                 errorMessage = if (keepErr) current.errorMessage else null,
+                chainedMode = false,
             )
         }
     }
@@ -267,7 +281,7 @@ class VoiceSessionController(
         if (muted) {
             preRollBuffer.clear()
             vadDetector.reset()
-            chainedPlayer?.stop()
+            // Never stop or skip chained TTS playback when muting the microphone!
             if (socketReadyForAudio.get()) {
                 socket.sendAudioStreamEnd()
             }
@@ -278,6 +292,9 @@ class VoiceSessionController(
                 inputRms = if (muted) 0f else current.inputRms,
                 phase = when {
                     !current.isActive -> current.phase
+                    // Keep showing SPEAKING/THINKING while Hermes finishes its active chained turn
+                    // so toggling mic mute never disrupts or skips the assistant's reply.
+                    chainedModeActive.get() && chainedTurnBusy.get() -> current.phase
                     muted -> VoicePhase.MUTED
                     current.activeTools.isNotEmpty() -> VoicePhase.THINKING
                     else -> VoicePhase.LISTENING
@@ -548,6 +565,7 @@ class VoiceSessionController(
                 activeTools = emptyList(),
                 startedAtMs = null,
                 errorMessage = errorMessage,
+                chainedMode = false,
             )
         }
     }
@@ -563,9 +581,12 @@ class VoiceSessionController(
         return false
     }
 
-    private suspend fun runChainedVoiceTurn(wavBytes: ByteArray) {
+    private suspend fun runChainedVoiceTurn(runScope: CoroutineScope, wavBytes: ByteArray) {
         val backend = chainedBackend ?: return
         try {
+            // Pause microphone capture during chained half-duplex playback so the audio HAL never
+            // ducks stereo media speaker volume into narrowband call/AEC mode and never echoes.
+            capture.stop()
             _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f) }
             val transcript = backend.transcribeWav(wavBytes).trim()
             if (transcript.isEmpty() || !chainedModeActive.get()) {
@@ -581,7 +602,7 @@ class VoiceSessionController(
 
                 fun enqueueSentences(sentences: List<String>) {
                     for (sentence in sentences) {
-                        if (!chainedModeActive.get() || _state.value.isMuted) return
+                        if (!chainedModeActive.get()) return
                         val job = async(Dispatchers.IO) {
                             runCatching { backend.synthesizeSpeech(sentence) }.getOrNull()
                         }
@@ -599,18 +620,18 @@ class VoiceSessionController(
                 }
 
                 // Concurrent playback consumer: speaks Sentence 1 as soon as it is ready while
-                // the LLM is still streaming Sentence 2, 3, 4…
+                // the LLM is still streaming Sentence 2, 3, 4… Mic mute NEVER skips or stops TTS.
                 val playbackJob = launch {
                     for (deferredAudio in audioQueue) {
-                        if (!chainedModeActive.get() || _state.value.isMuted) {
+                        if (!chainedModeActive.get()) {
                             deferredAudio.cancel()
                             continue
                         }
                         val audio = runCatching { deferredAudio.await() }.getOrNull() ?: continue
-                        if (!chainedModeActive.get() || _state.value.isMuted) break
+                        if (!chainedModeActive.get()) break
                         playedAny = true
                         _state.update { current ->
-                            if (current.isMuted || current.privacyCurtainActive) {
+                            if (current.privacyCurtainActive) {
                                 current
                             } else {
                                 current.copy(phase = VoicePhase.SPEAKING, outputRms = 0.5f)
@@ -625,7 +646,7 @@ class VoiceSessionController(
                         if (fullSoFar.isNotBlank()) {
                             _state.update { it.copy(assistantCaption = fullSoFar) }
                         }
-                        if (delta.isNotEmpty() && chainedModeActive.get() && !_state.value.isMuted) {
+                        if (delta.isNotEmpty() && chainedModeActive.get()) {
                             val ready = chunker.feed(delta)
                             if (ready.isNotEmpty()) {
                                 enqueueSentences(ready)
@@ -636,7 +657,7 @@ class VoiceSessionController(
                     if (reply.isNotEmpty()) {
                         _state.update { it.copy(assistantCaption = reply) }
                     }
-                    if (chainedModeActive.get() && !_state.value.isMuted) {
+                    if (chainedModeActive.get()) {
                         val remaining = chunker.flush()
                         if (remaining.isNotEmpty()) {
                             enqueueSentences(remaining)
@@ -658,6 +679,9 @@ class VoiceSessionController(
             vadDetector.reset()
             chainedTurnBusy.set(false)
             if (chainedModeActive.get()) {
+                val keepMuted = _state.value.isMuted || _state.value.privacyCurtainActive
+                capture.setMuted(keepMuted)
+                runCatching { startCaptureLoop(runScope) }
                 _state.update { current ->
                     current.copy(
                         outputRms = 0f,
