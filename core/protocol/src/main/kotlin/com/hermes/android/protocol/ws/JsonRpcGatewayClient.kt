@@ -199,7 +199,9 @@ class OkHttpGatewayWebSocketTransport : GatewayWebSocketTransport {
             openSignal.await()
         } catch (t: Throwable) {
             ws.cancel()
-            okHttp.connectionPool.evictAll()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                okHttp.connectionPool.evictAll()
+            }
             throw t
         }
 

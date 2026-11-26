@@ -63,6 +63,9 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 class RedirectRefusedException(val statusCode: Int, location: String?) :
     IOException("HTTP $statusCode redirect refused by security policy (target=${SecretRedactor.redact(location)})")
@@ -982,7 +985,7 @@ class HermesRestClient(
         allowInsecureLan: Boolean,
         timeoutMs: Long = 30_000L,
         block: suspend (HttpClient) -> T,
-    ): T {
+    ): T = withContext(Dispatchers.IO) {
         val okHttp = HermesOkHttpFactory.create(
             endpoint = endpoint,
             allowInsecureLan = allowInsecureLan,
@@ -1001,11 +1004,13 @@ class HermesRestClient(
                 preconfigured = okHttp
             }
         }
-        return try {
+        try {
             block(ktor)
         } finally {
-            ktor.close()
-            okHttp.connectionPool.evictAll()
+            withContext(Dispatchers.IO + NonCancellable) {
+                ktor.close()
+                okHttp.connectionPool.evictAll()
+            }
         }
     }
 

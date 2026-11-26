@@ -100,6 +100,6 @@ class EndpointProber(
 
     companion object {
         const val DEFAULT_PROBE_TIMEOUT_MS = 2_500L
-        private val PROBE_PATHS = listOf("/health", "/api/auth/providers")
+        private val PROBE_PATHS = listOf("/health", "/api/auth/providers", "/api/health")
     }
 }
