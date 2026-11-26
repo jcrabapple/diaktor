@@ -106,7 +106,11 @@ class HermesApplication : Application() {
                     allowInsecureLan = epEntity.allowInsecureLan,
                 )
             } catch (e: RestApiException) {
-                Log.w("HermesVoice", "Gemini Live token mint failed: HTTP ${e.statusCode}")
+                if (e.statusCode in setOf(404, 405)) {
+                    Log.i("HermesVoice", "Gemini Live endpoint unavailable (HTTP ${e.statusCode}); falling back to chained voice mode")
+                } else {
+                    Log.w("HermesVoice", "Gemini Live token mint failed: HTTP ${e.statusCode}")
+                }
                 val friendly = when (e.statusCode) {
                     404 -> "Gemini Live voice (/api/audio/gemini-live/token) is not enabled on this Hermes server yet."
                     503 -> "GEMINI_API_KEY is not configured on your Hermes host for profile '$activeVoiceProfile'."

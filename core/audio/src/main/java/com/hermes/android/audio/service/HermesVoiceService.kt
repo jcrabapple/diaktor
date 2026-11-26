@@ -24,6 +24,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 interface VoicePowerLockHandle {
@@ -300,24 +302,49 @@ class HermesVoiceService : Service() {
         super.onDestroy()
     }
 
+    private data class NotificationKeyState(
+        val phase: VoicePhase,
+        val isMuted: Boolean,
+        val privacyCurtainActive: Boolean,
+    )
+
     private fun observeControllerState(controller: VoiceSessionController) {
         stateCollectorJob?.cancel()
         stateCollectorJob = serviceScope.launch {
-            controller.state.collect { state ->
-                if (foregroundActive.get()) {
-                    updateNotification(state)
+            controller.state
+                .map { NotificationKeyState(it.phase, it.isMuted, it.privacyCurtainActive) }
+                .distinctUntilChanged()
+                .collect { keyState ->
+                    if (foregroundActive.get()) {
+                        updateNotification(
+                            phase = keyState.phase,
+                            isMuted = keyState.isMuted,
+                            privacyCurtainActive = keyState.privacyCurtainActive,
+                        )
+                    }
                 }
-            }
         }
     }
 
     private fun updateNotification(state: VoiceSessionState) {
+        updateNotification(
+            phase = state.phase,
+            isMuted = state.isMuted,
+            privacyCurtainActive = state.privacyCurtainActive,
+        )
+    }
+
+    private fun updateNotification(
+        phase: VoicePhase,
+        isMuted: Boolean,
+        privacyCurtainActive: Boolean,
+    ) {
         val notification = VoiceNotificationFactory.buildOngoingCallNotification(
             context = this,
             displayName = activeDisplayName,
-            statusText = phaseLabel(state.phase),
-            isMuted = state.isMuted,
-            privacyCurtainActive = state.privacyCurtainActive,
+            statusText = phaseLabel(phase),
+            isMuted = isMuted,
+            privacyCurtainActive = privacyCurtainActive,
             contentIntent = VoiceServiceRuntimeRegistry.contentIntentFactory?.invoke(this),
         )
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return

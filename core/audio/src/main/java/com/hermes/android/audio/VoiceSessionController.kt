@@ -187,6 +187,7 @@ class VoiceSessionController(
             } catch (t: Throwable) {
                 if (chainedBackend != null && isChainedFallbackEligible(t)) {
                     chainedModeActive.set(true)
+                    playback.stop()
                     preRollBuffer.clear()
                     vadDetector.reset()
                     _state.update { current ->
