@@ -7,9 +7,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
 import com.hermes.android.database.HermesDatabaseStore
+import com.hermes.android.database.entity.PendingServerRequestEntity
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
@@ -293,6 +295,150 @@ class SessionContextRetentionTest {
         } finally {
             vmStore1.clear()
             vmStore2.clear()
+            restClient.close()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(50L)
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun laneBSecretPromptsQueueFifoWithoutDroppingConcurrentRequests() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        try {
+            val store = HermesDatabaseStore(db)
+            val coordinator = GatewaySessionCoordinator(store)
+
+            coordinator.onServerRequest(
+                serverId = "srv-lb",
+                profileName = "default",
+                requestId = "secret-1",
+                payload = ServerRequestPayload.Sudo(
+                    sessionId = "sess-1",
+                    command = "apt update",
+                ),
+            )
+            coordinator.onServerRequest(
+                serverId = "srv-lb",
+                profileName = "default",
+                requestId = "secret-2",
+                payload = ServerRequestPayload.Secret(
+                    sessionId = "sess-1",
+                    envVar = "OPENAI_API_KEY",
+                    prompt = "API key for secret #2",
+                ),
+            )
+
+            assertEquals("secret-1", coordinator.activeLaneBPrompt.value?.requestId)
+
+            coordinator.clearVolatileLaneBPrompt("secret-1")
+            assertEquals("secret-2", coordinator.activeLaneBPrompt.value?.requestId)
+
+            coordinator.clearVolatileLaneBPrompt("secret-2")
+            assertEquals(null, coordinator.activeLaneBPrompt.value)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun offlineApprovalResponseDoesNotMarkRequestSubmittedAndShowsBanner() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-appr"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+        val vmStore = ViewModelStore()
+        val credStore = InMemoryDeviceCredentialStore()
+        val restClient = HermesRestClient(credStore)
+        try {
+            val store = HermesDatabaseStore(db)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val settingsRepo = SettingsRepository(dataStore)
+            val serverId = "srv-appr-1"
+            db.serverDao().upsertServer(
+                ServerEntity(
+                    serverId = serverId,
+                    serverName = "homelab",
+                    deviceId = "dev-1",
+                    isActive = true,
+                )
+            )
+            store.upsertProfile(
+                ProfileEntity(
+                    serverId = serverId,
+                    name = "default",
+                    displayName = "Default",
+                    isDefault = true,
+                )
+            )
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-appr",
+                    storedSessionId = "sess-appr",
+                    startedAt = 1_000L,
+                    lastActiveAt = 1_000L,
+                )
+            )
+            store.upsertPendingServerRequest(
+                PendingServerRequestEntity(
+                    serverId = serverId,
+                    requestId = "req-offline-1",
+                    profileName = "default",
+                    sessionId = "sess-appr",
+                    kind = "approval",
+                    method = "approval.request",
+                    payloadJson = """{"prompt_id":"req-offline-1","command":"ls"}""",
+                    status = "pending",
+                    createdAt = 1_000L,
+                    updatedAt = 1_000L,
+                )
+            )
+
+            val vm = ViewModelProvider(
+                vmStore,
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        HermesShellViewModel(
+                            store = store,
+                            credentialStore = credStore,
+                            restClient = restClient,
+                            gatewayClient = gatewayClient,
+                            settingsRepository = settingsRepo,
+                        ) as T
+                },
+            )[HermesShellViewModel::class.java]
+
+            repeat(50) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.pendingLaneARequests.any { it.requestId == "req-offline-1" }) return@repeat
+                delay(20L)
+            }
+            assertEquals(1, vm.uiState.value.pendingLaneARequests.size)
+
+            // Responding while gateway is disconnected must NOT falsely mark request as submitted!
+            vm.respondToLaneAApproval("req-offline-1", "allow_once")
+            repeat(40) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.chatActionBanner != null) return@repeat
+                delay(20L)
+            }
+
+            assertNotNull("Expected failure banner when approval cannot be delivered", vm.uiState.value.chatActionBanner)
+            val row = db.pendingRequestDao().getRequest(serverId, "req-offline-1")
+            assertEquals("pending", row?.status)
+        } finally {
+            vmStore.clear()
             restClient.close()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             delay(50L)

@@ -140,13 +140,18 @@ class OkHttpGeminiLiveTransport(
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (inbound.trySend(text).isFailure) {
-                        System.err.println("GeminiLiveSocket: inbound text frame dropped (buffer full)")
+                        // P1-5: Never silently drop control/resumption frames — force clean teardown/reconnect.
+                        inbound.close()
+                        closeDeferred.complete(GeminiLiveCloseSignal.Failure("Inbound frame buffer overflow", null))
+                        runCatching { webSocket.close(1011, "backpressure") }
                     }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     if (inbound.trySend(bytes.utf8()).isFailure) {
-                        System.err.println("GeminiLiveSocket: inbound binary frame dropped (buffer full)")
+                        inbound.close()
+                        closeDeferred.complete(GeminiLiveCloseSignal.Failure("Inbound frame buffer overflow", null))
+                        runCatching { webSocket.close(1011, "backpressure") }
                     }
                 }
 

@@ -196,6 +196,61 @@ class LiveTimelineOverlayCoalescingTest {
         }
     }
 
+    @Test
+    fun `split secret across deltas is redacted without drifting utf16 offsets`() = runTest {
+        val chunk1 = "Auth: hm_dev_abcdef"
+        val chunk2 = "012345_superSecretTokenValue12345 done"
+        val overlapReplay = "ef012345_superSecretTokenValue12345 done"
+
+        store.overlay.onMessageStart(
+            key = key,
+            turnId = "turn-secret",
+            seq = 1L,
+            replayEpoch = "ep-s",
+            nowMs = 3_000L,
+        )
+        store.overlay.onMessageDelta(
+            key = key,
+            deltaText = chunk1,
+            turnId = "turn-secret",
+            segment = 0,
+            utf16Offset = 0,
+            seq = 2L,
+            replayEpoch = "ep-s",
+            nowMs = 3_010L,
+        )
+        store.overlay.onMessageDelta(
+            key = key,
+            deltaText = chunk2,
+            turnId = "turn-secret",
+            segment = 0,
+            utf16Offset = chunk1.length,
+            seq = 3L,
+            replayEpoch = "ep-s",
+            nowMs = 3_020L,
+        )
+        // Replayed overlapping chunk using server raw UTF-16 offset must deduplicate cleanly without re-appending!
+        store.overlay.onMessageDelta(
+            key = key,
+            deltaText = overlapReplay,
+            turnId = "turn-secret",
+            segment = 0,
+            utf16Offset = chunk1.length - 2,
+            seq = 4L,
+            replayEpoch = "ep-s",
+            nowMs = 3_030L,
+        )
+
+        val live = store.overlay.snapshotSession(key)!!
+        assertEquals(chunk1.length + chunk2.length, live.utf16Offset)
+        assertEquals("Auth: hm_<REDACTED> done", live.accumulatedText)
+
+        val written = store.onLifecyclePause(nowMs = 3_040L)
+        assertEquals(1, written)
+        val draft = db.timelineDao().getItem(key.serverId, key.profileName, key.sessionId, "draft:turn-secret")!!
+        assertEquals("Auth: hm_<REDACTED> done", draft.content)
+    }
+
     private class CountingTimelineWriteDriver(
         private val delegate: SQLiteDriver,
         private val counter: AtomicInteger,

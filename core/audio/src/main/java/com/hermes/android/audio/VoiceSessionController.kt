@@ -269,6 +269,7 @@ class VoiceSessionController(
                 chainedTurnBusy.set(false)
                 pushToTalkActive.set(false)
                 vadDetector.reset()
+                routeController.requestVoiceAudioFocus(forCommunication = false)
                 capture.setUseCommunicationSource(false)
                 capture.setMuted(false)
                 try {
@@ -375,6 +376,7 @@ class VoiceSessionController(
                     capture.stop()
                     capture.setUseCommunicationSource(false)
                     routeController.release()
+                    routeController.requestVoiceAudioFocus(forCommunication = false)
                     preRollBuffer.clear()
                     vadDetector.reset()
                     capture.setMuted(_state.value.isMuted || _state.value.privacyCurtainActive)

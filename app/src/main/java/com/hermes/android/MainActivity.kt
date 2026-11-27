@@ -345,6 +345,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        val app = application as HermesApplication
+        app.appScope.launch {
+            runCatching { app.databaseStore.onLifecyclePause() }
+        }
         if (::shellViewModel.isInitialized) {
             val st = shellViewModel.uiState.value
             if (!st.voiceState.isActive && (st.isGenerating || st.pendingLaneARequests.isNotEmpty())) {

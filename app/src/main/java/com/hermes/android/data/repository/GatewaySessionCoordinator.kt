@@ -79,8 +79,29 @@ class GatewaySessionCoordinator(
         val payload: ServerRequestPayload,
     )
 
+    private val laneBLock = Any()
+    private val laneBQueue = ArrayDeque<VolatileLaneBPrompt>()
+    private val wipedServerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private val _activeLaneBPrompt = MutableStateFlow<VolatileLaneBPrompt?>(null)
     val activeLaneBPrompt: StateFlow<VolatileLaneBPrompt?> = _activeLaneBPrompt.asStateFlow()
+
+    fun markServerWiped(serverId: String) {
+        wipedServerIds.add(serverId)
+    }
+
+    fun markServerPaired(serverId: String) {
+        wipedServerIds.remove(serverId)
+    }
+
+    private fun enqueueLaneBPrompt(prompt: VolatileLaneBPrompt) {
+        synchronized(laneBLock) {
+            if (laneBQueue.none { it.requestId == prompt.requestId }) {
+                laneBQueue.addLast(prompt)
+            }
+            _activeLaneBPrompt.value = laneBQueue.firstOrNull()
+        }
+    }
 
     suspend fun ingestProfilesList(
         serverId: String,
@@ -380,9 +401,7 @@ class GatewaySessionCoordinator(
             }
 
             is GatewayEvent.RequestCancel -> {
-                if (_activeLaneBPrompt.value?.requestId == event.payload.id) {
-                    _activeLaneBPrompt.value = null
-                }
+                clearVolatileLaneBPrompt(event.payload.id)
                 store.resolvePendingServerRequest(
                     serverId = serverId,
                     requestId = event.payload.id,
@@ -412,12 +431,15 @@ class GatewaySessionCoordinator(
         payload: ServerRequestPayload,
         nowMs: Long = System.currentTimeMillis(),
     ) {
+        if (serverId in wipedServerIds) return
         if (payload.isLaneBSecret) {
-            _activeLaneBPrompt.value = VolatileLaneBPrompt(
-                serverId = serverId,
-                profileName = profileName,
-                requestId = requestId,
-                payload = payload,
+            enqueueLaneBPrompt(
+                VolatileLaneBPrompt(
+                    serverId = serverId,
+                    profileName = profileName,
+                    requestId = requestId,
+                    payload = payload,
+                )
             )
             return
         }
@@ -469,11 +491,13 @@ class GatewaySessionCoordinator(
 
             is ServerRequestPayload.Unknown -> {
                 if (DatabaseSecretGuard.isLaneBRequest(payload.method)) {
-                    _activeLaneBPrompt.value = VolatileLaneBPrompt(
-                        serverId = serverId,
-                        profileName = profileName,
-                        requestId = requestId,
-                        payload = payload,
+                    enqueueLaneBPrompt(
+                        VolatileLaneBPrompt(
+                            serverId = serverId,
+                            profileName = profileName,
+                            requestId = requestId,
+                            payload = payload,
+                        )
                     )
                 }
             }
@@ -483,8 +507,13 @@ class GatewaySessionCoordinator(
     }
 
     fun clearVolatileLaneBPrompt(requestId: String? = null) {
-        if (requestId == null || _activeLaneBPrompt.value?.requestId == requestId) {
-            _activeLaneBPrompt.value = null
+        synchronized(laneBLock) {
+            if (requestId == null) {
+                laneBQueue.clear()
+            } else {
+                laneBQueue.removeAll { it.requestId == requestId }
+            }
+            _activeLaneBPrompt.value = laneBQueue.firstOrNull()
         }
     }
 
@@ -578,7 +607,7 @@ class GatewaySessionCoordinator(
         }
 
         if (items.isNotEmpty()) {
-            store.handleReplayGap(
+            store.reconcileSessionSnapshot(
                 key = key,
                 newEpoch = snapshot.replayEpoch,
                 replacementItems = items,
@@ -609,39 +638,42 @@ class GatewaySessionCoordinator(
     }
 
     private suspend fun ensureSessionExists(key: SessionKey, nowMs: Long) {
-        if (store.database.serverDao().getServer(key.serverId) == null) {
-            store.database.serverDao().upsertServer(
-                ServerEntity(
-                    serverId = key.serverId,
-                    serverName = key.serverId,
-                    deviceId = "paired-device",
-                    defaultProfile = key.profileName,
-                    isActive = true,
-                    lastConnectedAt = nowMs,
+        if (key.serverId in wipedServerIds) return
+        store.runInTransaction {
+            if (store.database.serverDao().getServer(key.serverId) == null) {
+                store.database.serverDao().upsertServer(
+                    ServerEntity(
+                        serverId = key.serverId,
+                        serverName = key.serverId,
+                        deviceId = "paired-device",
+                        defaultProfile = key.profileName,
+                        isActive = true,
+                        lastConnectedAt = nowMs,
+                    )
                 )
-            )
-        }
-        if (store.database.profileDao().getProfile(key.serverId, key.profileName) == null) {
-            store.database.profileDao().upsertProfile(
-                ProfileEntity(
-                    serverId = key.serverId,
-                    name = key.profileName,
-                    displayName = key.profileName,
-                    updatedAt = nowMs,
+            }
+            if (store.database.profileDao().getProfile(key.serverId, key.profileName) == null) {
+                store.database.profileDao().upsertProfile(
+                    ProfileEntity(
+                        serverId = key.serverId,
+                        name = key.profileName,
+                        displayName = key.profileName,
+                        updatedAt = nowMs,
+                    )
                 )
-            )
-        }
-        if (store.database.sessionDao().getSession(key.serverId, key.profileName, key.sessionId) == null) {
-            store.upsertSession(
-                SessionEntity(
-                    serverId = key.serverId,
-                    profileName = key.profileName,
-                    sessionId = key.sessionId,
-                    storedSessionId = key.sessionId,
-                    startedAt = nowMs,
-                    lastActiveAt = nowMs,
+            }
+            if (store.database.sessionDao().getSession(key.serverId, key.profileName, key.sessionId) == null) {
+                store.database.sessionDao().upsertSession(
+                    SessionEntity(
+                        serverId = key.serverId,
+                        profileName = key.profileName,
+                        sessionId = key.sessionId,
+                        storedSessionId = key.sessionId,
+                        startedAt = nowMs,
+                        lastActiveAt = nowMs,
+                    )
                 )
-            )
+            }
         }
     }
 }

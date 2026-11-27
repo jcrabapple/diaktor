@@ -44,6 +44,14 @@ class HermesDatabaseStore(
     private val json = Json { encodeDefaults = true }
 
     /**
+     * Executes [block] inside a single Room database transaction so multi-DAO updates
+     * (such as server/profile/session upsert guards) remain atomic.
+     */
+    suspend fun runInTransaction(block: suspend () -> Unit) {
+        transactionDao.runInTransaction(block)
+    }
+
+    /**
      * Unified timeline stream combining committed Room rows with in-memory [LiveTimelineOverlay]
      * state so Compose renders streaming prose, reasoning, and tool progress without per-token
      * SQLite writes (`WAVE2_ANDROID_SPEC.md` §4.3).
@@ -203,6 +211,63 @@ class HermesDatabaseStore(
                     timelineDao.upsertDeduped(item)
                 }
             }
+        }
+    }
+
+    /**
+     * Non-destructive reconnect hydration (P1-4): reconciles a server transcript snapshot into Room
+     * without clearing an active [LiveTimelineOverlay] stream or dropping unacknowledged local
+     * `user:sub-*` messages not yet reflected in [replacementItems].
+     */
+    suspend fun reconcileSessionSnapshot(
+        key: SessionKey,
+        newEpoch: String?,
+        replacementItems: List<TimelineItemEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        replacementItems.forEach(DatabaseSecretGuard::validateTimelineItem)
+        val hasActiveOverlay = overlay.snapshotSession(key)?.hasDraftContent == true
+        if (!hasActiveOverlay) {
+            overlay.clearSession(key)
+        }
+        transactionDao.runInTransaction {
+            val existing = timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
+            val snapshotUserContents = replacementItems
+                .asSequence()
+                .filter { it.role == "user" }
+                .map { it.content.trim() }
+                .toSet()
+            val snapshotSubmissionIds = replacementItems
+                .mapNotNull { it.submissionId }
+                .toSet()
+            val unackedLocalUsers = existing.filter { item ->
+                item.role == "user" &&
+                    item.itemId.startsWith("user:sub-") &&
+                    (item.submissionId == null || item.submissionId !in snapshotSubmissionIds) &&
+                    item.content.trim() !in snapshotUserContents
+            }
+
+            if (newEpoch != null) {
+                val currentSession = sessionDao.getSession(key.serverId, key.profileName, key.sessionId)
+                if (currentSession?.replayEpoch != newEpoch) {
+                    sessionDao.resetReplayCursor(
+                        serverId = key.serverId,
+                        profileName = key.profileName,
+                        sessionId = key.sessionId,
+                        newEpoch = newEpoch,
+                        nowMs = nowMs,
+                    )
+                }
+            }
+
+            timelineDao.deleteSessionItems(key.serverId, key.profileName, key.sessionId)
+            replacementItems.forEach { item ->
+                timelineDao.upsertDeduped(item)
+            }
+            unackedLocalUsers.forEach { localUser ->
+                timelineDao.upsertDeduped(localUser)
+            }
+            refreshSessionSummaryLocked(key, isRunning = null, nowMs = nowMs)
         }
     }
 

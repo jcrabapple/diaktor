@@ -12,6 +12,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -108,7 +110,7 @@ interface ChainedVoiceBackend {
  * zero temp files, zero inter-sentence gaps, and instant `<20ms` barge-in flush.
  */
 class AndroidStreamingMediaPcmPlayer {
-    private val lock = Any()
+    private val trackRwLock = ReentrantReadWriteLock()
     private val generation = AtomicLong(0L)
 
     @Volatile
@@ -130,20 +132,26 @@ class AndroidStreamingMediaPcmPlayer {
         onRms: ((Float) -> Unit)? = null,
     ): Boolean {
         if (pcmBytes.isEmpty() || expectedGeneration != generation.get()) return false
-        val active = synchronized(lock) {
-            if (expectedGeneration != generation.get()) return false
-            ensureTrackLocked(sampleRateHz, channels)
-        } ?: return false
-        // Write in small 20ms chunks outside lock so flushAndStop() can immediately pause/flush
-        // without blocking behind a 200ms full buffer write!
-        val sliceBytes = ((sampleRateHz * channels * 2) / 50).coerceAtLeast(640)
+        val safeRate = sampleRateHz.coerceIn(8_000, 48_000)
+        val safeChannels = if (channels >= 2) 2 else 1
+        if (track == null || currentSampleRate != safeRate || currentChannels != safeChannels) {
+            trackRwLock.writeLock().withLock {
+                if (expectedGeneration != generation.get()) return false
+                ensureTrackLocked(safeRate, safeChannels)
+            }
+        }
+        val sliceBytes = ((safeRate * safeChannels * 2) / 50).coerceAtLeast(640)
         var offset = 0
         var totalWritten = 0
         while (offset < pcmBytes.size && expectedGeneration == generation.get()) {
             val len = (pcmBytes.size - offset).coerceAtMost(sliceBytes)
-            val written = runCatching {
-                active.write(pcmBytes, offset, len, AudioTrack.WRITE_BLOCKING)
-            }.getOrDefault(-1)
+            val written = trackRwLock.readLock().withLock {
+                if (expectedGeneration != generation.get()) return@withLock -1
+                val active = track ?: return@withLock -1
+                runCatching {
+                    active.write(pcmBytes, offset, len, AudioTrack.WRITE_BLOCKING)
+                }.getOrDefault(-1)
+            }
             if (written <= 0 || expectedGeneration != generation.get()) break
             totalWritten += written
             offset += written
@@ -157,7 +165,7 @@ class AndroidStreamingMediaPcmPlayer {
 
     fun flushAndStop() {
         generation.incrementAndGet()
-        // Immediately interrupt any in-flight write() before acquiring lock to release the track.
+        // Immediately interrupt any in-flight write() before acquiring writeLock to safely release().
         track?.let { active ->
             runCatching {
                 if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -166,7 +174,7 @@ class AndroidStreamingMediaPcmPlayer {
                 active.flush()
             }
         }
-        synchronized(lock) {
+        trackRwLock.writeLock().withLock {
             val active = track ?: return
             track = null
             currentSampleRate = 0

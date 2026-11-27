@@ -1,7 +1,9 @@
 package com.hermes.android.audio.routing
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -36,6 +38,8 @@ interface AudioRouteController {
     fun refreshRoutes()
     fun selectRoute(routeId: String): Boolean
     fun release()
+    fun requestVoiceAudioFocus(forCommunication: Boolean = false) {}
+    fun abandonVoiceAudioFocus() {}
 }
 
 class AndroidAudioRouteController(
@@ -56,11 +60,48 @@ class AndroidAudioRouteController(
     private val _activeRoute = MutableStateFlow(defaultSpeaker)
     override val activeRoute: StateFlow<AudioRouteOption> = _activeRoute.asStateFlow()
 
+    private val routeLock = Any()
     private var previousAudioMode: Int? = null
     private var api31Router: Api31CommunicationRouter? = null
     private var legacyRouter: LegacyScoAudioRouter? = null
+    private var activeFocusRequest: AudioFocusRequest? = null
 
-    override fun activateCommunicationMode() {
+    override fun requestVoiceAudioFocus(forCommunication: Boolean) = synchronized(routeLock) {
+        abandonVoiceAudioFocusLocked()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(
+                    if (forCommunication) AudioAttributes.USAGE_VOICE_COMMUNICATION
+                    else AudioAttributes.USAGE_MEDIA
+                )
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
+                .build()
+            activeFocusRequest = req
+            runCatching { audioManager.requestAudioFocus(req) }
+        }
+        Unit
+    }
+
+    override fun abandonVoiceAudioFocus() = synchronized(routeLock) {
+        abandonVoiceAudioFocusLocked()
+    }
+
+    private fun abandonVoiceAudioFocusLocked() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activeFocusRequest?.let { req ->
+                runCatching { audioManager.abandonAudioFocusRequest(req) }
+            }
+            activeFocusRequest = null
+        }
+    }
+
+    override fun activateCommunicationMode() = synchronized(routeLock) {
+        requestVoiceAudioFocus(forCommunication = true)
         if (previousAudioMode == null) {
             previousAudioMode = audioManager.mode
         }
@@ -69,22 +110,27 @@ class AndroidAudioRouteController(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val router = api31Router ?: Api31CommunicationRouter(audioManager) { refreshRoutes() }.also {
                 api31Router = it
-                it.registerListener()
             }
-            refreshRoutes()
+            // Always ensure listener is registered even if refreshRoutes() instantiated router earlier!
+            router.registerListener()
+            refreshRoutesLocked()
             val preferred = pickPreferredRoute(_availableRoutes.value)
             if (preferred != null) {
                 router.selectDevice(preferred.id)
-                refreshRoutes()
+                refreshRoutesLocked()
             }
         } else {
             val router = legacyRouter ?: LegacyScoAudioRouter(audioManager).also { legacyRouter = it }
             router.activatePreferredRoute()
-            refreshRoutes()
+            refreshRoutesLocked()
         }
     }
 
-    override fun refreshRoutes() {
+    override fun refreshRoutes() = synchronized(routeLock) {
+        refreshRoutesLocked()
+    }
+
+    private fun refreshRoutesLocked() {
         val routes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val router = api31Router ?: Api31CommunicationRouter(audioManager) { refreshRoutes() }.also {
                 api31Router = it
@@ -100,7 +146,7 @@ class AndroidAudioRouteController(
         _activeRoute.value = resolved.firstOrNull { it.isSelected } ?: resolved.first()
     }
 
-    override fun selectRoute(routeId: String): Boolean {
+    override fun selectRoute(routeId: String): Boolean = synchronized(routeLock) {
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val router = api31Router ?: Api31CommunicationRouter(audioManager) { refreshRoutes() }.also {
                 api31Router = it
@@ -110,11 +156,11 @@ class AndroidAudioRouteController(
             val router = legacyRouter ?: LegacyScoAudioRouter(audioManager).also { legacyRouter = it }
             router.selectRoute(routeId)
         }
-        refreshRoutes()
-        return ok
+        refreshRoutesLocked()
+        ok
     }
 
-    override fun release() {
+    override fun release() = synchronized(routeLock) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             api31Router?.release()
             api31Router = null
@@ -127,6 +173,7 @@ class AndroidAudioRouteController(
             ?: AudioManager.MODE_NORMAL
         runCatching { audioManager.mode = targetMode }
         previousAudioMode = null
+        abandonVoiceAudioFocusLocked()
     }
 
     internal fun pickPreferredRoute(routes: List<AudioRouteOption>): AudioRouteOption? {

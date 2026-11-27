@@ -11,6 +11,8 @@ import android.media.audiofx.NoiseSuppressor
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -239,7 +241,7 @@ class AndroidAudioTrackPlayback(
     private val nanoClock: () -> Long = System::nanoTime,
 ) : AudioPlaybackSink {
     private val generation = AtomicLong(0L)
-    private val trackLock = Any()
+    private val trackRwLock = ReentrantReadWriteLock()
 
     @Volatile
     private var audioTrack: AudioTrack? = null
@@ -247,7 +249,7 @@ class AndroidAudioTrackPlayback(
     override val currentGeneration: Long get() = generation.get()
 
     override fun start() {
-        synchronized(trackLock) {
+        trackRwLock.writeLock().withLock {
             if (audioTrack != null) return
             val minBuf = AudioTrack.getMinBufferSize(
                 SAMPLE_RATE_HZ,
@@ -295,16 +297,19 @@ class AndroidAudioTrackPlayback(
         onRms: ((Float) -> Unit)?,
     ): Boolean {
         if (pcm24kBytes.isEmpty() || expectedGeneration != generation.get()) return false
-        val track = audioTrack ?: return false
-        // Write in small 20ms slices WITHOUT holding trackLock across AudioTrack.write so
-        // flushBargeIn() can pause/flush immediately (<5ms) without blocking on a full buffer.
+        // Write in small 20ms slices under readLock so flushBargeIn() stays lock-free (<5ms)
+        // while stop() acquires writeLock AFTER pause()+flush(), preventing native write-vs-release crashes.
         var offset = 0
         var totalWritten = 0
         while (offset < pcm24kBytes.size && expectedGeneration == generation.get()) {
             val len = (pcm24kBytes.size - offset).coerceAtMost(DEFAULT_FRAME_BYTES)
-            val written = runCatching {
-                track.write(pcm24kBytes, offset, len, AudioTrack.WRITE_BLOCKING)
-            }.getOrDefault(-1)
+            val written = trackRwLock.readLock().withLock {
+                if (expectedGeneration != generation.get()) return@withLock -1
+                val track = audioTrack ?: return@withLock -1
+                runCatching {
+                    track.write(pcm24kBytes, offset, len, AudioTrack.WRITE_BLOCKING)
+                }.getOrDefault(-1)
+            }
             if (written <= 0 || expectedGeneration != generation.get()) break
             totalWritten += written
             offset += written
@@ -319,8 +324,7 @@ class AndroidAudioTrackPlayback(
     override fun flushBargeIn(): BargeInFlushMetrics {
         val startNs = nanoClock()
         val nextGen = generation.incrementAndGet()
-        // Do NOT wait on a write lock — AudioTrack.pause() + flush() are thread-safe interrupts
-        // that immediately unblock any in-flight write() and silence playback in <5ms.
+        // Pause + flush immediately without waiting for writeLock — unblocks any in-flight slice.
         audioTrack?.let { track ->
             runCatching {
                 track.pause()
@@ -334,7 +338,14 @@ class AndroidAudioTrackPlayback(
 
     override fun stop() {
         generation.incrementAndGet()
-        synchronized(trackLock) {
+        // Immediately interrupt any in-flight write() before acquiring writeLock for safe release().
+        audioTrack?.let { track ->
+            runCatching {
+                track.pause()
+                track.flush()
+            }
+        }
+        trackRwLock.writeLock().withLock {
             audioTrack?.let { track ->
                 runCatching {
                     track.pause()

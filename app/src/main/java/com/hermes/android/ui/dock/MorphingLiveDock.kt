@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -980,15 +981,17 @@ fun FullScreenVoiceStage(
                     VoicePhase.SPEAKING -> Color(0xFF7DCFFF)
                     else -> Color(0xFFBB9AF7)
                 }
+                val currentBeginPushToTalk by rememberUpdatedState(onBeginPushToTalk)
+                val currentEndPushToTalk by rememberUpdatedState(onEndPushToTalk)
                 val ringInteractionModifier = when {
                     isPttMode -> Modifier.pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
-                                onBeginPushToTalk()
+                                currentBeginPushToTalk()
                                 try {
                                     tryAwaitRelease()
                                 } finally {
-                                    onEndPushToTalk()
+                                    currentEndPushToTalk()
                                 }
                             }
                         )

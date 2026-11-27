@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -277,12 +278,14 @@ class HermesApplication : Application() {
                 val partialBuilder = StringBuilder()
                 val lastActivityMs = AtomicLong(System.currentTimeMillis())
                 val runningTools = LinkedHashMap<String, String>()
+                val promptSubmitted = java.util.concurrent.atomic.AtomicBoolean(false)
 
-                val collector = appScope.launch {
+                // P1-8: Start collector UNDISPATCHED so it subscribes to SharedFlow BEFORE submitPrompt fires!
+                val collector = appScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     gatewayClient.events.collect { ev ->
                         when (ev) {
                             is GatewayEvent.MessageDelta -> {
-                                if (ev.meta.sessionId == sid) {
+                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
                                     lastActivityMs.set(System.currentTimeMillis())
                                     val chunk = ev.payload.text ?: ev.payload.rendered.orEmpty()
                                     if (chunk.isNotEmpty()) {
@@ -292,7 +295,7 @@ class HermesApplication : Application() {
                                 }
                             }
                             is GatewayEvent.ToolStart -> {
-                                if (ev.meta.sessionId == sid) {
+                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
                                     lastActivityMs.set(System.currentTimeMillis())
                                     val label = ev.payload.name.replace('_', ' ').trim().ifBlank { "tool" }
                                     runningTools[ev.payload.toolId] = label
@@ -300,7 +303,7 @@ class HermesApplication : Application() {
                                 }
                             }
                             is GatewayEvent.ToolComplete -> {
-                                if (ev.meta.sessionId == sid) {
+                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
                                     lastActivityMs.set(System.currentTimeMillis())
                                     runningTools.remove(ev.payload.toolId)
                                     onToolActivity(runningTools.values.toList())
@@ -309,12 +312,12 @@ class HermesApplication : Application() {
                             is GatewayEvent.ReasoningDelta,
                             is GatewayEvent.ThinkingDelta,
                             is GatewayEvent.ToolProgress -> {
-                                if (ev.meta.sessionId == sid) {
+                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
                                     lastActivityMs.set(System.currentTimeMillis())
                                 }
                             }
                             is GatewayEvent.MessageComplete -> {
-                                if (ev.meta.sessionId == sid) {
+                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
                                     lastActivityMs.set(System.currentTimeMillis())
                                     val payloadText = (ev.payload.text as? JsonPrimitive)?.contentOrNull
                                         ?: ev.payload.rendered
@@ -327,7 +330,8 @@ class HermesApplication : Application() {
                                 }
                             }
                             is GatewayEvent.ErrorEvent -> {
-                                if (ev.meta.sessionId.isBlank() || ev.meta.sessionId == sid) {
+                                // Only match errors strictly scoped to this active voice session (P1-8).
+                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
                                     if (!replyDeferred.isCompleted) {
                                         replyDeferred.complete(ev.payload.message.ifBlank { "Agent returned an error." })
                                     }
@@ -337,16 +341,16 @@ class HermesApplication : Application() {
                         }
                     }
                 }
-                // Sliding 60s inactivity watchdog: resets on every streamed token or tool event so
-                // long responses NEVER time out while actively generating.
+                // Sliding 60s inactivity watchdog: interrupts server-side turn if Hermes stalls
+                // instead of silently speaking a truncated partial sentence (P1-8).
                 val watchdog = appScope.launch {
                     while (!replyDeferred.isCompleted) {
                         delay(2_000L)
                         if (System.currentTimeMillis() - lastActivityMs.get() >= 60_000L) {
                             if (!replyDeferred.isCompleted) {
-                                val partial = partialBuilder.toString()
+                                runCatching { gatewayClient.interruptSession(sid, profile = profile) }
                                 replyDeferred.complete(
-                                    partial.ifBlank { "The response timed out waiting for the agent." }
+                                    "I lost connection to Hermes while waiting for a reply. Please try again."
                                 )
                             }
                         }
@@ -354,6 +358,7 @@ class HermesApplication : Application() {
                 }
                 return try {
                     suspend fun submitFor(targetSid: String) {
+                        promptSubmitted.set(true)
                         gatewayClient.submitPrompt(
                             PromptSubmitParams(
                                 sessionId = targetSid,
@@ -400,9 +405,15 @@ class HermesApplication : Application() {
             }
 
             override suspend fun acquireVoiceLeases() {
-                val (serverId, endpoint, allowLan) = runCatching { activeEndpoint() }.getOrNull() ?: return
+                val (serverId, endpoint, allowLan) = try {
+                    activeEndpoint()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    return
+                }
                 val profile = activeVoiceProfile
-                runCatching {
+                try {
                     restClient.setTtsLease(
                         serverId = serverId,
                         endpoint = endpoint,
@@ -411,8 +422,12 @@ class HermesApplication : Application() {
                         profile = profile,
                         allowInsecureLan = allowLan,
                     )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort warmup
                 }
-                runCatching {
+                try {
                     restClient.setSttLease(
                         serverId = serverId,
                         endpoint = endpoint,
@@ -421,13 +436,23 @@ class HermesApplication : Application() {
                         profile = profile,
                         allowInsecureLan = allowLan,
                     )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort warmup
                 }
             }
 
             override suspend fun releaseVoiceLeases() {
-                val (serverId, endpoint, allowLan) = runCatching { activeEndpoint() }.getOrNull() ?: return
+                val (serverId, endpoint, allowLan) = try {
+                    activeEndpoint()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    return
+                }
                 val profile = activeVoiceProfile
-                runCatching {
+                try {
                     restClient.setTtsLease(
                         serverId = serverId,
                         endpoint = endpoint,
@@ -436,8 +461,12 @@ class HermesApplication : Application() {
                         profile = profile,
                         allowInsecureLan = allowLan,
                     )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort release
                 }
-                runCatching {
+                try {
                     restClient.setSttLease(
                         serverId = serverId,
                         endpoint = endpoint,
@@ -446,6 +475,10 @@ class HermesApplication : Application() {
                         profile = profile,
                         allowInsecureLan = allowLan,
                     )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort release
                 }
             }
 
@@ -453,8 +486,12 @@ class HermesApplication : Application() {
                 val sid = activeVoiceSessionId.takeIf {
                     it.isNotBlank() && it != "live" && !it.startsWith("local-")
                 } ?: return
-                runCatching {
+                try {
                     gatewayClient.interruptSession(sessionId = sid, profile = activeVoiceProfile)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort interrupt
                 }
             }
 

@@ -73,14 +73,19 @@ sealed interface MarkdownBlock {
     data object Divider : MarkdownBlock
 }
 
+private val CLOSED_THINK_RE = Regex(
+    """<think[^>]*>(.*?)</think>""",
+    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+)
+private val TABLE_SEPARATOR_RE = Regex("""^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$""")
+
 /**
  * Extracts `<think>...</think>` blocks (including an in-progress unclosed `<think>...` block during
  * live streaming) so internal reasoning renders inside the Reasoning disclosure rather than raw XML.
  */
 fun splitInlineThinking(raw: String): Pair<String?, String> {
-    val closedRe = Regex("""<think[^>]*>(.*?)</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-    val thinkParts = closedRe.findAll(raw).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toMutableList()
-    var cleaned = closedRe.replace(raw, "")
+    val thinkParts = CLOSED_THINK_RE.findAll(raw).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toMutableList()
+    var cleaned = CLOSED_THINK_RE.replace(raw, "")
 
     // Handle an open `<think>` tag that hasn't closed yet while streaming.
     val openIdx = cleaned.indexOf("<think", ignoreCase = true)
@@ -238,7 +243,7 @@ fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
 private fun isTableSeparator(line: String): Boolean {
     val trimmed = line.trim()
     if (!trimmed.contains('-')) return false
-    return trimmed.matches(Regex("""^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$"""))
+    return TABLE_SEPARATOR_RE.matches(trimmed)
 }
 
 private fun splitTableRow(row: String): List<String> =

@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -93,6 +94,9 @@ class HermesShellViewModel(
     val uiState: StateFlow<HermesShellUiState> = _uiState.asStateFlow()
 
     private val openServerRequests = ConcurrentHashMap<String, IncomingServerRequest>()
+    private val inFlightApprovals = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val outboxMutex = kotlinx.coroutines.sync.Mutex()
+    private var completionJob: Job? = null
     // Tracks (profileName -> Set<sessionId>) currently subscribed via session.create / session.resume
     // on the active WS connection; cleared whenever the WS disconnects so re-attach runs on reconnect.
     private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
@@ -217,6 +221,9 @@ class HermesShellViewModel(
                     }
                 } else {
                     subscribedServerSessions.clear()
+                    // P0-A: drop stale channel request handles on disconnect so replies after
+                    // reconnect fall back to `approval.respond` RPC instead of writing to a dead queue!
+                    openServerRequests.clear()
                 }
             }
         }
@@ -595,15 +602,18 @@ class HermesShellViewModel(
 
     fun updateComposerDraft(draft: String) {
         _uiState.update { it.copy(composerDraft = draft) }
+        completionJob?.cancel()
+        completionJob = null
         when (val trigger = ComposerTriggerDetector.detect(draft)) {
             is ActiveComposerTrigger.Slash -> {
                 val query = trigger.query
                 val localMatches = ComposerTriggerDetector.defaultBuiltinSlashItems.filter {
                     it.text.startsWith(query, ignoreCase = true)
                 }
-                _uiState.update { it.copy(slashCompletions = localMatches) }
+                _uiState.update { it.copy(slashCompletions = localMatches, pathCompletions = emptyList()) }
                 if (_uiState.value.connectionState is ConnectionState.Connected) {
-                    viewModelScope.launch {
+                    completionJob = viewModelScope.launch {
+                        delay(120L)
                         runCatching {
                             gatewayClient.completeSlash(
                                 text = query,
@@ -611,7 +621,7 @@ class HermesShellViewModel(
                                 profile = _uiState.value.activeProfileName,
                             )
                         }.onSuccess { result ->
-                            if (result.items.isNotEmpty()) {
+                            if (_uiState.value.composerDraft == draft && result.items.isNotEmpty()) {
                                 _uiState.update { it.copy(slashCompletions = result.items) }
                             }
                         }
@@ -620,7 +630,8 @@ class HermesShellViewModel(
             }
             is ActiveComposerTrigger.AtRef -> {
                 if (_uiState.value.connectionState is ConnectionState.Connected) {
-                    viewModelScope.launch {
+                    completionJob = viewModelScope.launch {
+                        delay(120L)
                         runCatching {
                             gatewayClient.completePath(
                                 word = trigger.query,
@@ -628,12 +639,21 @@ class HermesShellViewModel(
                                 profile = _uiState.value.activeProfileName,
                             )
                         }.onSuccess { result ->
-                            _uiState.update { it.copy(pathCompletions = result.items) }
+                            if (_uiState.value.composerDraft == draft) {
+                                _uiState.update { it.copy(pathCompletions = result.items) }
+                            }
                         }
                     }
                 }
             }
-            null -> Unit
+            null -> {
+                _uiState.update {
+                    it.copy(
+                        pathCompletions = emptyList(),
+                        slashCompletions = ComposerTriggerDetector.defaultBuiltinSlashItems,
+                    )
+                }
+            }
         }
     }
 
@@ -973,33 +993,60 @@ class HermesShellViewModel(
             )
 
             if (_uiState.value.connectionState is ConnectionState.Connected) {
-                runCatching {
-                    gatewayClient.submitPrompt(params)
-                }.onSuccess {
-                    store.ackOutboundAction(submissionId)
-                }.onFailure { err ->
-                    val msg = err.message.orEmpty()
-                    if (msg.contains("permission_denied", ignoreCase = true)) {
-                        // Subscription may have expired or belonged to another profile — attach a fresh session and retry once.
-                        subscribedServerSessions[profileName]?.remove(sessionId)
-                        runCatching {
-                            val freshSid = ensureServerSessionAttached(
-                                serverId = serverId,
-                                profileName = profileName,
-                                localOrServerSessionId = sessionId,
-                                titleHint = text.take(48),
-                                forceCreateNew = true,
+                outboxMutex.withLock {
+                    val currentStatus = store.database.outboundActionDao().getAction(submissionId)?.status
+                    if (currentStatus == "acked" || currentStatus == "failed") return@withLock
+                    store.markOutboundActionInFlight(submissionId)
+                    runCatching {
+                        gatewayClient.submitPrompt(params)
+                    }.onSuccess {
+                        store.ackOutboundAction(submissionId)
+                    }.onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (msg.contains("permission_denied", ignoreCase = true)) {
+                            // Subscription may have expired or belonged to another profile — attach a fresh session and retry once.
+                            subscribedServerSessions[profileName]?.remove(sessionId)
+                            runCatching {
+                                val freshSid = ensureServerSessionAttached(
+                                    serverId = serverId,
+                                    profileName = profileName,
+                                    localOrServerSessionId = sessionId,
+                                    titleHint = text.take(48),
+                                    forceCreateNew = true,
+                                )
+                                store.commitUserMessage(
+                                    key = SessionKey(serverId, profileName, freshSid),
+                                    itemId = "user:$submissionId",
+                                    content = text,
+                                    submissionId = submissionId,
+                                    nowMs = nowMs,
+                                )
+                                _uiState.update { it.copy(activeSessionId = freshSid) }
+                                observeTimelineFor(SessionKey(serverId, profileName, freshSid))
+                                gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
+                            }.onSuccess {
+                                store.ackOutboundAction(submissionId)
+                            }.onFailure {
+                                store.database.outboundActionDao().updateStatus(
+                                    idempotencyKey = submissionId,
+                                    status = "queued",
+                                    attemptIncrement = 0,
+                                    attemptAt = System.currentTimeMillis(),
+                                )
+                            }
+                        } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
+                            // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
+                            store.markOutboundActionFailed(submissionId)
+                            _uiState.update { it.copy(composerDraft = text) }
+                            handleGoneSession(sessionId, "session not found")
+                        } else {
+                            store.database.outboundActionDao().updateStatus(
+                                idempotencyKey = submissionId,
+                                status = "queued",
+                                attemptIncrement = 0,
+                                attemptAt = System.currentTimeMillis(),
                             )
-                            _uiState.update { it.copy(activeSessionId = freshSid) }
-                            observeTimelineFor(SessionKey(serverId, profileName, freshSid))
-                            gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
-                        }.onSuccess {
-                            store.ackOutboundAction(submissionId)
                         }
-                    } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
-                        // Restore draft so user never loses typed prompt on gone session!
-                        _uiState.update { it.copy(composerDraft = text) }
-                        handleGoneSession(sessionId, "session not found")
                     }
                 }
             }
@@ -2436,31 +2483,54 @@ class HermesShellViewModel(
     }
 
     fun respondToLaneAApproval(requestId: String, choice: String, reason: String? = null) {
+        if (!inFlightApprovals.add(requestId)) return
         viewModelScope.launch {
-            val serverId = _uiState.value.activeServer?.serverId ?: return@launch
-            val pending = _uiState.value.pendingLaneARequests.firstOrNull { it.requestId == requestId }
-            val incoming = openServerRequests.remove(requestId)
-            if (incoming != null) {
-                incoming.respondTyped(
-                    com.hermes.android.protocol.model.ApprovalClientResponse.serializer(),
-                    com.hermes.android.protocol.model.ApprovalClientResponse(
-                        choice = choice,
-                        reason = reason?.takeIf { it.isNotBlank() },
-                    ),
-                )
-            } else if (pending != null && pending.executionGeneration != null) {
-                runCatching {
-                    gatewayClient.respondApproval(
-                        ApprovalRespondParams(
-                            sessionId = pending.sessionId,
-                            executionGeneration = pending.executionGeneration!!,
-                            promptId = requestId,
-                            choice = choice,
+            try {
+                val serverId = _uiState.value.activeServer?.serverId ?: return@launch
+                val pending = _uiState.value.pendingLaneARequests.firstOrNull { it.requestId == requestId }
+                val incoming = openServerRequests.remove(requestId)
+                var delivered = false
+                if (incoming != null) {
+                    delivered = runCatching {
+                        incoming.respondTyped(
+                            com.hermes.android.protocol.model.ApprovalClientResponse.serializer(),
+                            com.hermes.android.protocol.model.ApprovalClientResponse(
+                                choice = choice,
+                                reason = reason?.takeIf { it.isNotBlank() },
+                            ),
                         )
-                    )
+                    }.isSuccess
                 }
+                if (!delivered && pending != null && pending.executionGeneration != null) {
+                    delivered = try {
+                        gatewayClient.respondApproval(
+                            ApprovalRespondParams(
+                                sessionId = pending.sessionId,
+                                executionGeneration = pending.executionGeneration!!,
+                                promptId = requestId,
+                                choice = choice,
+                            )
+                        )
+                        true
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        _uiState.update {
+                            it.copy(chatActionBanner = "Approval send failed: ${t.message?.take(120) ?: "disconnected"}")
+                        }
+                        false
+                    }
+                }
+                if (delivered) {
+                    store.resolvePendingServerRequest(serverId, requestId, status = "submitted")
+                } else if (incoming == null && pending?.executionGeneration == null) {
+                    _uiState.update {
+                        it.copy(chatActionBanner = "Unable to submit approval while offline — reconnect and retry.")
+                    }
+                }
+            } finally {
+                inFlightApprovals.remove(requestId)
             }
-            store.resolvePendingServerRequest(serverId, requestId, status = "submitted")
         }
     }
 
@@ -2468,7 +2538,14 @@ class HermesShellViewModel(
         try {
             val valueResult = ValueResult.consumeCharsAndZero(secretChars)
             val incoming = openServerRequests.remove(requestId)
-            incoming?.respondTyped(ValueResult.serializer(), valueResult)
+            val sent = incoming != null && runCatching {
+                incoming.respondTyped(ValueResult.serializer(), valueResult)
+            }.isSuccess
+            if (!sent) {
+                _uiState.update {
+                    it.copy(chatActionBanner = "Connection dropped before secret could be delivered. Retry when reconnected.")
+                }
+            }
         } finally {
             secretChars.fill('\u0000')
             coordinator.clearVolatileLaneBPrompt(requestId)
@@ -2477,7 +2554,9 @@ class HermesShellViewModel(
 
     fun cancelLaneBSecret(requestId: String) {
         val incoming = openServerRequests.remove(requestId)
-        incoming?.respondTyped(ValueResult.serializer(), ValueResult(""))
+        if (incoming != null) {
+            runCatching { incoming.respondTyped(ValueResult.serializer(), ValueResult("")) }
+        }
         coordinator.clearVolatileLaneBPrompt(requestId)
     }
 
@@ -3341,6 +3420,7 @@ class HermesShellViewModel(
                 )
             }
         store.upsertServerWithEndpoints(serverEntity, endpointEntities)
+        coordinator.markServerPaired(response.serverId)
         store.upsertProfile(
             ProfileEntity(
                 serverId = response.serverId,
@@ -3363,14 +3443,83 @@ class HermesShellViewModel(
         runCatching { gatewayClient.listProfiles(includeSessions = true) }
             .onSuccess { list -> coordinator.ingestProfilesList(serverId, list) }
 
-        val queued = store.database.outboundActionDao().listPendingForServer(serverId)
-        for (action in queued) {
-            if (action.actionType == "prompt.submit") {
+        outboxMutex.withLock {
+            val queued = store.database.outboundActionDao().listPendingForServer(serverId)
+            val resolvedLocalSessions = mutableMapOf<Pair<String, String>, String>()
+            for (action in queued) {
+                if (action.actionType != "prompt.submit") continue
+                if (action.attemptCount >= MAX_OUTBOX_ATTEMPTS) {
+                    store.markOutboundActionFailed(action.idempotencyKey)
+                    continue
+                }
                 val params = runCatching {
                     HermesJson.decodeFromString(PromptSubmitParams.serializer(), action.payloadJson)
-                }.getOrNull() ?: continue
-                runCatching { gatewayClient.submitPrompt(params) }
+                }.getOrNull()
+                if (params == null) {
+                    store.markOutboundActionFailed(action.idempotencyKey)
+                    continue
+                }
+                store.markOutboundActionInFlight(action.idempotencyKey)
+                val targetSid = if (params.sessionId.startsWith("local-")) {
+                    val mapKey = action.profileName to params.sessionId
+                    resolvedLocalSessions[mapKey] ?: runCatching {
+                        ensureServerSessionAttached(
+                            serverId = serverId,
+                            profileName = action.profileName,
+                            localOrServerSessionId = params.sessionId,
+                            titleHint = params.text.take(48),
+                            forceCreateNew = true,
+                        )
+                    }.getOrNull()?.also { freshSid ->
+                        resolvedLocalSessions[mapKey] = freshSid
+                        if (_uiState.value.activeSessionId == params.sessionId) {
+                            _uiState.update { it.copy(activeSessionId = freshSid) }
+                            observeTimelineFor(SessionKey(serverId, action.profileName, freshSid))
+                        }
+                    }
+                } else {
+                    params.sessionId
+                }
+
+                if (targetSid == null) {
+                    val nextStatus = if (action.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS) "failed" else "queued"
+                    store.database.outboundActionDao().updateStatus(
+                        idempotencyKey = action.idempotencyKey,
+                        status = nextStatus,
+                        attemptIncrement = 0,
+                        attemptAt = System.currentTimeMillis(),
+                    )
+                    continue
+                }
+
+                if (targetSid != params.sessionId) {
+                    store.commitUserMessage(
+                        key = SessionKey(serverId, action.profileName, targetSid),
+                        itemId = "user:${action.idempotencyKey}",
+                        content = params.text,
+                        submissionId = params.submissionId,
+                        nowMs = action.createdAt,
+                    )
+                }
+
+                runCatching { gatewayClient.submitPrompt(params.copy(sessionId = targetSid)) }
                     .onSuccess { store.ackOutboundAction(action.idempotencyKey) }
+                    .onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        val permanent = msg.contains("not_found", ignoreCase = true) ||
+                            msg.contains("404") ||
+                            action.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS
+                        if (permanent) {
+                            store.markOutboundActionFailed(action.idempotencyKey)
+                        } else {
+                            store.database.outboundActionDao().updateStatus(
+                                idempotencyKey = action.idempotencyKey,
+                                status = "queued",
+                                attemptIncrement = 0,
+                                attemptAt = System.currentTimeMillis(),
+                            )
+                        }
+                    }
             }
         }
     }
@@ -3423,6 +3572,7 @@ class HermesShellViewModel(
 
     companion object {
         private const val LOCAL_OFFLINE_SERVER_ID = "local_offline_host"
+        private const val MAX_OUTBOX_ATTEMPTS = 5
     }
 }
 

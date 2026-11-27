@@ -150,4 +150,102 @@ class ReplayCursorAndGapTest {
             db2.close()
         }
     }
+
+    @Test
+    fun `reconcileSessionSnapshot preserves active live overlay and unacked local user messages`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = HermesDatabase.buildInMemory(context)
+        val key = SessionKey("srv-rec", "default", "sess-rec")
+        try {
+            val store = HermesDatabaseStore(db)
+            db.serverDao().upsertServer(
+                ServerEntity(
+                    serverId = key.serverId,
+                    serverName = "Reconcile Host",
+                    deviceId = "dev-rec",
+                    isActive = true,
+                )
+            )
+            db.profileDao().upsertProfile(
+                ProfileEntity(
+                    serverId = key.serverId,
+                    name = key.profileName,
+                    displayName = "Default",
+                )
+            )
+            db.sessionDao().upsertSession(
+                SessionEntity(
+                    serverId = key.serverId,
+                    profileName = key.profileName,
+                    sessionId = key.sessionId,
+                    replayEpoch = "ep-1",
+                    lastSeq = 10L,
+                    startedAt = 100L,
+                    lastActiveAt = 100L,
+                )
+            )
+
+            // Local unacknowledged user prompt + active streaming assistant draft
+            store.commitUserMessage(
+                key = key,
+                itemId = "user:sub-local-99",
+                content = "Offline follow-up question",
+                submissionId = "sub-local-99",
+                nowMs = 500L,
+            )
+            store.overlay.onMessageDelta(
+                key = key,
+                deltaText = "Streaming reply in progress...",
+                turnId = "turn-live",
+                nowMs = 550L,
+            )
+
+            // Reconnect hydration arrives with older server history in the same epoch
+            val snapshotItems = listOf(
+                TimelineItemEntity(
+                    serverId = key.serverId,
+                    profileName = key.profileName,
+                    sessionId = key.sessionId,
+                    itemId = "row:1",
+                    serverRowId = 1L,
+                    role = "user",
+                    content = "Earlier server message",
+                    createdAt = 200L,
+                ),
+                TimelineItemEntity(
+                    serverId = key.serverId,
+                    profileName = key.profileName,
+                    sessionId = key.sessionId,
+                    itemId = "row:2",
+                    serverRowId = 2L,
+                    role = "assistant",
+                    content = "Earlier server reply",
+                    createdAt = 250L,
+                ),
+            )
+            store.reconcileSessionSnapshot(
+                key = key,
+                newEpoch = "ep-1",
+                replacementItems = snapshotItems,
+                nowMs = 600L,
+            )
+
+            // Active stream must survive reconnect hydration!
+            val live = store.overlay.snapshotSession(key)
+            assertNotNull("Active overlay stream must not be wiped during reconnect hydration", live)
+            assertEquals("Streaming reply in progress...", live!!.accumulatedText)
+
+            // Replay cursor must NOT be reset when epoch is unchanged
+            val session = db.sessionDao().getSession(key.serverId, key.profileName, key.sessionId)!!
+            assertEquals("ep-1", session.replayEpoch)
+            assertEquals(10L, session.lastSeq)
+
+            // Both snapshot rows AND unacked local user row must exist in Room
+            val rows = db.timelineDao().listSessionItems(key.serverId, key.profileName, key.sessionId)
+            assertEquals(3, rows.size)
+            assertEquals(1, rows.count { it.itemId == "user:sub-local-99" })
+        } finally {
+            db.close()
+        }
+    }
 }
