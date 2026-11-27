@@ -81,6 +81,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.chained.VadSpeedPreset
 import com.hermes.android.audio.chained.VoiceInputMode
+import com.hermes.android.data.repository.ThinkingVerbosity
+import com.hermes.android.data.repository.ToolCallLayout
+import com.hermes.android.data.repository.ToolCallVerbosity
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.model.CompletionItem
@@ -237,6 +240,12 @@ fun InstrumentDeckShell(
     onSelectVoiceInputMode: (VoiceInputMode) -> Unit = {},
     onSelectVoiceVadSpeed: (VadSpeedPreset) -> Unit = {},
     onToggleVoiceEarcons: () -> Unit = {},
+    thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
+    toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
+    toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    onSelectThinkingVerbosity: (ThinkingVerbosity) -> Unit = {},
+    onSelectToolCallVerbosity: (ToolCallVerbosity) -> Unit = {},
+    onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
     onRefreshKanban: () -> Unit = {},
     onSelectKanbanBoard: (String) -> Unit = {},
     onToggleKanbanArchived: () -> Unit = {},
@@ -534,6 +543,12 @@ fun InstrumentDeckShell(
                                 onOpenDestination = { dest -> onNavigateWorkspace(dest) },
                                 onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
                                 onBack = { onNavigateWorkspace(null) },
+                                thinkingVerbosity = thinkingVerbosity,
+                                toolCallVerbosity = toolCallVerbosity,
+                                toolCallLayout = toolCallLayout,
+                                onSelectThinkingVerbosity = onSelectThinkingVerbosity,
+                                onSelectToolCallVerbosity = onSelectToolCallVerbosity,
+                                onSelectToolCallLayout = onSelectToolCallLayout,
                                 modifier = contentModifier,
                             )
                         }
@@ -683,6 +698,9 @@ fun InstrumentDeckShell(
                                 onCopyText = onCopyText,
                                 onReadAloud = onReadAloud,
                                 onBranchMessage = onBranchMessage,
+                                thinkingVerbosity = thinkingVerbosity,
+                                toolCallVerbosity = toolCallVerbosity,
+                                toolCallLayout = toolCallLayout,
                                 modifier = contentModifier,
                             )
                         }

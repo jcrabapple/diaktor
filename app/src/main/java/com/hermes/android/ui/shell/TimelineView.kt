@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
@@ -73,6 +75,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hermes.android.data.repository.ThinkingVerbosity
+import com.hermes.android.data.repository.ToolCallLayout
+import com.hermes.android.data.repository.ToolCallVerbosity
 import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.ui.chat.MarkdownContent
@@ -226,16 +231,30 @@ private sealed interface GroupedTimelineRow {
     ) : GroupedTimelineRow
 }
 
-private fun groupTimelineItems(items: List<TimelineItemEntity>): List<GroupedTimelineRow> {
+private fun groupTimelineItems(
+    items: List<TimelineItemEntity>,
+    thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
+    toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
+    toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+): List<GroupedTimelineRow> {
+    val visible = items.filter { item ->
+        val isTool = item.itemKind == "tool_call" || item.role == "tool"
+        val isReasoning = item.itemKind == "reasoning"
+        when {
+            isTool && toolCallVerbosity == ToolCallVerbosity.OFF -> false
+            isReasoning && thinkingVerbosity == ThinkingVerbosity.OFF -> false
+            else -> true
+        }
+    }
     val result = mutableListOf<GroupedTimelineRow>()
     var i = 0
-    while (i < items.size) {
-        val item = items[i]
+    while (i < visible.size) {
+        val item = visible[i]
         val isCompletedTool = (item.itemKind == "tool_call" || item.role == "tool") && item.status != "streaming"
-        if (isCompletedTool) {
+        if (isCompletedTool && toolCallLayout == ToolCallLayout.COLLAPSED_GROUP) {
             val burst = mutableListOf<TimelineItemEntity>()
-            while (i < items.size) {
-                val cur = items[i]
+            while (i < visible.size) {
+                val cur = visible[i]
                 if ((cur.itemKind == "tool_call" || cur.role == "tool") && cur.status != "streaming") {
                     burst.add(cur)
                     i++
@@ -254,10 +273,10 @@ private fun groupTimelineItems(items: List<TimelineItemEntity>): List<GroupedTim
 
 /**
  * Bubble-less Instrument Deck timeline (`docs/DESIGN.md` §2) elevated with Track A polish:
- * - Rich Markdown prose + syntax-highlighted code cards + 1-tap Copy
- * - Collapsible `Reasoning >` disclosures and grouped `Ran N tools >` pills with detail sheet
- * - Per-message footer (`Copy`, `Read Aloud`, `Branch`)
- * - Modern right-aligned user bubbles with voice transcript badges
+ * - Rich Markdown prose + syntax-highlighted code cards + 1-tap Copy on BOTH user & agent messages
+ * - Native inline partial text selection + dedicated Select Text sheet for long replies
+ * - Configurable Thinking verbosity (`Off` / `Summary` / `Full`), Tool verbosity (`Off` / `Compact` / `Detailed`),
+ *   and Tool layout (`Collapsed` burst pill vs. `Individual lines`)
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -271,12 +290,16 @@ fun InstrumentDeckTimeline(
     onCopyText: (String) -> Unit = {},
     onReadAloud: ((String) -> Unit)? = null,
     onBranchMessage: ((TimelineItemEntity) -> Unit)? = null,
+    thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
+    toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
+    toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
     modifier: Modifier = Modifier,
 ) {
     val branding = LocalHermesBranding.current
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var inspectedTool by remember { mutableStateOf<TimelineItemEntity?>(null) }
+    var selectTextSheetBody by remember { mutableStateOf<String?>(null) }
 
     if (items.isEmpty()) {
         Box(
@@ -326,7 +349,14 @@ fun InstrumentDeckTimeline(
         return
     }
 
-    val grouped = remember(items) { groupTimelineItems(items) }
+    val grouped = remember(items, thinkingVerbosity, toolCallVerbosity, toolCallLayout) {
+        groupTimelineItems(
+            items = items,
+            thinkingVerbosity = thinkingVerbosity,
+            toolCallVerbosity = toolCallVerbosity,
+            toolCallLayout = toolCallLayout,
+        )
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(grouped.size) {
@@ -354,6 +384,7 @@ fun InstrumentDeckTimeline(
                     GroupedToolBurstPill(
                         tools = row.tools,
                         toolPrefix = branding.toolPrefix,
+                        detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
                         accentColor = hermesColors.toolAccent,
                         okColor = hermesColors.ok,
                         onInspectTool = { inspectedTool = it },
@@ -367,6 +398,8 @@ fun InstrumentDeckTimeline(
                                 toolPrefix = branding.toolPrefix,
                                 toolName = item.toolName ?: "tool",
                                 summary = item.toolResultSummary ?: item.content,
+                                argsPreview = item.toolArgsJson,
+                                detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
                                 isRunning = item.status == "streaming",
                                 accentColor = hermesColors.toolAccent,
                                 okColor = hermesColors.ok,
@@ -377,19 +410,22 @@ fun InstrumentDeckTimeline(
                             CollapsibleReasoningPill(
                                 reasoningText = item.content,
                                 isStreaming = item.status == "streaming",
+                                defaultExpanded = thinkingVerbosity == ThinkingVerbosity.FULL,
                             )
                         }
                         item.role == "user" -> {
                             UserMessageBubble(
                                 item = item,
-                                onCopy = { onCopyText(item.content) },
+                                onCopyText = onCopyText,
                             )
                         }
                         else -> {
                             AssistantMessageBlock(
                                 item = item,
                                 responseLabel = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
+                                thinkingVerbosity = thinkingVerbosity,
                                 onCopyText = onCopyText,
+                                onSelectText = { selectTextSheetBody = it },
                                 onReadAloud = onReadAloud,
                                 onBranchMessage = onBranchMessage,
                             )
@@ -411,17 +447,93 @@ fun InstrumentDeckTimeline(
             )
         }
     }
+
+    selectTextSheetBody?.let { selectableBody ->
+        ModalBottomSheet(
+            onDismissRequest = { selectTextSheetBody = null },
+            containerColor = cs.surfaceContainerLow,
+            modifier = Modifier.testTag("select_text_sheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Select Text",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = "Long-press any word and drag handles to copy a section",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            onCopyText(selectableBody)
+                            selectTextSheetBody = null
+                        },
+                    ) {
+                        Text("Copy All")
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp),
+                    ) {
+                        MarkdownContent(
+                            text = selectableBody,
+                            onCopyCode = onCopyText,
+                            textColor = cs.onSurface,
+                            selectable = true,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun UserMessageBubble(
     item: TimelineItemEntity,
-    onCopy: () -> Unit,
+    onCopyText: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    Row(
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Surface(
             color = cs.primaryContainer,
@@ -430,7 +542,7 @@ private fun UserMessageBubble(
             shadowElevation = 0.dp,
             modifier = Modifier
                 .widthIn(max = 520.dp)
-                .clickable(onClick = onCopy),
+                .testTag("user_message_bubble"),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (item.itemKind == "voice_transcript") {
@@ -441,12 +553,41 @@ private fun UserMessageBubble(
                     )
                     Spacer(Modifier.height(2.dp))
                 }
-                Text(
+                MarkdownContent(
                     text = item.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = cs.onPrimaryContainer,
+                    onCopyCode = onCopyText,
+                    textColor = cs.onPrimaryContainer,
+                    secondaryTextColor = cs.onPrimaryContainer.copy(alpha = 0.82f),
+                    inlineCodeBg = cs.primary.copy(alpha = 0.16f),
+                    inlineCodeFg = cs.onPrimaryContainer,
+                    linkColor = cs.onPrimaryContainer,
+                    selectable = true,
                 )
             }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    onCopyText(item.content)
+                    copied = true
+                }
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .testTag("user_message_copy_button"),
+        ) {
+            Icon(
+                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                contentDescription = "Copy message",
+                tint = if (copied) cs.primary else cs.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = if (copied) "Copied" else "Copy",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (copied) cs.primary else cs.onSurfaceVariant,
+            )
         }
     }
 }
@@ -455,7 +596,9 @@ private fun UserMessageBubble(
 private fun AssistantMessageBlock(
     item: TimelineItemEntity,
     responseLabel: String,
+    thinkingVerbosity: ThinkingVerbosity,
     onCopyText: (String) -> Unit,
+    onSelectText: (String) -> Unit,
     onReadAloud: ((String) -> Unit)?,
     onBranchMessage: ((TimelineItemEntity) -> Unit)?,
 ) {
@@ -520,10 +663,11 @@ private fun AssistantMessageBlock(
                 }
             }
 
-            if (!inlineThink.isNullOrBlank()) {
+            if (!inlineThink.isNullOrBlank() && thinkingVerbosity != ThinkingVerbosity.OFF) {
                 CollapsibleReasoningPill(
                     reasoningText = inlineThink,
                     isStreaming = isStreaming,
+                    defaultExpanded = thinkingVerbosity == ThinkingVerbosity.FULL,
                 )
             }
 
@@ -531,10 +675,11 @@ private fun AssistantMessageBlock(
                 MarkdownContent(
                     text = cleanBody,
                     onCopyCode = onCopyText,
+                    selectable = true,
                 )
             }
 
-            // Message action footer for committed responses
+            // Message action footer for committed responses (Select Text, Branch, Read Aloud, Copy)
             if (!isStreaming && cleanBody.isNotBlank()) {
                 Row(
                     modifier = Modifier
@@ -543,6 +688,19 @@ private fun AssistantMessageBlock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End,
                 ) {
+                    IconButton(
+                        onClick = { onSelectText(cleanBody) },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("message_select_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SelectAll,
+                            contentDescription = "Select part of response",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     if (onBranchMessage != null) {
                         IconButton(
                             onClick = { onBranchMessage(item) },
@@ -600,9 +758,10 @@ private fun AssistantMessageBlock(
 private fun CollapsibleReasoningPill(
     reasoningText: String,
     isStreaming: Boolean,
+    defaultExpanded: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(defaultExpanded) { mutableStateOf(defaultExpanded) }
 
     Column(
         modifier = Modifier
@@ -644,12 +803,14 @@ private fun CollapsibleReasoningPill(
                     .fillMaxWidth()
                     .padding(top = 4.dp),
             ) {
-                Text(
-                    text = reasoningText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(10.dp),
-                )
+                SelectionContainer {
+                    Text(
+                        text = reasoningText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
             }
         }
     }
@@ -659,6 +820,7 @@ private fun CollapsibleReasoningPill(
 private fun GroupedToolBurstPill(
     tools: List<TimelineItemEntity>,
     toolPrefix: String,
+    detailed: Boolean,
     accentColor: androidx.compose.ui.graphics.Color,
     okColor: androidx.compose.ui.graphics.Color,
     onInspectTool: (TimelineItemEntity) -> Unit,
@@ -724,6 +886,8 @@ private fun GroupedToolBurstPill(
                         toolPrefix = toolPrefix,
                         toolName = tool.toolName ?: "tool",
                         summary = tool.toolResultSummary ?: tool.content,
+                        argsPreview = tool.toolArgsJson,
+                        detailed = detailed,
                         isRunning = false,
                         accentColor = accentColor,
                         okColor = okColor,
@@ -977,65 +1141,96 @@ private fun ToolTelemetryRow(
     toolPrefix: String,
     toolName: String,
     summary: String,
+    argsPreview: String? = null,
+    detailed: Boolean = false,
     isRunning: Boolean,
     accentColor: androidx.compose.ui.graphics.Color,
     okColor: androidx.compose.ui.graphics.Color = accentColor,
     onClick: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(cs.surfaceContainer, RoundedCornerShape(10.dp))
             .border(1.dp, cs.outlineVariant, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("tool_telemetry_row"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (isRunning) {
-            CircularProgressIndicator(
-                strokeWidth = 2.dp,
-                color = accentColor,
-                modifier = Modifier.size(14.dp),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Outlined.CheckCircle,
-                contentDescription = null,
-                tint = okColor,
-                modifier = Modifier.size(15.dp),
-            )
-        }
-        Text(
-            text = toolPrefix,
-            style = MaterialTheme.typography.labelMedium,
-            color = accentColor,
-        )
-        Text(
-            text = toolName,
-            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-            color = cs.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (summary.isNotBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (isRunning) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = accentColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = okColor,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
             Text(
-                text = summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant,
+                text = toolPrefix,
+                style = MaterialTheme.typography.labelMedium,
+                color = accentColor,
+            )
+            Text(
+                text = toolName,
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = cs.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
+            if (!detailed && summary.isNotBlank()) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (isRunning) {
+                Text(
+                    text = "RUN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accentColor,
+                )
+            }
         }
-        if (isRunning) {
-            Text(
-                text = "RUN",
-                style = MaterialTheme.typography.labelSmall,
-                color = accentColor,
-            )
+        if (detailed) {
+            val cleanArgs = argsPreview?.trim().orEmpty()
+            if (cleanArgs.isNotEmpty() && cleanArgs != "{}") {
+                Text(
+                    text = "Args: ${cleanArgs.take(240)}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = cs.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (summary.isNotBlank()) {
+                Text(
+                    text = summary.take(360),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurface,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

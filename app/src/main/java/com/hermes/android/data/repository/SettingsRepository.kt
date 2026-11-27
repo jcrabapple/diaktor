@@ -14,6 +14,23 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+enum class ThinkingVerbosity(val label: String, val subtitle: String) {
+    OFF("Off", "Hide thinking & reasoning blocks"),
+    SUMMARY("Summary", "Collapsed pill; tap to expand"),
+    FULL("Full", "Show thinking expanded inline"),
+}
+
+enum class ToolCallVerbosity(val label: String, val subtitle: String) {
+    OFF("Off", "Hide tool calls in chat"),
+    COMPACT("Compact", "Tool name & brief status"),
+    DETAILED("Detailed", "Show arguments & output preview inline"),
+}
+
+enum class ToolCallLayout(val label: String, val subtitle: String) {
+    COLLAPSED_GROUP("Collapsed", "Group consecutive tools into one pill"),
+    INDIVIDUAL_LINES("Individual lines", "Show each tool call on its own line"),
+}
+
 /**
  * UI & appearance preferences (`docs/DESIGN.md` §3.2, `WAVE2_ANDROID_SPEC.md` §4.5).
  *
@@ -42,6 +59,9 @@ class SettingsRepository(
         private val VOICE_VAD_SPEED = stringPreferencesKey("voice_vad_speed")
         private val VOICE_EARCONS_ENABLED = booleanPreferencesKey("voice_earcons_enabled")
         private val PREFERRED_VOICE_PROFILE = stringPreferencesKey("preferred_voice_profile")
+        private val CHAT_THINKING_VERBOSITY = stringPreferencesKey("chat_thinking_verbosity")
+        private val CHAT_TOOL_VERBOSITY = stringPreferencesKey("chat_tool_verbosity")
+        private val CHAT_TOOL_LAYOUT = stringPreferencesKey("chat_tool_layout")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -75,6 +95,15 @@ class SettingsRepository(
             voiceVadSpeed = prefs[VOICE_VAD_SPEED] ?: "BALANCED",
             voiceEarconsEnabled = prefs[VOICE_EARCONS_ENABLED] ?: true,
             preferredVoiceProfile = prefs[PREFERRED_VOICE_PROFILE],
+            thinkingVerbosity = prefs[CHAT_THINKING_VERBOSITY]?.let { raw ->
+                runCatching { ThinkingVerbosity.valueOf(raw) }.getOrNull()
+            } ?: ThinkingVerbosity.SUMMARY,
+            toolCallVerbosity = prefs[CHAT_TOOL_VERBOSITY]?.let { raw ->
+                runCatching { ToolCallVerbosity.valueOf(raw) }.getOrNull()
+            } ?: ToolCallVerbosity.COMPACT,
+            toolCallLayout = prefs[CHAT_TOOL_LAYOUT]?.let { raw ->
+                runCatching { ToolCallLayout.valueOf(raw) }.getOrNull()
+            } ?: ToolCallLayout.COLLAPSED_GROUP,
         )
     }
 
@@ -146,6 +175,18 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setThinkingVerbosity(verbosity: ThinkingVerbosity) {
+        dataStore.edit { prefs -> prefs[CHAT_THINKING_VERBOSITY] = verbosity.name }
+    }
+
+    suspend fun setToolCallVerbosity(verbosity: ToolCallVerbosity) {
+        dataStore.edit { prefs -> prefs[CHAT_TOOL_VERBOSITY] = verbosity.name }
+    }
+
+    suspend fun setToolCallLayout(layout: ToolCallLayout) {
+        dataStore.edit { prefs -> prefs[CHAT_TOOL_LAYOUT] = layout.name }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -168,5 +209,8 @@ class SettingsRepository(
         val voiceVadSpeed: String = "BALANCED",
         val voiceEarconsEnabled: Boolean = true,
         val preferredVoiceProfile: String? = null,
+        val thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
+        val toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
+        val toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
     )
 }

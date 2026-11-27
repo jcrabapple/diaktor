@@ -63,6 +63,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import com.hermes.android.data.repository.ThinkingVerbosity
+import com.hermes.android.data.repository.ToolCallLayout
+import com.hermes.android.data.repository.ToolCallVerbosity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1391,6 +1394,12 @@ fun SearchableSettingsScreen(
     onOpenDestination: (WorkspaceDestination) -> Unit,
     onOpenPairing: () -> Unit,
     onBack: () -> Unit,
+    thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
+    toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
+    toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    onSelectThinkingVerbosity: (ThinkingVerbosity) -> Unit = {},
+    onSelectToolCallVerbosity: (ToolCallVerbosity) -> Unit = {},
+    onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1398,6 +1407,10 @@ fun SearchableSettingsScreen(
     var endpointDraft by remember(pushEndpoint) { mutableStateOf(pushEndpoint) }
     val q = searchQuery.trim().lowercase()
 
+    val showChatDisplay = q.isEmpty() || listOf(
+        "chat", "thinking", "reasoning", "tool", "tools", "verbose", "verbosity",
+        "collapse", "collapsed", "lines", "individual", "markdown", "display",
+    ).any { it.contains(q) || q.contains(it) }
     val showAppearance = q.isEmpty() || listOf("theme", "skin", "dark", "light", "wallpaper", "color", "appearance").any { it.contains(q) || q.contains(it) }
     val showPush = q.isEmpty() || listOf("push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee").any { it.contains(q) || q.contains(it) }
     val showHost = q.isEmpty() || listOf("pair", "host", "server", "qr", "tailscale", "lan", "security").any { it.contains(q) || q.contains(it) }
@@ -1446,6 +1459,120 @@ fun SearchableSettingsScreen(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (showChatDisplay) {
+                item(key = "chat_display") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_chat_display_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "CHAT DISPLAY (THINKING & TOOLS)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+
+                            // Thinking Verbosity
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Thinking & Reasoning",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = thinkingVerbosity.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    ThinkingVerbosity.entries.forEachIndexed { idx, opt ->
+                                        SegmentedButton(
+                                            selected = thinkingVerbosity == opt,
+                                            onClick = { onSelectThinkingVerbosity(opt) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, ThinkingVerbosity.entries.size),
+                                            modifier = Modifier
+                                                .heightIn(min = 44.dp)
+                                                .testTag("settings_thinking_${opt.name}"),
+                                        ) {
+                                            Text(opt.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
+
+                            // Tool Call Verbosity
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Tool Call Verbosity",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = toolCallVerbosity.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    ToolCallVerbosity.entries.forEachIndexed { idx, opt ->
+                                        SegmentedButton(
+                                            selected = toolCallVerbosity == opt,
+                                            onClick = { onSelectToolCallVerbosity(opt) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, ToolCallVerbosity.entries.size),
+                                            modifier = Modifier
+                                                .heightIn(min = 44.dp)
+                                                .testTag("settings_tool_verbosity_${opt.name}"),
+                                        ) {
+                                            Text(opt.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (toolCallVerbosity != ToolCallVerbosity.OFF) {
+                                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
+
+                                // Tool Call Layout (Collapsed vs Individual Lines)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "Tool Call Layout",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = toolCallLayout.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        ToolCallLayout.entries.forEachIndexed { idx, opt ->
+                                            SegmentedButton(
+                                                selected = toolCallLayout == opt,
+                                                onClick = { onSelectToolCallLayout(opt) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, ToolCallLayout.entries.size),
+                                                modifier = Modifier
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag("settings_tool_layout_${opt.name}"),
+                                            ) {
+                                                Text(opt.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (showAppearance) {
                 item(key = "appearance") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -201,6 +201,18 @@ class MainActivity : ComponentActivity() {
                         app.voiceSessionController.setEarconsEnabled(next)
                         scope.launch { app.settingsRepository.setVoiceEarconsEnabled(next) }
                     },
+                    thinkingVerbosity = settings.thinkingVerbosity,
+                    toolCallVerbosity = settings.toolCallVerbosity,
+                    toolCallLayout = settings.toolCallLayout,
+                    onSelectThinkingVerbosity = { verbosity ->
+                        scope.launch { app.settingsRepository.setThinkingVerbosity(verbosity) }
+                    },
+                    onSelectToolCallVerbosity = { verbosity ->
+                        scope.launch { app.settingsRepository.setToolCallVerbosity(verbosity) }
+                    },
+                    onSelectToolCallLayout = { layout ->
+                        scope.launch { app.settingsRepository.setToolCallLayout(layout) }
+                    },
                     onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
                     onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },
                     onToggleMute = {
