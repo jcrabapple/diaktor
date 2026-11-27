@@ -15,6 +15,7 @@ import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.protocol.auth.InMemoryDeviceCredentialStore
 import com.hermes.android.protocol.client.HermesRestClient
+import com.hermes.android.protocol.model.ServerRequestPayload
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -186,6 +187,113 @@ class SessionContextRetentionTest {
             assertEquals(12_800L, vm.uiState.value.sessionUsage.contextUsedTokens)
         } finally {
             vmStore.clear()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(50L)
+            scope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun clearedViewModelUnregistersServerRequestHandlerSoNewVmReceivesApprovals() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-p0"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+
+        val vmStore1 = ViewModelStore()
+        val vmStore2 = ViewModelStore()
+        val restClient = HermesRestClient(InMemoryDeviceCredentialStore())
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val settingsRepo = SettingsRepository(dataStore)
+            val serverId = "srv-p0-1"
+            db.serverDao().upsertServer(
+                ServerEntity(
+                    serverId = serverId,
+                    serverName = "homelab",
+                    deviceId = "dev-1",
+                    isActive = true,
+                )
+            )
+            store.upsertProfile(
+                ProfileEntity(
+                    serverId = serverId,
+                    name = "default",
+                    displayName = "Default",
+                    isDefault = true,
+                )
+            )
+
+            fun createVm(targetStore: ViewModelStore): HermesShellViewModel =
+                ViewModelProvider(
+                    targetStore,
+                    object : ViewModelProvider.Factory {
+                        @Suppress("UNCHECKED_CAST")
+                        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                            HermesShellViewModel(
+                                store = store,
+                                credentialStore = credStore,
+                                restClient = restClient,
+                                gatewayClient = gatewayClient,
+                                settingsRepository = settingsRepo,
+                            ) as T
+                    },
+                )[HermesShellViewModel::class.java]
+
+            val vm1 = createVm(vmStore1)
+            assertEquals(1, gatewayClient.registeredServerRequestHandlerCount())
+
+            // Simulate user backing out of MainActivity (VM1 cleared, process stays alive).
+            vmStore1.clear()
+            assertEquals(0, gatewayClient.registeredServerRequestHandlerCount())
+
+            // Reopen Activity -> VM2 registers its own live handler.
+            val vm2 = createVm(vmStore2)
+            assertEquals(1, gatewayClient.registeredServerRequestHandlerCount())
+            repeat(50) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm2.uiState.value.activeServer != null) return@repeat
+                delay(20L)
+            }
+            assertNotNull(vm2.uiState.value.activeServer)
+
+            val handled = gatewayClient.dispatchServerRequestForTesting(
+                id = "req-approval-1",
+                method = "approval.request",
+                payload = ServerRequestPayload.Approval(
+                    sessionId = "sess-live",
+                    requestId = "req-approval-1",
+                    command = "rm -rf /tmp/test",
+                    description = "Approve test command",
+                ),
+            )
+            assertEquals(true, handled)
+
+            repeat(50) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm2.uiState.value.pendingLaneARequests.any { it.requestId == "req-approval-1" }) return@repeat
+                delay(20L)
+            }
+            assertEquals(
+                "Live VM2 must receive approval after VM1 was cleared (P0-1)",
+                1,
+                vm2.uiState.value.pendingLaneARequests.count { it.requestId == "req-approval-1" },
+            )
+            // Keep vm1 referenced cleanly to silence unused warnings
+            assertNotNull(vm1)
+        } finally {
+            vmStore1.clear()
+            vmStore2.clear()
+            restClient.close()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             delay(50L)
             scope.cancel()

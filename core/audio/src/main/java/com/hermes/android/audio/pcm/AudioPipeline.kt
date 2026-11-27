@@ -134,16 +134,23 @@ class AndroidAudioRecordCapture(
         audioRecord = record
 
         val sessionId = record.audioSessionId
-        if (useCommunicationSource.get() && AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching {
+        val createdAec = if (useCommunicationSource.get() && AcousticEchoCanceler.isAvailable()) {
+            runCatching {
                 AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
             }.getOrNull()
+        } else {
+            null
         }
-        if (NoiseSuppressor.isAvailable()) {
-            noiseSuppressor = runCatching {
+        aec = createdAec
+
+        val createdNs = if (NoiseSuppressor.isAvailable()) {
+            runCatching {
                 NoiseSuppressor.create(sessionId)?.apply { enabled = true }
             }.getOrNull()
+        } else {
+            null
         }
+        noiseSuppressor = createdNs
 
         record.startRecording()
 
@@ -152,7 +159,10 @@ class AndroidAudioRecordCapture(
             try {
                 while (isActive && running.get()) {
                     val readCount = record.read(readBuf, 0, readBuf.size)
-                    if (readCount <= 0) continue
+                    if (readCount <= 0) {
+                        kotlinx.coroutines.delay(10L)
+                        continue
+                    }
                     if (muted.get()) {
                         onPcmFrame(ByteArray(0), 0f)
                         continue
@@ -162,7 +172,7 @@ class AndroidAudioRecordCapture(
                     onPcmFrame(copy, rms)
                 }
             } finally {
-                releaseHardware()
+                releaseHardwareInstance(record, createdAec, createdNs)
             }
         }
     }
@@ -175,12 +185,35 @@ class AndroidAudioRecordCapture(
     }
 
     @Synchronized
+    private fun releaseHardwareInstance(
+        targetRecord: AudioRecord,
+        targetAec: AcousticEchoCanceler?,
+        targetNs: NoiseSuppressor?,
+    ) {
+        if (aec === targetAec) aec = null
+        if (noiseSuppressor === targetNs) noiseSuppressor = null
+        if (audioRecord === targetRecord) audioRecord = null
+        runCatching { targetAec?.release() }
+        runCatching { targetNs?.release() }
+        runCatching {
+            if (targetRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                targetRecord.stop()
+            }
+        }
+        runCatching { targetRecord.release() }
+    }
+
+    @Synchronized
     private fun releaseHardware() {
-        runCatching { aec?.release() }
+        val currentRec = audioRecord
+        val currentAec = aec
+        val currentNs = noiseSuppressor
+        audioRecord = null
         aec = null
-        runCatching { noiseSuppressor?.release() }
         noiseSuppressor = null
-        audioRecord?.let { rec ->
+        runCatching { currentAec?.release() }
+        runCatching { currentNs?.release() }
+        currentRec?.let { rec ->
             runCatching {
                 if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     rec.stop()
@@ -188,7 +221,6 @@ class AndroidAudioRecordCapture(
             }
             runCatching { rec.release() }
         }
-        audioRecord = null
     }
 
     companion object {
@@ -262,29 +294,38 @@ class AndroidAudioTrackPlayback(
         expectedGeneration: Long,
         onRms: ((Float) -> Unit)?,
     ): Boolean {
-        if (pcm24kBytes.isEmpty()) return false
-        synchronized(trackLock) {
-            if (expectedGeneration != generation.get()) return false
-            val track = audioTrack ?: return false
-            val written = track.write(pcm24kBytes, 0, pcm24kBytes.size, AudioTrack.WRITE_BLOCKING)
-            if (written > 0 && expectedGeneration == generation.get()) {
-                onRms?.invoke(PcmLevelMeter.computeNormalizedRms(pcm24kBytes, written))
-                return true
-            }
-            return false
+        if (pcm24kBytes.isEmpty() || expectedGeneration != generation.get()) return false
+        val track = audioTrack ?: return false
+        // Write in small 20ms slices WITHOUT holding trackLock across AudioTrack.write so
+        // flushBargeIn() can pause/flush immediately (<5ms) without blocking on a full buffer.
+        var offset = 0
+        var totalWritten = 0
+        while (offset < pcm24kBytes.size && expectedGeneration == generation.get()) {
+            val len = (pcm24kBytes.size - offset).coerceAtMost(DEFAULT_FRAME_BYTES)
+            val written = runCatching {
+                track.write(pcm24kBytes, offset, len, AudioTrack.WRITE_BLOCKING)
+            }.getOrDefault(-1)
+            if (written <= 0 || expectedGeneration != generation.get()) break
+            totalWritten += written
+            offset += written
         }
+        if (totalWritten > 0 && expectedGeneration == generation.get()) {
+            onRms?.invoke(PcmLevelMeter.computeNormalizedRms(pcm24kBytes, totalWritten))
+            return true
+        }
+        return false
     }
 
     override fun flushBargeIn(): BargeInFlushMetrics {
         val startNs = nanoClock()
         val nextGen = generation.incrementAndGet()
-        synchronized(trackLock) {
-            audioTrack?.let { track ->
-                runCatching {
-                    track.pause()
-                    track.flush()
-                    track.play()
-                }
+        // Do NOT wait on a write lock — AudioTrack.pause() + flush() are thread-safe interrupts
+        // that immediately unblock any in-flight write() and silence playback in <5ms.
+        audioTrack?.let { track ->
+            runCatching {
+                track.pause()
+                track.flush()
+                track.play()
             }
         }
         val elapsedNs = (nanoClock() - startNs).coerceAtLeast(0L)

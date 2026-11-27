@@ -499,4 +499,101 @@ class ChainedVoiceFallbackTest {
             assertEquals("Expected 16-bit aligned PCM for $cue", 0, pcm.size % 2)
         }
     }
+
+    @Test
+    fun stripMarkdownForSpeechStripsUnclosedThinkTag() {
+        assertEquals("Visible prefix", stripMarkdownForSpeech("Visible prefix <think>hidden reasoning without closing tag"))
+    }
+
+    @Test
+    fun startSessionSetsErrorPhaseWhenCaptureInitThrowsAndCurtainResetsChainedVad() = runBlocking {
+        var sttCancelled = 0
+        var capturedCallback: ((ByteArray, Float) -> Unit)? = null
+        var shouldFailStart = true
+
+        val fakeCapture = object : AudioCaptureSource {
+            private var mutedFlag = false
+            override val isMuted: Boolean get() = mutedFlag
+            override var isRunning: Boolean = false
+            override fun setMuted(muted: Boolean) { mutedFlag = muted }
+            override fun start(scope: CoroutineScope, onPcmFrame: (ByteArray, Float) -> Unit) {
+                if (shouldFailStart) throw IllegalStateException("AudioRecord failed to initialize")
+                isRunning = true
+                capturedCallback = onPcmFrame
+            }
+            override fun stop() { isRunning = false }
+        }
+        val fakePlayback = object : AudioPlaybackSink {
+            override val currentGeneration: Long = 0L
+            override fun start() {}
+            override fun enqueueBase64Pcm(base64Pcm24k: String, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun writePcm(pcm24kBytes: ByteArray, expectedGeneration: Long, onRms: ((Float) -> Unit)?) = true
+            override fun flushBargeIn() = BargeInFlushMetrics(1L, 0L)
+            override fun stop() {}
+        }
+        val defaultRoute = AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true)
+        val fakeRoute = object : AudioRouteController {
+            override val availableRoutes: StateFlow<List<AudioRouteOption>> = MutableStateFlow(listOf(defaultRoute))
+            override val activeRoute: StateFlow<AudioRouteOption> = MutableStateFlow(defaultRoute)
+            override fun activateCommunicationMode() {}
+            override fun refreshRoutes() {}
+            override fun selectRoute(routeId: String) = true
+            override fun release() {}
+        }
+        val fakeGateway = object : com.hermes.android.audio.bridge.HermesVoiceGatewayAdapter {
+            override val events: Flow<GatewayEvent> = emptyFlow()
+            override suspend fun submitPrompt(params: PromptSubmitParams): PromptSubmitResult = error("unused")
+            override suspend fun appendVoiceTranscript(params: VoiceTranscriptAppendParams): VoiceTranscriptAppendResult = error("unused")
+            override suspend fun sessionStatus(sessionId: String, profile: String?): SessionStatusResult = error("unused")
+            override suspend fun interruptSession(sessionId: String, profile: String?): SessionInterruptResult = error("unused")
+            override suspend fun listSubagents(sessionId: String, profile: String?): SubagentListResult = error("unused")
+            override suspend fun listPendingApprovals(sessionId: String, profile: String?): ApprovalPendingResult = error("unused")
+        }
+        val vad = EnergyVadUtteranceDetector(onsetFramesRequired = 2, silenceFramesToFinish = 4, preRollFrames = 2)
+        val backend = object : ChainedVoiceBackend {
+            override suspend fun transcribeWav(wavBytes: ByteArray): String = ""
+            override suspend fun askAgent(transcript: String, onPartialReply: (String) -> Unit): String = ""
+            override suspend fun synthesizeSpeech(text: String): SynthesizedAudio? = null
+            override suspend fun openStreamingStt(
+                sampleRateHz: Int,
+                onPartialTranscript: (String) -> Unit,
+            ): com.hermes.android.audio.chained.StreamingSttSession =
+                object : com.hermes.android.audio.chained.StreamingSttSession {
+                    override fun sendPcm(pcmBytes: ByteArray) {}
+                    override suspend fun finishAndGetTranscript(): String = ""
+                    override fun cancel() { sttCancelled++ }
+                }
+        }
+        val controller = VoiceSessionController(
+            scope = this,
+            socket = GeminiLiveSocket(scope = this, tokenProvider = GeminiLiveTokenProvider { _, _ -> error("skip") }),
+            capture = fakeCapture,
+            playback = fakePlayback,
+            routeController = fakeRoute,
+            bridge = HermesVoiceBridge(fakeGateway, { VoiceBridgeSessionTarget("sess-1", "voice") }),
+            chainedBackend = backend,
+            vadDetector = vad,
+        )
+        controller.preferChainedDirectly = true
+
+        // 1. P1-9: AudioRecord init failure sets VoicePhase.ERROR with readable errorMessage!
+        val threw = runCatching { controller.startSession() }.isFailure
+        assertTrue(threw)
+        assertEquals(VoicePhase.ERROR, controller.state.value.phase)
+        assertTrue(controller.state.value.errorMessage?.contains("AudioRecord") == true)
+
+        // 2. P1-6: Privacy Curtain resets active chained VAD and cancels streaming STT!
+        shouldFailStart = false
+        controller.startSession()
+        val pcm = ByteArray(640) { 4 }
+        repeat(5) { capturedCallback?.invoke(pcm, 0.25f) }
+        delay(30)
+        assertTrue(vad.isSpeakingNow)
+
+        controller.enterPrivacyCurtain()
+        assertTrue(!vad.isSpeakingNow)
+        assertTrue(sttCancelled >= 1)
+
+        controller.stopSession()
+    }
 }

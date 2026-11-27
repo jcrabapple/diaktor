@@ -130,28 +130,48 @@ class AndroidStreamingMediaPcmPlayer {
         onRms: ((Float) -> Unit)? = null,
     ): Boolean {
         if (pcmBytes.isEmpty() || expectedGeneration != generation.get()) return false
-        synchronized(lock) {
+        val active = synchronized(lock) {
             if (expectedGeneration != generation.get()) return false
-            val active = ensureTrackLocked(sampleRateHz, channels) ?: return false
-            val written = active.write(pcmBytes, 0, pcmBytes.size, AudioTrack.WRITE_BLOCKING)
-            if (written > 0 && expectedGeneration == generation.get()) {
-                onRms?.invoke(PcmLevelMeter.computeNormalizedRms(pcmBytes, written))
-                return true
-            }
-            return false
+            ensureTrackLocked(sampleRateHz, channels)
+        } ?: return false
+        // Write in small 20ms chunks outside lock so flushAndStop() can immediately pause/flush
+        // without blocking behind a 200ms full buffer write!
+        val sliceBytes = ((sampleRateHz * channels * 2) / 50).coerceAtLeast(640)
+        var offset = 0
+        var totalWritten = 0
+        while (offset < pcmBytes.size && expectedGeneration == generation.get()) {
+            val len = (pcmBytes.size - offset).coerceAtMost(sliceBytes)
+            val written = runCatching {
+                active.write(pcmBytes, offset, len, AudioTrack.WRITE_BLOCKING)
+            }.getOrDefault(-1)
+            if (written <= 0 || expectedGeneration != generation.get()) break
+            totalWritten += written
+            offset += written
         }
+        if (totalWritten > 0 && expectedGeneration == generation.get()) {
+            onRms?.invoke(PcmLevelMeter.computeNormalizedRms(pcmBytes, totalWritten))
+            return true
+        }
+        return false
     }
 
     fun flushAndStop() {
         generation.incrementAndGet()
+        // Immediately interrupt any in-flight write() before acquiring lock to release the track.
+        track?.let { active ->
+            runCatching {
+                if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    active.pause()
+                }
+                active.flush()
+            }
+        }
         synchronized(lock) {
             val active = track ?: return
             track = null
             currentSampleRate = 0
             runCatching {
-                if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    active.pause()
-                }
+                active.pause()
                 active.flush()
                 active.stop()
             }
@@ -574,6 +594,7 @@ class StreamingSentenceChunker(
 }
 
 private val THINK_BLOCK_RE = Regex("""<think[^>]*>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+private val UNCLOSED_THINK_RE = Regex("""<think[^>]*>.*$""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 private val FENCED_CODE_RE = Regex("""```[\s\S]*?```""")
 private val MARKDOWN_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val INLINE_CODE_RE = Regex("""`([^`]+)`""")
@@ -583,6 +604,7 @@ private val MULTI_SPACE_RE = Regex("""\s+""")
 
 fun stripMarkdownForSpeech(raw: String): String {
     var text = THINK_BLOCK_RE.replace(raw, " ")
+    text = UNCLOSED_THINK_RE.replace(text, " ")
     text = FENCED_CODE_RE.replace(text, " ")
     text = MARKDOWN_LINK_RE.replace(text, "$1")
     text = INLINE_CODE_RE.replace(text, "$1")

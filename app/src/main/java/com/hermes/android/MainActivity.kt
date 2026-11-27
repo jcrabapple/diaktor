@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val app = application as HermesApplication
+        val appContext = applicationContext
         shellViewModel = ViewModelProvider(
             this,
             HermesShellViewModelFactory(
@@ -52,7 +53,14 @@ class MainActivity : ComponentActivity() {
                 gatewayClient = app.gatewayClient,
                 settingsRepository = app.settingsRepository,
                 onPrivacyCurtainChanged = { active ->
-                    dispatchVoiceCurtainIntent(active)
+                    val action = if (active) {
+                        HermesVoiceService.ACTION_ENTER_PRIVACY_CURTAIN
+                    } else {
+                        HermesVoiceService.ACTION_EXIT_PRIVACY_CURTAIN
+                    }
+                    runCatching {
+                        appContext.startService(Intent(appContext, HermesVoiceService::class.java).setAction(action))
+                    }
                 },
             ),
         )[HermesShellViewModel::class.java]

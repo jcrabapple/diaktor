@@ -25,6 +25,7 @@ import com.hermes.android.audio.wire.GeminiLiveEvent
 import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.security.SecretRedactor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -110,7 +111,17 @@ class VoiceSessionController(
     private val chainedTurnBusy = AtomicBoolean(false)
     private val curtainPriorMute = AtomicBoolean(false)
     private val pushToTalkActive = AtomicBoolean(false)
+    private val chainedTurnSeq = AtomicLong(0L)
+    private val activeChainedTurnId = AtomicLong(0L)
     private val sttLock = Any()
+
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 
     @Volatile
     private var preferredInputMode: VoiceInputMode = VoiceInputMode.HANDS_FREE
@@ -144,7 +155,7 @@ class VoiceSessionController(
         synchronized(sttLock) {
             if (activeStreamingStt != null || activeStreamingSttDeferred?.isActive == true) return
             activeStreamingSttDeferred = runScope.async(Dispatchers.IO) {
-                val session = runCatching {
+                val session = runCatchingCancellable {
                     backend.openStreamingStt(sampleRateHz = 16_000) { partial ->
                         if (partial.isNotBlank() && chainedModeActive.get() && !chainedTurnBusy.get()) {
                             _state.update { it.copy(userCaption = partial) }
@@ -260,9 +271,15 @@ class VoiceSessionController(
                 vadDetector.reset()
                 capture.setUseCommunicationSource(false)
                 capture.setMuted(false)
-                startCaptureLoop(runScope)
+                try {
+                    startCaptureLoop(runScope)
+                } catch (t: Throwable) {
+                    val safeMsg = SecretRedactor.redact(t.message ?: "Unable to start microphone capture")
+                    stopSessionLocked(finalPhase = VoicePhase.ERROR, errorMessage = safeMsg)
+                    throw t
+                }
                 runScope.launch(Dispatchers.IO) {
-                    runCatching { chainedBackend.acquireVoiceLeases() }
+                    runCatchingCancellable { chainedBackend.acquireVoiceLeases() }
                 }
                 earconPlayer?.play(VoiceEarconCue.CONNECTED)
                 _state.update { current ->
@@ -283,8 +300,14 @@ class VoiceSessionController(
                 return@withLock
             }
 
-            routeController.activateCommunicationMode()
-            playback.start()
+            try {
+                routeController.activateCommunicationMode()
+                playback.start()
+            } catch (t: Throwable) {
+                val safeMsg = SecretRedactor.redact(t.message ?: "Unable to initialize audio playback")
+                stopSessionLocked(finalPhase = VoicePhase.ERROR, errorMessage = safeMsg)
+                throw t
+            }
 
             runScope.launch {
                 routeController.availableRoutes.collect { routes ->
@@ -317,7 +340,13 @@ class VoiceSessionController(
             pushToTalkActive.set(false)
             capture.setUseCommunicationSource(true)
             capture.setMuted(false)
-            startCaptureLoop(runScope)
+            try {
+                startCaptureLoop(runScope)
+            } catch (t: Throwable) {
+                val safeMsg = SecretRedactor.redact(t.message ?: "Unable to start microphone capture")
+                stopSessionLocked(finalPhase = VoicePhase.ERROR, errorMessage = safeMsg)
+                throw t
+            }
 
             runScope.launch {
                 socket.state.collect { sockState ->
@@ -522,6 +551,9 @@ class VoiceSessionController(
             }
             return
         }
+        // Invalidate the current turn ID BEFORE cancelling so the cancelled turn's finally block
+        // can NEVER clobber a newly started utterance's VAD or busy state (P1-5).
+        activeChainedTurnId.incrementAndGet()
         chainedTurnJob?.cancel()
         chainedTurnJob = null
         runCatching { activeStreamingTts?.interrupt() }
@@ -534,7 +566,7 @@ class VoiceSessionController(
         val runScope = activeRunScope
         if (runScope != null) {
             runScope.launch(Dispatchers.IO) {
-                runCatching { chainedBackend?.interruptAgentTurn() }
+                runCatchingCancellable { chainedBackend?.interruptAgentTurn() }
             }
             val keepMuted = _state.value.isMuted || _state.value.privacyCurtainActive
             capture.setMuted(keepMuted)
@@ -608,6 +640,11 @@ class VoiceSessionController(
         }
         capture.setMuted(true)
         preRollBuffer.clear()
+        // Also discard any in-progress chained utterance / streaming STT so pre-curtain audio
+        // can never leak into a post-curtain turn (P1-6).
+        pushToTalkActive.set(false)
+        vadDetector.reset()
+        cancelActiveStreamingStt()
         val sentEnd = if (socketReadyForAudio.get()) {
             socket.sendAudioStreamEnd()
         } else {
@@ -617,6 +654,7 @@ class VoiceSessionController(
             current.copy(
                 privacyCurtainActive = true,
                 isMuted = true,
+                isPushToTalkPressed = false,
                 inputRms = 0f,
                 phase = if (current.isActive) VoicePhase.MUTED else current.phase,
             )
@@ -882,12 +920,14 @@ class VoiceSessionController(
 
     private suspend fun runChainedVoiceTurn(runScope: CoroutineScope, wavBytes: ByteArray) {
         val backend = chainedBackend ?: return
+        val myTurnId = chainedTurnSeq.incrementAndGet()
+        activeChainedTurnId.set(myTurnId)
         val (immediateStt, pendingStt) = synchronized(sttLock) {
             val s = activeStreamingStt.also { activeStreamingStt = null }
             val d = activeStreamingSttDeferred.also { activeStreamingSttDeferred = null }
             s to d
         }
-        val sttSession = immediateStt ?: runCatching {
+        val sttSession = immediateStt ?: runCatchingCancellable {
             kotlinx.coroutines.withTimeoutOrNull(250L) { pendingStt?.await() }
         }.getOrNull().also {
             synchronized(sttLock) {
@@ -901,7 +941,7 @@ class VoiceSessionController(
             _state.update { it.copy(phase = VoicePhase.THINKING, inputRms = 0f, activeTools = emptyList()) }
             earconPlayer?.play(VoiceEarconCue.THINKING)
 
-            val streamedTranscript = runCatching { sttSession?.finishAndGetTranscript()?.trim() }.getOrNull()
+            val streamedTranscript = runCatchingCancellable { sttSession?.finishAndGetTranscript()?.trim() }.getOrNull()
             val transcript = if (!streamedTranscript.isNullOrBlank()) {
                 streamedTranscript
             } else {
@@ -914,7 +954,7 @@ class VoiceSessionController(
 
             // Path A: Try native Hermes WebSocket streaming TTS (/api/audio/speak-stream) first for
             // gapless continuous PCM playback with sub-second first-audio latency and instant barge-in.
-            val streamingTts = runCatching {
+            val streamingTts = runCatchingCancellable {
                 backend.openStreamingTts(
                     onSpeakingStarted = {
                         _state.update { current ->
@@ -957,7 +997,9 @@ class VoiceSessionController(
                         streamSucceeded = streamingTts.finishAndAwaitPlayback()
                     }
                 } finally {
-                    activeStreamingTts = null
+                    if (activeStreamingTts === streamingTts) {
+                        activeStreamingTts = null
+                    }
                     _state.update { it.copy(streamingAudioActive = false) }
                 }
                 // Safety net: if Hermes returned {"type":"fallback"} before playing any PCM audio,
@@ -965,7 +1007,7 @@ class VoiceSessionController(
                 if (!streamSucceeded && streamedReply.isNotEmpty() && chainedModeActive.get()) {
                     val clean = com.hermes.android.audio.chained.stripMarkdownForSpeech(streamedReply)
                     if (clean.isNotEmpty()) {
-                        val audio = runCatching { backend.synthesizeSpeech(clean) }.getOrNull()
+                        val audio = runCatchingCancellable { backend.synthesizeSpeech(clean) }.getOrNull()
                         if (audio != null && chainedModeActive.get()) {
                             _state.update { current ->
                                 if (current.privacyCurtainActive) current
@@ -988,7 +1030,7 @@ class VoiceSessionController(
                     for (sentence in sentences) {
                         if (!chainedModeActive.get()) return
                         val job = async(Dispatchers.IO) {
-                            runCatching { backend.synthesizeSpeech(sentence) }.getOrNull()
+                            runCatchingCancellable { backend.synthesizeSpeech(sentence) }.getOrNull()
                         }
                         if (audioQueue.trySend(job).isFailure) {
                             launch {
@@ -1008,7 +1050,7 @@ class VoiceSessionController(
                             deferredAudio.cancel()
                             continue
                         }
-                        val audio = runCatching { deferredAudio.await() }.getOrNull() ?: continue
+                        val audio = runCatchingCancellable { deferredAudio.await() }.getOrNull() ?: continue
                         if (!chainedModeActive.get()) break
                         playedAny = true
                         _state.update { current ->
@@ -1065,23 +1107,27 @@ class VoiceSessionController(
             val safe = SecretRedactor.redact(t.message ?: "Voice turn failed")
             _state.update { it.copy(assistantCaption = safe) }
         } finally {
-            vadDetector.reset()
-            val wasBusy = chainedTurnBusy.getAndSet(false)
-            if (wasBusy && chainedModeActive.get()) {
-                val keepMuted = _state.value.isMuted || _state.value.privacyCurtainActive
-                capture.setMuted(keepMuted)
-                runCatching { startCaptureLoop(runScope) }
-                _state.update { current ->
-                    current.copy(
-                        outputRms = 0f,
-                        activeTools = emptyList(),
-                        streamingAudioActive = false,
-                        phase = if (current.isMuted || current.privacyCurtainActive) {
-                            VoicePhase.MUTED
-                        } else {
-                            VoicePhase.LISTENING
-                        },
-                    )
+            // Only clean up shared turn state if this turn is still the active one;
+            // prevents a cancelled turn from clobbering a newer post-barge-in turn (P1-5).
+            if (activeChainedTurnId.get() == myTurnId) {
+                vadDetector.reset()
+                val wasBusy = chainedTurnBusy.getAndSet(false)
+                if (wasBusy && chainedModeActive.get()) {
+                    val keepMuted = _state.value.isMuted || _state.value.privacyCurtainActive
+                    capture.setMuted(keepMuted)
+                    runCatching { startCaptureLoop(runScope) }
+                    _state.update { current ->
+                        current.copy(
+                            outputRms = 0f,
+                            activeTools = emptyList(),
+                            streamingAudioActive = false,
+                            phase = if (current.isMuted || current.privacyCurtainActive) {
+                                VoicePhase.MUTED
+                            } else {
+                                VoicePhase.LISTENING
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -49,6 +49,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,7 +63,16 @@ import kotlinx.serialization.json.contentOrNull
 
 class HermesApplication : Application() {
 
-    val appScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    private val appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        val safeMsg = com.hermes.android.protocol.security.SecretRedactor.redact(
+            throwable.message ?: throwable.javaClass.simpleName
+        )
+        Log.e("HermesApp", "Uncaught background coroutine error: $safeMsg")
+    }
+
+    val appScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
+    }
     val credentialStore by lazy { AndroidKeystoreTokenStore(this) }
     val pushKeyManager by lazy { PushKeyManager(this) }
     val restClient by lazy { HermesRestClient(credentialStore) }
@@ -452,7 +462,7 @@ class HermesApplication : Application() {
                 sampleRateHz: Int,
                 onPartialTranscript: (String) -> Unit,
             ): StreamingSttSession? {
-                return runCatching {
+                return try {
                     val (serverId, endpoint, allowLan) = activeEndpoint()
                     val (client, req) = restClient.prepareAudioStreamSocket(
                         serverId = serverId,
@@ -468,16 +478,19 @@ class HermesApplication : Application() {
                         sampleRateHz = sampleRateHz,
                         onPartialTranscript = onPartialTranscript,
                     )
-                }.onFailure { err ->
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
                     Log.d("HermesVoice", "Streaming STT unavailable, using WAV fallback: ${err.message}")
-                }.getOrNull()
+                    null
+                }
             }
 
             override suspend fun openStreamingTts(
                 onSpeakingStarted: () -> Unit,
                 onOutputRms: (Float) -> Unit,
             ): StreamingTtsSession? {
-                return runCatching {
+                return try {
                     val (serverId, endpoint, allowLan) = activeEndpoint()
                     val (client, req) = restClient.prepareAudioStreamSocket(
                         serverId = serverId,
@@ -494,9 +507,12 @@ class HermesApplication : Application() {
                         onSpeakingStarted = onSpeakingStarted,
                         onOutputRms = onOutputRms,
                     )
-                }.onFailure { err ->
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
                     Log.d("HermesVoice", "Streaming TTS unavailable, using HTTP sentence fallback: ${err.message}")
-                }.getOrNull()
+                    null
+                }
             }
         }
         VoiceSessionController(

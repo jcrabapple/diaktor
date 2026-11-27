@@ -317,6 +317,25 @@ class JsonRpcGatewayClient(
         activeChannel?.removeServerRequestHandler(handler)
     }
 
+    fun registeredServerRequestHandlerCount(): Int = serverRequestHandlers.size
+
+    fun dispatchServerRequestForTesting(
+        id: String,
+        method: String,
+        payload: com.hermes.android.protocol.model.ServerRequestPayload,
+    ): Boolean {
+        val req = IncomingServerRequest(
+            id = id,
+            method = method,
+            payload = payload,
+            replayed = false,
+            backendCountsDeclinesProvider = { false },
+            sendResult = {},
+            sendError = { _, _ -> },
+        )
+        return serverRequestHandlers.any { it.onServerRequest(req) }
+    }
+
     fun seedReplayCursor(sessionId: String, replayEpoch: String?, lastSeq: Long) {
         val evicted = cursorTracker.seedCursor(sessionId, replayEpoch, lastSeq)
         if (evicted != null) {
@@ -346,9 +365,9 @@ class JsonRpcGatewayClient(
                     try {
                         LanSecurityPolicy.validate(only, allowInsecureLan, allowLoopbackCleartext)
                         only
-                    } catch (e: SecurityPolicyException) {
+                    } catch (_: SecurityPolicyException) {
                         _state.value = ConnectionState.Disconnected
-                        throw e
+                        return@launch
                     }
                 } else {
                     _state.value = ConnectionState.ProbingEndpoints

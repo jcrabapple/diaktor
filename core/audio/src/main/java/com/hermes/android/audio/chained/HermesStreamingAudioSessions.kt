@@ -2,6 +2,7 @@ package com.hermes.android.audio.chained
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -172,7 +173,13 @@ suspend fun openHermesStreamingTts(
         },
     )
 
-    val isOpen = withTimeoutOrNull(connectTimeoutMs) { opened.await() } == true
+    val isOpen = try {
+        withTimeoutOrNull(connectTimeoutMs) { opened.await() } == true
+    } catch (ce: CancellationException) {
+        runCatching { ws.cancel() }
+        pcmPlayer.flushAndStop()
+        throw ce
+    }
     if (!isOpen) {
         runCatching { ws.cancel() }
         pcmPlayer.flushAndStop()
@@ -287,7 +294,12 @@ suspend fun openHermesStreamingStt(
         },
     )
 
-    val ok = withTimeoutOrNull(connectTimeoutMs) { opened.await() } == true
+    val ok = try {
+        withTimeoutOrNull(connectTimeoutMs) { opened.await() } == true
+    } catch (ce: CancellationException) {
+        runCatching { ws.cancel() }
+        throw ce
+    }
     if (!ok) {
         runCatching { ws.cancel() }
         return null

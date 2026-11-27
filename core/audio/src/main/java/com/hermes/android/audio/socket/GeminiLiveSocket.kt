@@ -139,11 +139,15 @@ class OkHttpGeminiLiveTransport(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    inbound.trySend(text)
+                    if (inbound.trySend(text).isFailure) {
+                        System.err.println("GeminiLiveSocket: inbound text frame dropped (buffer full)")
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    inbound.trySend(bytes.utf8())
+                    if (inbound.trySend(bytes.utf8()).isFailure) {
+                        System.err.println("GeminiLiveSocket: inbound binary frame dropped (buffer full)")
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -198,7 +202,7 @@ class OkHttpGeminiLiveTransport(
     }
 
     companion object {
-        private const val INBOUND_FRAME_CAPACITY = 256
+        private const val INBOUND_FRAME_CAPACITY = 512
     }
 }
 

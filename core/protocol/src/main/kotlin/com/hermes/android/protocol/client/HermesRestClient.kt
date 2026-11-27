@@ -533,14 +533,14 @@ class HermesRestClient(
             .url("$wsOrigin$path$querySuffix")
             .header("Sec-WebSocket-Protocol", "hermes-gateway-v1, hermes-gateway-ticket.${ticketResp.ticket}")
             .build()
-        val client = HermesOkHttpFactory.create(
+        val client = getOrCreatePooledOkHttp(
             endpoint = endpoint,
             allowInsecureLan = allowInsecureLan,
-            allowLoopbackCleartext = allowLoopbackCleartext,
-            connectTimeoutMs = 10_000L,
-            readTimeoutMs = 0L,
-            writeTimeoutMs = 15_000L,
-        )
+        ).newBuilder()
+            .connectTimeout(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(0L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .writeTimeout(15_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
         return client to request
     }
 
@@ -1705,38 +1705,97 @@ class HermesRestClient(
         return trimmed
     }
 
+    private data class PooledEndpointKey(
+        val origin: String,
+        val spkiSha256: String?,
+        val allowInsecureLan: Boolean,
+        val allowLoopbackCleartext: Boolean,
+    )
+
+    private data class PooledKtorKey(
+        val endpointKey: PooledEndpointKey,
+        val timeoutMs: Long,
+    )
+
+    private val okHttpPool = java.util.concurrent.ConcurrentHashMap<PooledEndpointKey, okhttp3.OkHttpClient>()
+    private val ktorPool = java.util.concurrent.ConcurrentHashMap<PooledKtorKey, HttpClient>()
+
+    private fun getOrCreatePooledOkHttp(
+        endpoint: EndpointDescriptor,
+        allowInsecureLan: Boolean,
+    ): okhttp3.OkHttpClient {
+        val key = PooledEndpointKey(
+            origin = cleanOrigin(endpoint.url),
+            spkiSha256 = endpoint.spkiSha256,
+            allowInsecureLan = allowInsecureLan,
+            allowLoopbackCleartext = allowLoopbackCleartext,
+        )
+        return okHttpPool.computeIfAbsent(key) {
+            HermesOkHttpFactory.create(
+                endpoint = endpoint,
+                allowInsecureLan = allowInsecureLan,
+                allowLoopbackCleartext = allowLoopbackCleartext,
+                connectTimeoutMs = 15_000L,
+                readTimeoutMs = 30_000L,
+                writeTimeoutMs = 30_000L,
+            )
+        }
+    }
+
+    private fun getOrCreatePooledKtor(
+        endpoint: EndpointDescriptor,
+        allowInsecureLan: Boolean,
+        timeoutMs: Long,
+    ): HttpClient {
+        val epKey = PooledEndpointKey(
+            origin = cleanOrigin(endpoint.url),
+            spkiSha256 = endpoint.spkiSha256,
+            allowInsecureLan = allowInsecureLan,
+            allowLoopbackCleartext = allowLoopbackCleartext,
+        )
+        val ktorKey = PooledKtorKey(epKey, timeoutMs)
+        return ktorPool.computeIfAbsent(ktorKey) {
+            val baseOkHttp = getOrCreatePooledOkHttp(endpoint, allowInsecureLan)
+            val scopedOkHttp = if (timeoutMs == 30_000L) {
+                baseOkHttp
+            } else {
+                baseOkHttp.newBuilder()
+                    .connectTimeout(timeoutMs.coerceAtMost(15_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .writeTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build()
+            }
+            HttpClient(OkHttp) {
+                expectSuccess = false
+                followRedirects = false
+                install(ContentNegotiation) {
+                    json(HermesJson)
+                }
+                engine {
+                    preconfigured = scopedOkHttp
+                }
+            }
+        }
+    }
+
+    fun close() {
+        ktorPool.values.forEach { runCatching { it.close() } }
+        ktorPool.clear()
+        okHttpPool.values.forEach { client ->
+            runCatching { client.connectionPool.evictAll() }
+            runCatching { client.dispatcher.executorService.shutdown() }
+        }
+        okHttpPool.clear()
+    }
+
     private suspend fun <T> withScopedHttpClient(
         endpoint: EndpointDescriptor,
         allowInsecureLan: Boolean,
         timeoutMs: Long = 30_000L,
         block: suspend (HttpClient) -> T,
     ): T = withContext(Dispatchers.IO) {
-        val okHttp = HermesOkHttpFactory.create(
-            endpoint = endpoint,
-            allowInsecureLan = allowInsecureLan,
-            allowLoopbackCleartext = allowLoopbackCleartext,
-            connectTimeoutMs = timeoutMs.coerceAtMost(15_000L),
-            readTimeoutMs = timeoutMs,
-            writeTimeoutMs = timeoutMs,
-        )
-        val ktor = HttpClient(OkHttp) {
-            expectSuccess = false
-            followRedirects = false
-            install(ContentNegotiation) {
-                json(HermesJson)
-            }
-            engine {
-                preconfigured = okHttp
-            }
-        }
-        try {
-            block(ktor)
-        } finally {
-            withContext(Dispatchers.IO + NonCancellable) {
-                ktor.close()
-                okHttp.connectionPool.evictAll()
-            }
-        }
+        val ktor = getOrCreatePooledKtor(endpoint, allowInsecureLan, timeoutMs)
+        block(ktor)
     }
 
     companion object {

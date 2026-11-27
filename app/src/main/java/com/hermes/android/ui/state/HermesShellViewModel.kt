@@ -43,6 +43,7 @@ import com.hermes.android.protocol.model.VoiceLiveStatusResponse
 import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.protocol.ws.IncomingServerRequest
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
+import com.hermes.android.protocol.ws.ServerRequestHandler
 import com.hermes.android.ui.controlplane.GeminiLiveValidationState
 import com.hermes.android.ui.controlplane.GeminiLiveValidationStatus
 import com.hermes.android.ui.controlplane.VoiceEngineOption
@@ -117,12 +118,22 @@ class HermesShellViewModel(
     private var lastEndpointKind: EndpointKind? = null
     @Volatile
     private var inEphemeralNewChat: Boolean = false
+    private var registeredServerRequestHandler: ServerRequestHandler? = null
 
     init {
         observePersistedTheme()
         observeGateway()
         observeServers()
         observeLaneB()
+    }
+
+    override fun onCleared() {
+        registeredServerRequestHandler?.let { handler ->
+            gatewayClient.unregisterServerRequestHandler(handler)
+        }
+        registeredServerRequestHandler = null
+        openServerRequests.clear()
+        super.onCleared()
     }
 
     private fun observePersistedTheme() {
@@ -148,9 +159,9 @@ class HermesShellViewModel(
     }
 
     private fun observeGateway() {
-        gatewayClient.registerServerRequestHandler { req ->
+        val handler = ServerRequestHandler { req ->
             openServerRequests[req.id] = req
-            val serverId = _uiState.value.activeServer?.serverId ?: return@registerServerRequestHandler false
+            val serverId = _uiState.value.activeServer?.serverId ?: return@ServerRequestHandler false
             val profile = _uiState.value.activeProfileName
             viewModelScope.launch {
                 coordinator.onServerRequest(
@@ -162,6 +173,8 @@ class HermesShellViewModel(
             }
             true
         }
+        registeredServerRequestHandler = handler
+        gatewayClient.registerServerRequestHandler(handler)
 
         viewModelScope.launch {
             gatewayClient.state.collect { conn ->
