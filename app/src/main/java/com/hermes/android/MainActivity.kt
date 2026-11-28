@@ -38,8 +38,10 @@ import com.hermes.android.ui.state.HermesShellViewModel
 import com.hermes.android.ui.state.HermesShellViewModelFactory
 import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.theme.HermesTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var shellViewModel: HermesShellViewModel
@@ -174,25 +176,38 @@ class MainActivity : ComponentActivity() {
 
             // Keep Direct Share targets, launcher long-press shortcuts, and Home-Screen Widget
             // synchronized with the latest non-archived sessions for the active profile.
-            LaunchedEffect(uiState.sessions, uiState.activeProfileName, uiState.activeProfile?.displayName) {
-                val displayName = uiState.activeProfile?.displayName?.takeIf { it.isNotBlank() }
-                    ?: uiState.activeProfileName
-                val candidates = uiState.sessions.map { session ->
-                    ShortcutSessionCandidate(
-                        sessionId = session.sessionId,
-                        title = session.title,
-                        profileName = session.profileName,
-                        isArchived = session.isArchived,
-                        isHidden = session.isHidden,
-                        lastActiveAt = session.lastActiveAt,
+            // Skip cold-start pre-load emissions (activeServer == null), deduplicate by top-3
+            // (sessionId, title), and run off the main thread.
+            val activeServerId = uiState.activeServer?.serverId
+            val shortcutProfileDisplay = uiState.activeProfile?.displayName?.takeIf { it.isNotBlank() }
+                ?: uiState.activeProfileName
+            val topShortcutSessions = remember(uiState.sessions) {
+                DiaktorShortcuts.selectRecentShortcutSessions(
+                    uiState.sessions.map { session ->
+                        ShortcutSessionCandidate(
+                            sessionId = session.sessionId,
+                            title = session.title,
+                            profileName = session.profileName,
+                            isArchived = session.isArchived,
+                            isHidden = session.isHidden,
+                            lastActiveAt = session.lastActiveAt,
+                        )
+                    }
+                )
+            }
+            val topShortcutKey = remember(topShortcutSessions) {
+                topShortcutSessions.map { it.sessionId to it.title }
+            }
+            LaunchedEffect(activeServerId, uiState.activeProfileName, shortcutProfileDisplay, topShortcutKey) {
+                if (activeServerId == null) return@LaunchedEffect
+                withContext(Dispatchers.IO) {
+                    DiaktorShortcuts.publishRecentChats(
+                        context = appContext,
+                        profileDisplayName = shortcutProfileDisplay,
+                        profileName = uiState.activeProfileName,
+                        sessions = topShortcutSessions,
                     )
                 }
-                DiaktorShortcuts.publishRecentChats(
-                    context = appContext,
-                    profileDisplayName = displayName,
-                    profileName = uiState.activeProfileName,
-                    sessions = candidates,
-                )
             }
 
             // If launched directly into Voice from the Widget, Quick Settings Tile, or Shortcut

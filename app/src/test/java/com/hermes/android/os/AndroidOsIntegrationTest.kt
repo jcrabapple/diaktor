@@ -4,10 +4,13 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.hermes.android.R
 import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
@@ -163,6 +166,9 @@ class AndroidOsIntegrationTest {
         )
         val views = DiaktorLauncherWidget.buildRemoteViews(context)
         assertNotNull(views)
+        val inflated = views.apply(context, LinearLayout(context))
+        assertEquals("DIAKTOR · JARVIS", inflated.findViewById<TextView>(R.id.widget_eyebrow).text.toString())
+        assertEquals("Continue · Deploy checklist", inflated.findViewById<TextView>(R.id.widget_title).text.toString())
     }
 
     @Test
@@ -523,6 +529,144 @@ class AndroidOsIntegrationTest {
                 "Existing unsent notes\n\nhttps://example.com/article",
                 draftStore.get(serverId, "default", "sess-target"),
             )
+        } finally {
+            vmStore.clear()
+            db.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun openNotificationTarget_profileOnlySwitchDoesNotLeakPreviousProfileSessionId() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-prof"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+        val vmStore = ViewModelStore()
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val restClient = HermesRestClient(credStore)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val serverId = "srv-prof"
+            db.serverDao().upsertServer(
+                ServerEntity(serverId = serverId, serverName = "homelab", deviceId = "dev-1", isActive = true)
+            )
+            store.upsertProfile(
+                ProfileEntity(serverId = serverId, name = "default", displayName = "Default", isDefault = true)
+            )
+            store.upsertProfile(
+                ProfileEntity(serverId = serverId, name = "work", displayName = "Work", isDefault = false)
+            )
+            val now = System.currentTimeMillis()
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-default-1",
+                    storedSessionId = "sess-default-1",
+                    title = "Personal Chat",
+                    startedAt = now,
+                    lastActiveAt = now,
+                )
+            )
+
+            val vm = ViewModelProvider(
+                vmStore,
+                HermesShellViewModelFactory(
+                    store = store,
+                    credentialStore = credStore,
+                    restClient = restClient,
+                    gatewayClient = gatewayClient,
+                    settingsRepository = SettingsRepository(dataStore),
+                ),
+            )[HermesShellViewModel::class.java]
+
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.activeServer != null && vm.uiState.value.activeSessionId == "sess-default-1") return@repeat
+                delay(25L)
+            }
+
+            vm.updateComposerDraft("Personal draft")
+            vm.openNotificationTarget(profileName = "work", sessionId = null)
+
+            assertEquals("work", vm.uiState.value.activeProfileName)
+            assertNull("Old profile's sessionId must not carry over to new profile", vm.uiState.value.activeSessionId)
+            assertEquals("", vm.uiState.value.composerDraft)
+        } finally {
+            vmStore.clear()
+            db.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun queueCurrentDraft_disconnectedWithLocalAttachmentDoesNotIncrementQueuedCount() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-queue"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+        val sharedDir = tempFolder.newFolder("shared")
+        val tempFile = File(sharedDir, "doc.pdf").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val vmStore = ViewModelStore()
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val restClient = HermesRestClient(credStore)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val serverId = "srv-queue"
+            db.serverDao().upsertServer(
+                ServerEntity(serverId = serverId, serverName = "homelab", deviceId = "dev-1", isActive = true)
+            )
+            store.upsertProfile(
+                ProfileEntity(serverId = serverId, name = "default", displayName = "Default", isDefault = true)
+            )
+
+            val vm = ViewModelProvider(
+                vmStore,
+                HermesShellViewModelFactory(
+                    store = store,
+                    credentialStore = credStore,
+                    restClient = restClient,
+                    gatewayClient = gatewayClient,
+                    settingsRepository = SettingsRepository(dataStore),
+                ),
+            )[HermesShellViewModel::class.java]
+
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.activeServer != null) return@repeat
+                delay(25L)
+            }
+
+            // Generic share into new chat with attachment while disconnected: must stage without auto-sending.
+            vm.applySharedDraft(
+                SharedDraft(
+                    text = "Summarize this",
+                    attachments = listOf(SharedAttachment(tempFile.absolutePath, "doc.pdf", "application/pdf", 3L)),
+                )
+            )
+            assertNull(vm.uiState.value.activeSessionId)
+            assertEquals("Summarize this", vm.uiState.value.composerDraft)
+            assertEquals(1, vm.uiState.value.attachments.size)
+
+            // Queueing while disconnected with local attachments must reject cleanly without bumping queuedPromptCount.
+            vm.queueCurrentDraft()
+            assertEquals(0, vm.uiState.value.queuedPromptCount)
+            assertEquals(1, vm.uiState.value.attachments.size)
         } finally {
             vmStore.clear()
             db.close()

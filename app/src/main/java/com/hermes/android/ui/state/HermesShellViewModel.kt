@@ -926,6 +926,11 @@ class HermesShellViewModel(
         val text = state.composerDraft.trim()
         val hasLocalAttachments = state.attachments.any { !it.localPath.isNullOrBlank() }
         if (text.isEmpty() && !hasLocalAttachments) return
+        if (hasLocalAttachments && state.connectionState !is ConnectionState.Connected) {
+            showTransientChatBanner("Connect to Hermes to send shared attachments")
+            return
+        }
+        if (sendInFlight.get()) return
         _uiState.update { it.copy(queuedPromptCount = it.queuedPromptCount + 1) }
         sendCurrentDraft(queued = true)
     }
@@ -3517,7 +3522,11 @@ class HermesShellViewModel(
         val targetProfile = profileName?.takeIf { it.isNotBlank() } ?: current.activeProfileName
         val serverId = current.activeServer?.serverId
         val profileChanged = targetProfile != current.activeProfileName
-        val resolvedSessionId = sessionId?.takeIf { it.isNotBlank() } ?: current.activeSessionId
+        val resolvedSessionId = when {
+            !sessionId.isNullOrBlank() -> sessionId
+            profileChanged -> null
+            else -> current.activeSessionId
+        }
         val sameSession = !profileChanged && resolvedSessionId == current.activeSessionId
         inEphemeralNewChat = false
         saveSessionUsageSnapshot(current)
@@ -3527,10 +3536,10 @@ class HermesShellViewModel(
         if (!sameSession) {
             saveSessionAttachments(current.activeSessionId, current.attachments)
         }
-        val restoredDraft = if (serverId != null && resolvedSessionId != null) {
-            loadPersistedDraft(serverId, targetProfile, resolvedSessionId)
-        } else {
-            current.composerDraft
+        val restoredDraft = when {
+            serverId != null && resolvedSessionId != null -> loadPersistedDraft(serverId, targetProfile, resolvedSessionId)
+            profileChanged -> ""
+            else -> current.composerDraft
         }
         val restoredAttachments = if (sameSession) current.attachments else restoreSessionAttachments(resolvedSessionId)
         _uiState.update {
