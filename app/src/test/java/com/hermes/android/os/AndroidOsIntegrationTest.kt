@@ -1,22 +1,50 @@
 package com.hermes.android.os
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.database.HermesDatabase
+import com.hermes.android.database.HermesDatabaseStore
+import com.hermes.android.database.entity.ProfileEntity
+import com.hermes.android.database.entity.ServerEntity
+import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.protocol.auth.InMemoryDeviceCredentialStore
+import com.hermes.android.protocol.client.HermesRestClient
+import com.hermes.android.protocol.ws.JsonRpcGatewayClient
+import com.hermes.android.ui.state.HermesShellViewModel
+import com.hermes.android.ui.state.HermesShellViewModelFactory
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AndroidOsIntegrationTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun combineSharedText_deduplicatesBrowserTitleWhenContainedInText() {
@@ -155,6 +183,30 @@ class AndroidOsIntegrationTest {
     }
 
     @Test
+    fun shouldConsumeInitialLaunchIntent_blocksRecreationAndRecentsHistory() {
+        assertTrue(DiaktorLaunchIntents.shouldConsumeInitialLaunchIntent(savedInstanceStatePresent = false, intentFlags = 0))
+        assertTrue(
+            DiaktorLaunchIntents.shouldConsumeInitialLaunchIntent(
+                savedInstanceStatePresent = false,
+                intentFlags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            ),
+        )
+        assertFalse(DiaktorLaunchIntents.shouldConsumeInitialLaunchIntent(savedInstanceStatePresent = true, intentFlags = 0))
+        assertFalse(
+            DiaktorLaunchIntents.shouldConsumeInitialLaunchIntent(
+                savedInstanceStatePresent = false,
+                intentFlags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY,
+            ),
+        )
+        assertFalse(
+            DiaktorLaunchIntents.shouldConsumeInitialLaunchIntent(
+                savedInstanceStatePresent = true,
+                intentFlags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY,
+            ),
+        )
+    }
+
+    @Test
     fun sharedDraftEmptyCheckReflectsTextAndAttachments() {
         assertTrue(SharedDraft("", emptyList()).isEmpty)
         assertTrue(SharedDraft("   ", emptyList()).isEmpty)
@@ -166,5 +218,91 @@ class AndroidOsIntegrationTest {
             ).isEmpty,
         )
         assertNull(SharedDraft("hello", emptyList()).targetSessionId)
+    }
+
+    @Test
+    fun sendCurrentDraft_doubleTapClearsImmediatelyAndCommitsOnlyOnce() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-send"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+        val vmStore = ViewModelStore()
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val restClient = HermesRestClient(credStore)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val serverId = "srv-send-guard"
+            db.serverDao().upsertServer(
+                ServerEntity(
+                    serverId = serverId,
+                    serverName = "homelab",
+                    deviceId = "dev-1",
+                    isActive = true,
+                )
+            )
+            store.upsertProfile(
+                ProfileEntity(
+                    serverId = serverId,
+                    name = "default",
+                    displayName = "Default",
+                    isDefault = true,
+                )
+            )
+            val now = System.currentTimeMillis()
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-1",
+                    storedSessionId = "sess-1",
+                    title = "Test Chat",
+                    startedAt = now,
+                    lastActiveAt = now,
+                )
+            )
+
+            val vm = ViewModelProvider(
+                vmStore,
+                HermesShellViewModelFactory(
+                    store = store,
+                    credentialStore = credStore,
+                    restClient = restClient,
+                    gatewayClient = gatewayClient,
+                    settingsRepository = SettingsRepository(dataStore),
+                ),
+            )[HermesShellViewModel::class.java]
+
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.activeServer != null && vm.uiState.value.activeSessionId == "sess-1") return@repeat
+                delay(25L)
+            }
+
+            vm.updateComposerDraft("Only send once")
+            vm.sendCurrentDraft()
+            // Composer must clear synchronously on the first tap before the coroutine completes.
+            assertEquals("", vm.uiState.value.composerDraft)
+            // Immediate second tap must be ignored.
+            vm.sendCurrentDraft()
+
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(25L)
+            }
+
+            val pending = db.outboundActionDao().listPendingForServer(serverId)
+            assertEquals("Double-tapping Send must enqueue exactly one prompt", 1, pending.size)
+        } finally {
+            vmStore.clear()
+            db.close()
+            scope.cancel()
+        }
     }
 }

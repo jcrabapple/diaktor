@@ -114,6 +114,7 @@ class HermesShellViewModel(
     private val openServerRequests = ConcurrentHashMap<String, IncomingServerRequest>()
     private val inFlightApprovals = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val outboxMutex = kotlinx.coroutines.sync.Mutex()
+    private val sendInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val dictationDraftMerger = DictationDraftMerger()
     private var completionJob: Job? = null
     private var outboundObserverJob: Job? = null
@@ -1079,217 +1080,234 @@ class HermesShellViewModel(
     fun sendCurrentDraft(queued: Boolean = false) {
         val state = _uiState.value
         val text = state.composerDraft.trim()
+        val nonLocalAttachments = state.attachments.filter { it.localPath.isNullOrBlank() }
         val localAttachments = state.attachments.filter { !it.localPath.isNullOrBlank() }
         if (text.isEmpty() && localAttachments.isEmpty()) return
         if (localAttachments.isNotEmpty() && state.connectionState !is ConnectionState.Connected) {
             showTransientChatBanner("Connect to Hermes to send shared attachments")
             return
         }
+        if (!sendInFlight.compareAndSet(false, true)) return
+
+        // Clear composer state synchronously before launching async uploads/submission so a rapid
+        // double-tap cannot re-enter with the same draft or local files.
+        _uiState.update { it.copy(composerDraft = "", attachments = emptyList(), goneSessionRescue = null) }
 
         viewModelScope.launch {
-            val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
-            val profileName = state.activeProfileName
-            val isConnected = _uiState.value.connectionState is ConnectionState.Connected
-            inEphemeralNewChat = false
+            try {
+                val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+                val profileName = state.activeProfileName
+                val isConnected = _uiState.value.connectionState is ConnectionState.Connected
+                inEphemeralNewChat = false
 
-            val titleHint = text.ifBlank {
-                localAttachments.firstOrNull()?.label ?: "Shared attachment"
-            }.take(48)
+                val titleHint = text.ifBlank {
+                    localAttachments.firstOrNull()?.label ?: "Shared attachment"
+                }.take(48)
 
-            var sessionId: String
-            val existingSid = state.activeSessionId
-            if (isConnected) {
-                val attached = runCatching {
-                    ensureServerSessionAttached(
+                var sessionId: String
+                val existingSid = state.activeSessionId
+                if (isConnected) {
+                    val attached = runCatching {
+                        ensureServerSessionAttached(
+                            serverId = serverId,
+                            profileName = profileName,
+                            localOrServerSessionId = existingSid ?: "local-new",
+                            titleHint = titleHint,
+                            forceCreateNew = existingSid == null,
+                        )
+                    }.getOrNull()
+                    sessionId = attached ?: existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
+                } else {
+                    sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
+                }
+                if (sessionId != existingSid) {
+                    _uiState.update { it.copy(activeSessionId = sessionId) }
+                    observeTimelineFor(SessionKey(serverId, profileName, sessionId))
+                }
+
+                // Stage any shared image/file attachments via Hermes RPCs before prompt.submit.
+                var finalText = text
+                if (localAttachments.isNotEmpty()) {
+                    val uploadedRefs = mutableListOf<String>()
+                    val remainingAttachments = localAttachments.toMutableList()
+                    var uploadedImages = 0
+                    showTransientChatBanner("Uploading ${localAttachments.size} attachment(s)…", autoClearMs = 10_000L)
+                    for (chip in localAttachments) {
+                        val path = chip.localPath ?: continue
+                        val uploadResult = runCatching {
+                            val bytes = withContext(Dispatchers.IO) {
+                                val file = File(path)
+                                if (!file.isFile) {
+                                    throw IllegalStateException("File unavailable")
+                                }
+                                file.readBytes()
+                            }
+                            val encoded = withContext(Dispatchers.Default) {
+                                Base64.getEncoder().encodeToString(bytes)
+                            }
+                            if (chip.kind == "image") {
+                                gatewayClient.attachImageBytes(
+                                    sessionId = sessionId,
+                                    contentBase64 = encoded,
+                                    filename = chip.label,
+                                    profile = profileName,
+                                )
+                                uploadedImages++
+                                null
+                            } else {
+                                val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                                val res = gatewayClient.attachFileDataUrl(
+                                    sessionId = sessionId,
+                                    dataUrl = "data:$mime;base64,$encoded",
+                                    name = chip.label,
+                                    path = "",
+                                    profile = profileName,
+                                )
+                                res.refText?.takeIf { it.startsWith("@file:") }
+                                    ?: res.path?.takeIf { it.isNotBlank() }?.let { "@file:$it" }
+                            }
+                        }
+                        uploadResult.onSuccess { ref ->
+                            if (!ref.isNullOrBlank()) uploadedRefs += ref
+                            remainingAttachments.remove(chip)
+                            deleteSharedTempFile(chip.localPath)
+                        }.onFailure { err ->
+                            val reason = err.message?.take(64)?.ifBlank { null } ?: "upload failed"
+                            val restoredDraftBase = (listOf(text) + uploadedRefs)
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n")
+                            _uiState.update { cur ->
+                                cur.copy(
+                                    composerDraft = SharePayloadExtractor.mergeDraftText(cur.composerDraft, restoredDraftBase),
+                                    attachments = nonLocalAttachments + remainingAttachments + cur.attachments,
+                                )
+                            }
+                            showTransientChatBanner("Could not upload ${chip.label}: $reason")
+                            return@launch
+                        }
+                    }
+                    dismissChatActionBanner()
+                    finalText = (listOf(text) + uploadedRefs)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
+                        .ifBlank {
+                            if (uploadedImages == 1) "Shared image" else "Shared $uploadedImages images"
+                        }
+                }
+
+                val key = SessionKey(serverId, profileName, sessionId)
+                val submissionId = "sub-${UUID.randomUUID()}"
+                val nowMs = System.currentTimeMillis()
+
+                store.commitUserMessage(
+                    key = key,
+                    itemId = "user:$submissionId",
+                    content = finalText,
+                    submissionId = submissionId,
+                    nowMs = nowMs,
+                )
+
+                val modelOverride = if (state.modelOverrideActive || !state.reasoningEffortWire.isNullOrBlank()) {
+                    CanonicalModelOverride(
+                        model = state.activeModelLabel,
+                        provider = state.activeProviderName,
+                        reasoning = state.reasoningEffortWire,
+                    )
+                } else {
+                    null
+                }
+                val params = PromptSubmitParams(
+                    sessionId = sessionId,
+                    profile = profileName,
+                    text = finalText,
+                    submissionId = submissionId,
+                    queued = if (queued) true else null,
+                    modelOverride = modelOverride,
+                )
+                savePersistedDraft(serverId, profileName, sessionId, "")
+                draftStore?.clear(serverId, profileName, null)
+                val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), params)
+                store.enqueueOutboundAction(
+                    PendingOutboundActionEntity(
+                        idempotencyKey = submissionId,
                         serverId = serverId,
                         profileName = profileName,
-                        localOrServerSessionId = existingSid ?: "local-new",
-                        titleHint = titleHint,
-                        forceCreateNew = existingSid == null,
+                        sessionId = sessionId,
+                        actionType = "prompt.submit",
+                        payloadJson = payloadJson,
+                        status = "queued",
+                        createdAt = nowMs,
                     )
-                }.getOrNull()
-                sessionId = attached ?: existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
-            } else {
-                sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
-            }
-            if (sessionId != existingSid) {
-                _uiState.update { it.copy(activeSessionId = sessionId) }
-                observeTimelineFor(SessionKey(serverId, profileName, sessionId))
-            }
-
-            // Stage any shared image/file attachments via Hermes RPCs before prompt.submit.
-            var finalText = text
-            if (localAttachments.isNotEmpty()) {
-                val uploadedRefs = mutableListOf<String>()
-                var uploadedImages = 0
-                showTransientChatBanner("Uploading ${localAttachments.size} attachment(s)…", autoClearMs = 10_000L)
-                for (chip in localAttachments) {
-                    val path = chip.localPath ?: continue
-                    val uploadResult = runCatching {
-                        val bytes = withContext(Dispatchers.IO) {
-                            val file = File(path)
-                            if (!file.isFile) {
-                                throw IllegalStateException("File unavailable")
-                            }
-                            file.readBytes()
-                        }
-                        val encoded = withContext(Dispatchers.Default) {
-                            Base64.getEncoder().encodeToString(bytes)
-                        }
-                        if (chip.kind == "image") {
-                            gatewayClient.attachImageBytes(
-                                sessionId = sessionId,
-                                contentBase64 = encoded,
-                                filename = chip.label,
-                                profile = profileName,
-                            )
-                            uploadedImages++
-                            null
-                        } else {
-                            val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                            val res = gatewayClient.attachFileDataUrl(
-                                sessionId = sessionId,
-                                dataUrl = "data:$mime;base64,$encoded",
-                                name = chip.label,
-                                path = "",
-                                profile = profileName,
-                            )
-                            res.refText?.takeIf { it.startsWith("@file:") }
-                                ?: res.path?.takeIf { it.isNotBlank() }?.let { "@file:$it" }
-                        }
-                    }
-                    uploadResult.onSuccess { ref ->
-                        if (!ref.isNullOrBlank()) uploadedRefs += ref
-                    }.onFailure { err ->
-                        val reason = err.message?.take(64)?.ifBlank { null } ?: "upload failed"
-                        showTransientChatBanner("Could not upload ${chip.label}: $reason")
-                        return@launch
-                    }
-                }
-                dismissChatActionBanner()
-                for (chip in localAttachments) {
-                    deleteSharedTempFile(chip.localPath)
-                }
-                finalText = (listOf(text) + uploadedRefs)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n")
-                    .ifBlank {
-                        if (uploadedImages == 1) "Shared image" else "Shared $uploadedImages images"
-                    }
-            }
-
-            val key = SessionKey(serverId, profileName, sessionId)
-            val submissionId = "sub-${UUID.randomUUID()}"
-            val nowMs = System.currentTimeMillis()
-
-            _uiState.update { it.copy(composerDraft = "", attachments = emptyList(), goneSessionRescue = null) }
-
-            store.commitUserMessage(
-                key = key,
-                itemId = "user:$submissionId",
-                content = finalText,
-                submissionId = submissionId,
-                nowMs = nowMs,
-            )
-
-            val modelOverride = if (state.modelOverrideActive || !state.reasoningEffortWire.isNullOrBlank()) {
-                CanonicalModelOverride(
-                    model = state.activeModelLabel,
-                    provider = state.activeProviderName,
-                    reasoning = state.reasoningEffortWire,
                 )
-            } else {
-                null
-            }
-            val params = PromptSubmitParams(
-                sessionId = sessionId,
-                profile = profileName,
-                text = finalText,
-                submissionId = submissionId,
-                queued = if (queued) true else null,
-                modelOverride = modelOverride,
-            )
-            savePersistedDraft(serverId, profileName, sessionId, "")
-            draftStore?.clear(serverId, profileName, null)
-            val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), params)
-            store.enqueueOutboundAction(
-                PendingOutboundActionEntity(
-                    idempotencyKey = submissionId,
-                    serverId = serverId,
-                    profileName = profileName,
-                    sessionId = sessionId,
-                    actionType = "prompt.submit",
-                    payloadJson = payloadJson,
-                    status = "queued",
-                    createdAt = nowMs,
-                )
-            )
 
-            if (_uiState.value.connectionState is ConnectionState.Connected) {
-                outboxMutex.withLock {
-                    val currentStatus = store.database.outboundActionDao().getAction(submissionId)?.status
-                    if (currentStatus == "acked" || currentStatus == "failed") return@withLock
-                    store.markOutboundActionInFlight(submissionId)
-                    runCatching {
-                        gatewayClient.submitPrompt(params)
-                    }.onSuccess {
-                        store.ackOutboundAction(submissionId)
-                    }.onFailure { err ->
-                        val msg = err.message.orEmpty()
-                        if (msg.contains("permission_denied", ignoreCase = true)) {
-                            // Subscription may have expired or belonged to another profile — attach a fresh session and retry once.
-                            subscribedServerSessions[profileName]?.remove(sessionId)
-                            runCatching {
-                                val freshSid = ensureServerSessionAttached(
-                                    serverId = serverId,
-                                    profileName = profileName,
-                                    localOrServerSessionId = sessionId,
-                                    titleHint = finalText.take(48),
-                                    forceCreateNew = true,
-                                )
-                                store.commitUserMessage(
-                                    key = SessionKey(serverId, profileName, freshSid),
-                                    itemId = "user:$submissionId",
-                                    content = finalText,
-                                    submissionId = submissionId,
-                                    nowMs = nowMs,
-                                )
-                                _uiState.update { it.copy(activeSessionId = freshSid) }
-                                observeTimelineFor(SessionKey(serverId, profileName, freshSid))
-                                gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
-                            }.onSuccess {
-                                store.ackOutboundAction(submissionId)
-                            }.onFailure {
+                if (_uiState.value.connectionState is ConnectionState.Connected) {
+                    outboxMutex.withLock {
+                        val currentStatus = store.database.outboundActionDao().getAction(submissionId)?.status
+                        if (currentStatus == "acked" || currentStatus == "failed") return@withLock
+                        store.markOutboundActionInFlight(submissionId)
+                        runCatching {
+                            gatewayClient.submitPrompt(params)
+                        }.onSuccess {
+                            store.ackOutboundAction(submissionId)
+                        }.onFailure { err ->
+                            val msg = err.message.orEmpty()
+                            if (msg.contains("permission_denied", ignoreCase = true)) {
+                                // Subscription may have expired or belonged to another profile — attach a fresh session and retry once.
+                                subscribedServerSessions[profileName]?.remove(sessionId)
+                                runCatching {
+                                    val freshSid = ensureServerSessionAttached(
+                                        serverId = serverId,
+                                        profileName = profileName,
+                                        localOrServerSessionId = sessionId,
+                                        titleHint = finalText.take(48),
+                                        forceCreateNew = true,
+                                    )
+                                    store.commitUserMessage(
+                                        key = SessionKey(serverId, profileName, freshSid),
+                                        itemId = "user:$submissionId",
+                                        content = finalText,
+                                        submissionId = submissionId,
+                                        nowMs = nowMs,
+                                    )
+                                    _uiState.update { it.copy(activeSessionId = freshSid) }
+                                    observeTimelineFor(SessionKey(serverId, profileName, freshSid))
+                                    gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
+                                }.onSuccess {
+                                    store.ackOutboundAction(submissionId)
+                                }.onFailure {
+                                    store.database.outboundActionDao().updateStatus(
+                                        idempotencyKey = submissionId,
+                                        status = "queued",
+                                        attemptIncrement = 0,
+                                        attemptAt = System.currentTimeMillis(),
+                                    )
+                                }
+                            } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
+                                // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
+                                store.markOutboundActionFailed(submissionId)
+                                _uiState.update {
+                                    it.copy(
+                                        composerDraft = finalText,
+                                        outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"),
+                                    )
+                                }
+                                handleGoneSession(sessionId, "session not found")
+                            } else {
                                 store.database.outboundActionDao().updateStatus(
                                     idempotencyKey = submissionId,
                                     status = "queued",
                                     attemptIncrement = 0,
                                     attemptAt = System.currentTimeMillis(),
                                 )
-                            }
-                        } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
-                            // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
-                            store.markOutboundActionFailed(submissionId)
-                            _uiState.update {
-                                it.copy(
-                                    composerDraft = finalText,
-                                    outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"),
-                                )
-                            }
-                            handleGoneSession(sessionId, "session not found")
-                        } else {
-                            store.database.outboundActionDao().updateStatus(
-                                idempotencyKey = submissionId,
-                                status = "queued",
-                                attemptIncrement = 0,
-                                attemptAt = System.currentTimeMillis(),
-                            )
-                            _uiState.update {
-                                it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"))
+                                _uiState.update {
+                                    it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"))
+                                }
                             }
                         }
                     }
                 }
+            } finally {
+                sendInFlight.set(false)
             }
         }
     }

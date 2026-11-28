@@ -58,4 +58,11 @@ object DiaktorLaunchIntents {
             action = ACTION_OPEN_SHARED_DRAFT
             addFlags(REUSE_TOP_FLAGS)
         }
+
+    /**
+     * Returns true only when an initial launch intent in `Activity.onCreate` represents a fresh
+     * external launch (not a configuration-change recreation and not a recents-history relaunch).
+     */
+    fun shouldConsumeInitialLaunchIntent(savedInstanceStatePresent: Boolean, intentFlags: Int): Boolean =
+        !savedInstanceStatePresent && (intentFlags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
 }

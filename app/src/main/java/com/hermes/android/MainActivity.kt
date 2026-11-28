@@ -81,7 +81,13 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        handleLaunchIntent(intent)
+        if (DiaktorLaunchIntents.shouldConsumeInitialLaunchIntent(
+                savedInstanceStatePresent = savedInstanceState != null,
+                intentFlags = intent?.flags ?: 0,
+            )
+        ) {
+            handleLaunchIntent(intent)
+        }
 
         setContent {
             val uiState by shellViewModel.uiState.collectAsState()
@@ -471,31 +477,40 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleLaunchIntent(intent)
+    }
+
+    private fun clearConsumedLaunchIntent() {
+        setIntent(Intent(this, MainActivity::class.java))
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
         val app = application as HermesApplication
         when (intent?.action) {
             DiaktorLaunchIntents.ACTION_OPEN_SHARED_DRAFT -> {
+                clearConsumedLaunchIntent()
                 app.consumeSharedDraft()?.let { shared ->
                     shellViewModel.applySharedDraft(shared)
                 }
                 return
             }
             DiaktorLaunchIntents.ACTION_LAUNCH_NEW_CHAT -> {
+                clearConsumedLaunchIntent()
                 shellViewModel.createNewChat(carryDraft = null)
                 return
             }
             DiaktorLaunchIntents.ACTION_OPEN_SESSION -> {
                 val profile = intent.getStringExtra(DiaktorLaunchIntents.EXTRA_PROFILE_NAME)
                 val sessionId = intent.getStringExtra(DiaktorLaunchIntents.EXTRA_SESSION_ID)
+                clearConsumedLaunchIntent()
                 if (!profile.isNullOrBlank() || !sessionId.isNullOrBlank()) {
                     shellViewModel.openNotificationTarget(profile, sessionId)
                 }
                 return
             }
             DiaktorLaunchIntents.ACTION_START_VOICE_STAGE -> {
+                clearConsumedLaunchIntent()
                 val micGranted = hasRecordAudioPermission()
                 shellViewModel.handleVoiceShortcutLaunch(micPermissionGranted = micGranted)
                 if (micGranted) {
@@ -509,6 +524,7 @@ class MainActivity : ComponentActivity() {
         val pushProfile = intent?.getStringExtra(HermesPushProcessor.EXTRA_PROFILE)
         val pushSession = intent?.getStringExtra(HermesPushProcessor.EXTRA_SESSION_ID)
         if (!pushProfile.isNullOrBlank() || !pushSession.isNullOrBlank()) {
+            clearConsumedLaunchIntent()
             shellViewModel.openNotificationTarget(pushProfile, pushSession)
         }
     }
