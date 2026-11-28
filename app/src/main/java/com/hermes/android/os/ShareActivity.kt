@@ -93,6 +93,9 @@ class ShareActivity : Activity() {
         sharedDir: File,
         skippedNames: MutableList<String>,
     ): SharedAttachment? {
+        if (!SharePayloadExtractor.isSafeExternalShareUri(uri.scheme, uri.authority, packageName)) {
+            return null
+        }
         val rawName = queryDisplayName(uri) ?: uri.lastPathSegment
         val safeName = SharePayloadExtractor.sanitizeFileName(rawName, fallback = "shared_file")
         val targetFile = File(sharedDir, "${System.nanoTime()}-$safeName")

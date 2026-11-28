@@ -104,4 +104,20 @@ object SharePayloadExtractor {
             }
         }
     }
+
+    /**
+     * Enforces the exported ShareActivity trust boundary: only `content://` URIs whose authority
+     * does not belong to our own package are allowed, preventing third-party apps from coercing
+     * Diaktor into reading its own private files, databases, or shared preferences.
+     */
+    fun isSafeExternalShareUri(scheme: String?, authority: String?, ownPackageName: String): Boolean {
+        if (!scheme.equals("content", ignoreCase = true)) return false
+        val auth = authority?.trim().orEmpty()
+        if (auth.isEmpty()) return false
+        val own = ownPackageName.trim()
+        if (own.isNotEmpty() && (auth.equals(own, ignoreCase = true) || auth.startsWith("$own.", ignoreCase = true))) {
+            return false
+        }
+        return true
+    }
 }

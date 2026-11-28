@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
 import com.hermes.android.database.HermesDatabaseStore
@@ -299,6 +300,229 @@ class AndroidOsIntegrationTest {
 
             val pending = db.outboundActionDao().listPendingForServer(serverId)
             assertEquals("Double-tapping Send must enqueue exactly one prompt", 1, pending.size)
+        } finally {
+            vmStore.clear()
+            db.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun isSafeExternalShareUri_acceptsExternalContentAndBlocksFileOrOwnAuthority() {
+        val ownPkg = "com.hermes.android"
+        assertTrue(
+            SharePayloadExtractor.isSafeExternalShareUri(
+                scheme = "content",
+                authority = "com.android.providers.media.documents",
+                ownPackageName = ownPkg,
+            ),
+        )
+        assertFalse(
+            SharePayloadExtractor.isSafeExternalShareUri(
+                scheme = "file",
+                authority = "",
+                ownPackageName = ownPkg,
+            ),
+        )
+        assertFalse(
+            SharePayloadExtractor.isSafeExternalShareUri(
+                scheme = "content",
+                authority = "com.hermes.android.files",
+                ownPackageName = ownPkg,
+            ),
+        )
+        assertFalse(
+            SharePayloadExtractor.isSafeExternalShareUri(
+                scheme = "content",
+                authority = "com.hermes.android",
+                ownPackageName = ownPkg,
+            ),
+        )
+        assertFalse(
+            SharePayloadExtractor.isSafeExternalShareUri(
+                scheme = "content",
+                authority = "   ",
+                ownPackageName = ownPkg,
+            ),
+        )
+    }
+
+    @Test
+    fun switchingSessionsIsolatesSharedAttachmentsPerChat() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-iso"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+        val sharedDir = tempFolder.newFolder("shared")
+        val tempFile = File(sharedDir, "screenshot.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val vmStore = ViewModelStore()
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val restClient = HermesRestClient(credStore)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val serverId = "srv-iso"
+            db.serverDao().upsertServer(
+                ServerEntity(serverId = serverId, serverName = "homelab", deviceId = "dev-1", isActive = true)
+            )
+            store.upsertProfile(
+                ProfileEntity(serverId = serverId, name = "default", displayName = "Default", isDefault = true)
+            )
+            val now = System.currentTimeMillis()
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-a",
+                    storedSessionId = "sess-a",
+                    title = "Chat A",
+                    startedAt = now,
+                    lastActiveAt = now,
+                )
+            )
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-b",
+                    storedSessionId = "sess-b",
+                    title = "Chat B",
+                    startedAt = now - 1000L,
+                    lastActiveAt = now - 1000L,
+                )
+            )
+
+            val vm = ViewModelProvider(
+                vmStore,
+                HermesShellViewModelFactory(
+                    store = store,
+                    credentialStore = credStore,
+                    restClient = restClient,
+                    gatewayClient = gatewayClient,
+                    settingsRepository = SettingsRepository(dataStore),
+                ),
+            )[HermesShellViewModel::class.java]
+
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.activeServer != null && vm.uiState.value.activeSessionId == "sess-a") return@repeat
+                delay(25L)
+            }
+
+            vm.applySharedDraft(
+                SharedDraft(
+                    text = "Check screenshot",
+                    attachments = listOf(SharedAttachment(tempFile.absolutePath, "screenshot.png", "image/png", 3L)),
+                    targetSessionId = "sess-a",
+                    targetProfileName = "default",
+                    targetSessionTitle = "Chat A",
+                )
+            )
+            assertEquals(1, vm.uiState.value.attachments.size)
+
+            // Switching to Chat B must not leak Chat A's shared file chip.
+            vm.selectSession("sess-b")
+            assertEquals("sess-b", vm.uiState.value.activeSessionId)
+            assertTrue("Shared attachments must not leak into another chat", vm.uiState.value.attachments.isEmpty())
+
+            // Switching back to Chat A restores its staged attachment chip.
+            vm.selectSession("sess-a")
+            assertEquals(1, vm.uiState.value.attachments.size)
+            assertEquals("screenshot.png", vm.uiState.value.attachments.first().label)
+        } finally {
+            vmStore.clear()
+            db.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun coldStartDirectShare_defersUntilServerLoadsAndMergesExistingDraft() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = HermesDatabase.buildInMemory(app)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dsFile = File(tempFolder.newFolder("ds-cold"), "settings.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+        val draftStore = DraftStore(File(tempFolder.newFolder("drafts-cold"), "drafts.json"))
+        val vmStore = ViewModelStore()
+        try {
+            val store = HermesDatabaseStore(db)
+            val credStore = InMemoryDeviceCredentialStore()
+            val restClient = HermesRestClient(credStore)
+            val gatewayClient = JsonRpcGatewayClient(
+                scope = scope,
+                credentialStore = credStore,
+                restClient = restClient,
+                appVersion = "2.2",
+            )
+            val serverId = "srv-cold-1"
+            db.serverDao().upsertServer(
+                ServerEntity(serverId = serverId, serverName = "homelab", deviceId = "dev-1", isActive = true)
+            )
+            store.upsertProfile(
+                ProfileEntity(serverId = serverId, name = "default", displayName = "Default", isDefault = true)
+            )
+            val now = System.currentTimeMillis()
+            store.upsertSession(
+                SessionEntity(
+                    serverId = serverId,
+                    profileName = "default",
+                    sessionId = "sess-target",
+                    storedSessionId = "sess-target",
+                    title = "Target Chat",
+                    startedAt = now,
+                    lastActiveAt = now,
+                )
+            )
+            draftStore.put(serverId, "default", "sess-target", "Existing unsent notes")
+
+            val vm = ViewModelProvider(
+                vmStore,
+                HermesShellViewModelFactory(
+                    store = store,
+                    credentialStore = credStore,
+                    restClient = restClient,
+                    gatewayClient = gatewayClient,
+                    settingsRepository = SettingsRepository(dataStore),
+                    draftStore = draftStore,
+                ),
+            )[HermesShellViewModel::class.java]
+
+            // Simulate cold-start MainActivity.onCreate calling applySharedDraft BEFORE Room emits servers.
+            assertNull(vm.uiState.value.activeServer)
+            vm.applySharedDraft(
+                SharedDraft(
+                    text = "https://example.com/article",
+                    attachments = emptyList(),
+                    targetSessionId = "sess-target",
+                    targetProfileName = "default",
+                    targetSessionTitle = "Target Chat",
+                )
+            )
+
+            repeat(30) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (vm.uiState.value.activeServer != null && vm.uiState.value.composerDraft.contains("https://example.com/article")) {
+                    return@repeat
+                }
+                delay(25L)
+            }
+
+            assertEquals("sess-target", vm.uiState.value.activeSessionId)
+            assertEquals(
+                "Existing unsent notes\n\nhttps://example.com/article",
+                vm.uiState.value.composerDraft,
+            )
+            assertEquals(
+                "Existing unsent notes\n\nhttps://example.com/article",
+                draftStore.get(serverId, "default", "sess-target"),
+            )
         } finally {
             vmStore.clear()
             db.close()
