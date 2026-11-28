@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.Close
@@ -294,6 +295,12 @@ fun InstrumentDeckShell(
     onSearchSkillHub: ((query: String) -> Unit)? = null,
     onInstallHubSkill: ((identifier: String) -> Unit)? = null,
     onRefreshHostLogs: (file: String, level: String) -> Unit = { _, _ -> },
+    onToggleSmartStart: (Boolean) -> Unit = {},
+    onChangeSmartStartInstruction: (String) -> Unit = {},
+    onToggleSmartReplies: (Boolean) -> Unit = {},
+    onInstallSmartRepliesPlugin: (() -> Unit)? = null,
+    onUseSmartReply: () -> Unit = {},
+    onDismissSmartReply: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -745,6 +752,15 @@ fun InstrumentDeckShell(
                                 profiles = state.profiles,
                                 lockedProfileName = state.lockedProfileName,
                                 onSetLockedProfile = onSetLockedProfile,
+                                smartStartEnabled = state.smartStartEnabled,
+                                smartStartInstruction = state.smartStartInstruction,
+                                onToggleSmartStart = onToggleSmartStart,
+                                onChangeSmartStartInstruction = onChangeSmartStartInstruction,
+                                smartRepliesEnabled = state.smartRepliesEnabled,
+                                smartRepliesPluginStatus = state.smartRepliesPluginStatus,
+                                smartRepliesStatusNote = state.smartRepliesStatusNote,
+                                onToggleSmartReplies = onToggleSmartReplies,
+                                onInstallSmartRepliesPlugin = onInstallSmartRepliesPlugin,
                                 modifier = contentModifier,
                             )
                         }
@@ -997,6 +1013,22 @@ fun InstrumentDeckShell(
                         activeToolName = runningTool?.toolName,
                         activeToolSummary = runningTool?.toolResultSummary ?: runningTool?.content,
                         onStopGenerating = onStopGenerating,
+                    )
+                }
+
+                // Smart Replies chip: shown only above an empty composer when idle and enabled.
+                val smartReply = state.smartReplySuggestion
+                if (smartReply != null &&
+                    state.smartRepliesEnabled &&
+                    isInChatTimeline &&
+                    !state.isGenerating &&
+                    state.composerDraft.isEmpty() &&
+                    state.dockState == LiveDockState.TEXT_COMPOSER
+                ) {
+                    SmartReplySuggestionChip(
+                        text = smartReply.text,
+                        onUse = onUseSmartReply,
+                        onDismiss = onDismissSmartReply,
                     )
                 }
 
@@ -1904,5 +1936,63 @@ private fun WorkspacePlaceholderDestination(
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+fun SmartReplySuggestionChip(
+    text: String,
+    onUse: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.4f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onUse)
+            .testTag("smart_reply_chip"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("smart_reply_dismiss_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Dismiss smart reply",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }

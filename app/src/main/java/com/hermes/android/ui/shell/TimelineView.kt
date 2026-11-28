@@ -322,8 +322,16 @@ fun InstrumentDeckTimeline(
     val hermesColors = LocalHermesColors.current
     var inspectedTool by remember { mutableStateOf<TimelineItemEntity?>(null) }
     var selectTextSheetBody by remember { mutableStateOf<String?>(null) }
+    val visibleItems = remember(items) {
+        items.filterNot { item ->
+            com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(
+                displayKind = item.displayKind,
+                content = item.content,
+            )
+        }
+    }
 
-    if (items.isEmpty()) {
+    if (visibleItems.isEmpty()) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -371,9 +379,9 @@ fun InstrumentDeckTimeline(
         return
     }
 
-    val grouped = remember(items, thinkingVerbosity, toolCallVerbosity, toolCallLayout) {
+    val grouped = remember(visibleItems, thinkingVerbosity, toolCallVerbosity, toolCallLayout) {
         groupTimelineItems(
-            items = items,
+            items = visibleItems,
             thinkingVerbosity = thinkingVerbosity,
             toolCallVerbosity = toolCallVerbosity,
             toolCallLayout = toolCallLayout,

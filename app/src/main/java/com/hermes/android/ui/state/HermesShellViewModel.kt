@@ -133,6 +133,8 @@ class HermesShellViewModel(
     private var completionJob: Job? = null
     private var outboundObserverJob: Job? = null
     private var diagnosticsJob: Job? = null
+    private var smartReplyPollJob: Job? = null
+    private val nextPromptPluginCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     // Tracks (profileName -> Set<sessionId>) currently subscribed via session.create / session.resume
     // on the active WS connection; cleared whenever the WS disconnects so re-attach runs on reconnect.
     private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
@@ -195,10 +197,17 @@ class HermesShellViewModel(
                     val engineChanged = current.voiceSetup.selectedEngine != settings.voiceEnginePreference
                     val profileChanged = current.voiceSetup.selectedVoiceProfile != settings.preferredVoiceProfile ||
                         current.preferredVoiceProfile != settings.preferredVoiceProfile
-                    if (!skinChanged && !engineChanged && !profileChanged) current
+                    val smartChanged = current.smartStartEnabled != settings.smartStartEnabled ||
+                        current.smartStartInstruction != settings.smartStartInstruction ||
+                        current.smartRepliesEnabled != settings.smartRepliesEnabled
+                    if (!skinChanged && !engineChanged && !profileChanged && !smartChanged) current
                     else current.copy(
                         activeSkin = resolvedSkin,
                         preferredVoiceProfile = settings.preferredVoiceProfile,
+                        smartStartEnabled = settings.smartStartEnabled,
+                        smartStartInstruction = settings.smartStartInstruction,
+                        smartRepliesEnabled = settings.smartRepliesEnabled,
+                        smartReplySuggestion = if (settings.smartRepliesEnabled) current.smartReplySuggestion else null,
                         voiceSetup = current.voiceSetup.copy(
                             selectedEngine = settings.voiceEnginePreference,
                             selectedVoiceProfile = settings.preferredVoiceProfile,
@@ -372,6 +381,10 @@ class HermesShellViewModel(
                         val title = sessionMatch?.title?.takeIf { it.isNotBlank() } ?: "Hermes"
                         onBackgroundReplyArrived?.invoke(profile, sid, title, preview.take(280))
                     }
+                }
+                val completedSid = event.meta.sessionId.takeIf { it.isNotBlank() } ?: _uiState.value.activeSessionId
+                if (!completedSid.isNullOrBlank() && completedSid == _uiState.value.activeSessionId) {
+                    scheduleSmartReplyPoll(completedSid, afterTurnEnded = true)
                 }
             }
             else -> Unit
@@ -1245,7 +1258,15 @@ class HermesShellViewModel(
                 return resumed.sessionId
             }
         }
-        val created = gatewayClient.createSession(profile = profileName, title = titleHint.take(48))
+        val seedMessages = com.hermes.android.protocol.model.SmartStartSeedBuilder.buildSeedMessages(
+            enabled = _uiState.value.smartStartEnabled,
+            instruction = _uiState.value.smartStartInstruction,
+        )
+        val created = gatewayClient.createSession(
+            profile = profileName,
+            title = titleHint.take(48),
+            seedMessages = seedMessages,
+        )
         profileSet.add(created.sessionId)
         val now = System.currentTimeMillis()
         store.upsertSession(
@@ -1273,6 +1294,7 @@ class HermesShellViewModel(
             return
         }
         if (!sendInFlight.compareAndSet(false, true)) return
+        clearSmartReplySuggestion()
         if (text.startsWith("/")) {
             slashUsageStore?.recordUse(text)
         }
@@ -1631,6 +1653,7 @@ class HermesShellViewModel(
         timelineJob = null
         outboundObserverJob?.cancel()
         outboundObserverJob = null
+        clearSmartReplySuggestion()
         _uiState.update {
             it.copy(
                 activeSessionId = null,
@@ -2128,6 +2151,7 @@ class HermesShellViewModel(
         }
         observeTimelineFor(SessionKey(serverId, profileName, sessionId))
         hydrateServerSessionHistoryIfConnected(serverId, profileName, sessionId)
+        scheduleSmartReplyPoll(sessionId, afterTurnEnded = false)
     }
 
     /**
@@ -2219,6 +2243,9 @@ class HermesShellViewModel(
             if (resolvedBotId != null) {
                 observeTimelineFor(SessionKey(serverId, profile.name, resolvedBotId))
                 hydrateServerSessionHistoryIfConnected(serverId, profile.name, resolvedBotId)
+                scheduleSmartReplyPoll(resolvedBotId, afterTurnEnded = false)
+            } else {
+                clearSmartReplySuggestion()
             }
             refreshRecentSessionsForActiveProfile()
             refreshActiveModelInfo()
@@ -3185,6 +3212,7 @@ class HermesShellViewModel(
             WorkspaceDestination.CONNECTORS -> refreshConnectorsAndWebhooks()
             WorkspaceDestination.ANALYTICS -> refreshAnalytics()
             WorkspaceDestination.LOGS -> refreshHostLogs()
+            WorkspaceDestination.SETTINGS -> refreshSmartRepliesPluginStatus()
             else -> Unit
         }
     }
@@ -4035,6 +4063,9 @@ class HermesShellViewModel(
         if (serverId != null && !resolvedSessionId.isNullOrBlank()) {
             observeTimelineFor(SessionKey(serverId, targetProfile, resolvedSessionId))
             hydrateServerSessionHistoryIfConnected(serverId, targetProfile, resolvedSessionId)
+            scheduleSmartReplyPoll(resolvedSessionId, afterTurnEnded = false)
+        } else {
+            clearSmartReplySuggestion()
         }
     }
 
@@ -4548,6 +4579,264 @@ class HermesShellViewModel(
                 },
                 allowInsecureLan = allowLan,
             )
+        }
+    }
+
+    fun setSmartStartEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(smartStartEnabled = enabled) }
+        viewModelScope.launch { settingsRepository.setSmartStartEnabled(enabled) }
+    }
+
+    fun setSmartStartInstruction(instruction: String) {
+        _uiState.update { it.copy(smartStartInstruction = instruction) }
+        viewModelScope.launch { settingsRepository.setSmartStartInstruction(instruction) }
+    }
+
+    fun setSmartRepliesEnabled(enabled: Boolean) {
+        _uiState.update { cur ->
+            cur.copy(
+                smartRepliesEnabled = enabled,
+                smartReplySuggestion = if (enabled) cur.smartReplySuggestion else null,
+            )
+        }
+        viewModelScope.launch { settingsRepository.setSmartRepliesEnabled(enabled) }
+        if (!enabled) {
+            smartReplyPollJob?.cancel()
+            smartReplyPollJob = null
+        } else {
+            refreshSmartRepliesPluginStatus()
+            _uiState.value.activeSessionId?.takeIf { !it.startsWith("local-") }?.let { sid ->
+                scheduleSmartReplyPoll(sid, afterTurnEnded = false)
+            }
+        }
+    }
+
+    fun useSmartReply() {
+        val suggestion = _uiState.value.smartReplySuggestion ?: return
+        _uiState.update { cur ->
+            cur.copy(
+                composerDraft = suggestion.text,
+                smartReplySuggestion = null,
+            )
+        }
+        dismissSmartReplyOnGateway(suggestion.sessionId)
+    }
+
+    fun dismissSmartReply() {
+        val suggestion = _uiState.value.smartReplySuggestion ?: return
+        _uiState.update { it.copy(smartReplySuggestion = null) }
+        dismissSmartReplyOnGateway(suggestion.sessionId)
+    }
+
+    private fun clearSmartReplySuggestion() {
+        smartReplyPollJob?.cancel()
+        smartReplyPollJob = null
+        if (_uiState.value.smartReplySuggestion != null) {
+            _uiState.update { it.copy(smartReplySuggestion = null) }
+        }
+    }
+
+    private fun dismissSmartReplyOnGateway(sessionId: String) {
+        if (sessionId.startsWith("local-")) return
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.dismissNextPromptSuggestion(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    sessionId = sessionId,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }
+        }
+    }
+
+    private fun scheduleSmartReplyPoll(sessionId: String, afterTurnEnded: Boolean) {
+        smartReplyPollJob?.cancel()
+        _uiState.update { cur ->
+            if (cur.smartReplySuggestion?.sessionId == sessionId && cur.smartRepliesEnabled && !afterTurnEnded) {
+                cur
+            } else {
+                cur.copy(smartReplySuggestion = null)
+            }
+        }
+        val state = _uiState.value
+        if (!state.smartRepliesEnabled || sessionId.startsWith("local-")) return
+        if (state.connectionState !is ConnectionState.Connected) return
+
+        smartReplyPollJob = viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val cacheKey = "${ctx.serverId}:${ctx.profile}"
+            val nowMs = System.currentTimeMillis()
+            val cached = nextPromptPluginCache[cacheKey]
+            val pluginAvailable = if (cached != null && nowMs - cached.second < if (cached.first) 300_000L else 30_000L) {
+                cached.first
+            } else {
+                val installed = runCatching {
+                    val hub = restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                    (hub.plugins + hub.agentPlugins + hub.orphanDashboardPlugins)
+                        .any { it.name.equals(HermesRestClient.NEXT_PROMPT_PLUGIN_NAME, ignoreCase = true) && it.enabled != false }
+                }.getOrDefault(false)
+                nextPromptPluginCache[cacheKey] = installed to nowMs
+                installed
+            }
+            if (!pluginAvailable) {
+                _uiState.update {
+                    if (it.smartRepliesPluginStatus == SmartRepliesPluginStatus.UNKNOWN) {
+                        it.copy(smartRepliesPluginStatus = SmartRepliesPluginStatus.NOT_INSTALLED)
+                    } else it
+                }
+                return@launch
+            }
+
+            val waits = if (afterTurnEnded) {
+                List(12) { 1_000L } + List(12) { 4_000L }
+            } else {
+                listOf(0L)
+            }
+            for (waitMs in waits) {
+                if (waitMs > 0L) delay(waitMs)
+                val cur = _uiState.value
+                if (!cur.smartRepliesEnabled || cur.activeSessionId != sessionId || cur.isGenerating) return@launch
+                val outcome = runCatching {
+                    restClient.getNextPromptSuggestion(
+                        serverId = ctx.serverId,
+                        endpoint = ctx.endpoint,
+                        sessionId = sessionId,
+                        profile = ctx.profile,
+                        allowInsecureLan = ctx.allowInsecureLan,
+                    )
+                }
+                val err = outcome.exceptionOrNull()
+                if (err is RestApiException && err.statusCode == 404) {
+                    nextPromptPluginCache[cacheKey] = false to System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            smartRepliesPluginStatus = SmartRepliesPluginStatus.NEEDS_RESTART,
+                            smartRepliesStatusNote = "Next Prompt plugin is installed; restart Hermes gateway to activate its route.",
+                        )
+                    }
+                    return@launch
+                }
+                val resp = outcome.getOrNull() ?: continue
+                val text = resp.suggestion?.text?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    _uiState.update { st ->
+                        if (st.smartRepliesEnabled && st.activeSessionId == sessionId && !st.isGenerating) {
+                            st.copy(
+                                smartReplySuggestion = SmartReplySuggestion(sessionId = sessionId, text = text),
+                                smartRepliesPluginStatus = SmartRepliesPluginStatus.READY,
+                            )
+                        } else st
+                    }
+                    return@launch
+                }
+                if (resp.error != null) return@launch
+            }
+        }
+    }
+
+    fun refreshSmartRepliesPluginStatus() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            val cacheKey = "${ctx.serverId}:${ctx.profile}"
+            val listed = runCatching {
+                val hub = restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                (hub.plugins + hub.agentPlugins + hub.orphanDashboardPlugins)
+                    .any { it.name.equals(HermesRestClient.NEXT_PROMPT_PLUGIN_NAME, ignoreCase = true) && it.enabled != false }
+            }.getOrNull()
+            if (listed == null) {
+                _uiState.update {
+                    it.copy(
+                        smartRepliesPluginStatus = SmartRepliesPluginStatus.UNKNOWN,
+                        smartRepliesStatusNote = null,
+                    )
+                }
+                return@launch
+            }
+            if (!listed) {
+                nextPromptPluginCache[cacheKey] = false to System.currentTimeMillis()
+                _uiState.update {
+                    it.copy(
+                        smartRepliesPluginStatus = SmartRepliesPluginStatus.NOT_INSTALLED,
+                        smartRepliesStatusNote = "Requires the community Next Prompt plugin on your Hermes host.",
+                    )
+                }
+                return@launch
+            }
+            val probeErr = runCatching {
+                restClient.getNextPromptSuggestion(ctx.serverId, ctx.endpoint, "", ctx.profile, ctx.allowInsecureLan)
+            }.exceptionOrNull()
+            val needsRestart = probeErr is RestApiException && probeErr.statusCode == 404
+            nextPromptPluginCache[cacheKey] = (!needsRestart) to System.currentTimeMillis()
+            _uiState.update {
+                it.copy(
+                    smartRepliesPluginStatus = if (needsRestart) SmartRepliesPluginStatus.NEEDS_RESTART else SmartRepliesPluginStatus.READY,
+                    smartRepliesStatusNote = if (needsRestart) {
+                        "Plugin installed — restart Hermes gateway to activate Smart Replies."
+                    } else {
+                        "Next Prompt plugin active on this host."
+                    },
+                )
+            }
+        }
+    }
+
+    fun installSmartRepliesPlugin() {
+        if (_uiState.value.smartRepliesPluginStatus == SmartRepliesPluginStatus.INSTALLING) return
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update {
+                it.copy(
+                    smartRepliesPluginStatus = SmartRepliesPluginStatus.INSTALLING,
+                    smartRepliesStatusNote = "Installing Next Prompt plugin on Hermes host…",
+                )
+            }
+            val toggled = runCatching {
+                val reply = gatewayClient.managePlugin(
+                    com.hermes.android.protocol.model.PluginsManageParams(
+                        action = "toggle",
+                        name = HermesRestClient.NEXT_PROMPT_PLUGIN_NAME,
+                        enable = true,
+                        profile = ctx.profile,
+                    )
+                )
+                ((reply as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true
+            }.getOrDefault(false)
+
+            var installedOk = toggled && runCatching {
+                restClient.rescanDashboardPlugins(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                val hub = restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                (hub.plugins + hub.agentPlugins + hub.orphanDashboardPlugins)
+                    .any { it.name.equals(HermesRestClient.NEXT_PROMPT_PLUGIN_NAME, ignoreCase = true) && it.enabled != false }
+            }.getOrDefault(false)
+
+            if (!installedOk) {
+                val installResult = runCatching {
+                    gatewayClient.managePlugin(
+                        com.hermes.android.protocol.model.PluginsManageParams(
+                            action = "install",
+                            identifier = HermesRestClient.NEXT_PROMPT_PLUGIN_REPO,
+                            ref = HermesRestClient.NEXT_PROMPT_PLUGIN_REF,
+                            enable = true,
+                            profile = ctx.profile,
+                        )
+                    )
+                    restClient.rescanDashboardPlugins(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                }
+                if (installResult.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            smartRepliesPluginStatus = SmartRepliesPluginStatus.NOT_INSTALLED,
+                            smartRepliesStatusNote = "Install failed: ${installResult.exceptionOrNull()?.message.orEmpty().take(90)}",
+                        )
+                    }
+                    return@launch
+                }
+            }
+            nextPromptPluginCache.clear()
+            refreshSmartRepliesPluginStatus()
         }
     }
 

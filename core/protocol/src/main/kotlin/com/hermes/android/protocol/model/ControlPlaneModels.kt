@@ -238,6 +238,36 @@ data class HostLogsResponse(
         get() = lines ?: logs ?: emptyList()
 }
 
+// ── Smart Replies (/api/plugins/next-prompt/*) ──────────────────────────────
+
+@Serializable
+data class NextPromptSuggestion(
+    val text: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    val timestamp: Double = 0.0,
+)
+
+@Serializable
+data class NextPromptFailure(
+    val kind: String = "other",
+)
+
+@Serializable
+data class NextPromptStateResponse(
+    val suggestion: NextPromptSuggestion? = null,
+    val error: NextPromptFailure? = null,
+)
+
+@Serializable
+data class PluginsManageParams(
+    val action: String,
+    val name: String? = null,
+    val identifier: String? = null,
+    val ref: String? = null,
+    val enable: Boolean? = null,
+    val profile: String? = null,
+)
+
 @Serializable
 data class SkillSummary(
     val name: String,

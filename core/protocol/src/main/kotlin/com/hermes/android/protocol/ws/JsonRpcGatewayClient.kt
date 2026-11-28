@@ -456,12 +456,28 @@ class JsonRpcGatewayClient(
         )
     }
 
-    suspend fun createSession(profile: String? = null, title: String? = null): SessionSnapshotResult =
+    suspend fun createSession(
+        profile: String? = null,
+        title: String? = null,
+        seedMessages: List<com.hermes.android.protocol.model.SessionSeedMessage>? = null,
+    ): SessionSnapshotResult =
         request(
             "session.create",
             SessionCreateParams.serializer(),
-            SessionCreateParams(profile = profile, title = title),
+            SessionCreateParams(profile = profile, title = title, messages = seedMessages),
             SessionSnapshotResult.serializer(),
+        )
+
+    suspend fun managePlugin(
+        params: com.hermes.android.protocol.model.PluginsManageParams,
+        timeoutMs: Long = 180_000L,
+    ): kotlinx.serialization.json.JsonElement =
+        request(
+            method = "plugins.manage",
+            paramsSerializer = com.hermes.android.protocol.model.PluginsManageParams.serializer(),
+            params = params,
+            resultSerializer = kotlinx.serialization.json.JsonElement.serializer(),
+            timeoutMs = timeoutMs,
         )
 
     suspend fun resumeSession(sessionId: String, profile: String? = null, omitMessages: Boolean? = true): SessionSnapshotResult =

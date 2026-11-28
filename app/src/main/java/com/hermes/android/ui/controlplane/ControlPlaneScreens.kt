@@ -1755,6 +1755,15 @@ fun SearchableSettingsScreen(
     profiles: List<com.hermes.android.database.entity.ProfileEntity> = emptyList(),
     lockedProfileName: String? = null,
     onSetLockedProfile: (String?) -> Unit = {},
+    smartStartEnabled: Boolean = false,
+    smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
+    onToggleSmartStart: (Boolean) -> Unit = {},
+    onChangeSmartStartInstruction: (String) -> Unit = {},
+    smartRepliesEnabled: Boolean = true,
+    smartRepliesPluginStatus: com.hermes.android.ui.state.SmartRepliesPluginStatus = com.hermes.android.ui.state.SmartRepliesPluginStatus.UNKNOWN,
+    smartRepliesStatusNote: String? = null,
+    onToggleSmartReplies: (Boolean) -> Unit = {},
+    onInstallSmartRepliesPlugin: (() -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -1778,6 +1787,7 @@ fun SearchableSettingsScreen(
     val showChatDisplay = selectedCategory == SettingsCategory.CHAT || (searching && listOf(
         "chat", "thinking", "reasoning", "tool", "tools", "verbose", "verbosity",
         "collapse", "collapsed", "lines", "individual", "markdown", "display",
+        "smart", "start", "instruction", "reply", "replies", "suggest", "suggested", "next", "prompt",
     ).any { it.contains(q) || q.contains(it) })
     val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || (searching && listOf(
         "theme", "skin", "dark", "light", "wallpaper", "color", "appearance",
@@ -2078,6 +2088,176 @@ fun SearchableSettingsScreen(
                                                 Text(opt.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "smart_start_settings") {
+                    var instructionDraft by remember(smartStartInstruction) { mutableStateOf(smartStartInstruction) }
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_smart_start_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "SMART START",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Smart Start",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Automatically sends a hidden standing instruction at the start of every new chat so Hermes tailors replies for your phone.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = smartStartEnabled,
+                                    onCheckedChange = onToggleSmartStart,
+                                    modifier = Modifier.testTag("settings_smart_start_toggle"),
+                                )
+                            }
+                            if (smartStartEnabled) {
+                                OutlinedTextField(
+                                    value = instructionDraft,
+                                    onValueChange = { next ->
+                                        instructionDraft = next
+                                        onChangeSmartStartInstruction(next)
+                                    },
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    label = { Text("Standing instruction") },
+                                    placeholder = { Text(com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_smart_start_input"),
+                                )
+                                val presets = listOf(
+                                    "Concise for phone" to "I'm on my phone: keep replies concise and easy to scan.",
+                                    "Direct & brief" to "Be direct, skip preamble, and lead with the answer.",
+                                    "Bullets & action" to "Prefer short bullet points and clear next steps.",
+                                )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    presets.forEach { (label, prompt) ->
+                                        FilterChip(
+                                            selected = instructionDraft.trim() == prompt,
+                                            onClick = {
+                                                instructionDraft = prompt
+                                                onChangeSmartStartInstruction(prompt)
+                                            },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("settings_smart_start_preset_${label.lowercase().replace(' ', '_')}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "smart_replies_settings") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_smart_replies_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "SMART REPLIES",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Smart Replies",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Suggests a likely follow-up reply as a chip above an empty composer after Hermes responds. Tap to fill without auto-sending.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = smartRepliesEnabled,
+                                    onCheckedChange = onToggleSmartReplies,
+                                    modifier = Modifier.testTag("settings_smart_replies_toggle"),
+                                )
+                            }
+                            if (smartRepliesEnabled) {
+                                val statusLine = smartRepliesStatusNote ?: when (smartRepliesPluginStatus) {
+                                    com.hermes.android.ui.state.SmartRepliesPluginStatus.READY ->
+                                        "Next Prompt plugin is active on your Hermes host."
+                                    com.hermes.android.ui.state.SmartRepliesPluginStatus.NOT_INSTALLED ->
+                                        "Requires the Next Prompt plugin on your Hermes host."
+                                    com.hermes.android.ui.state.SmartRepliesPluginStatus.INSTALLING ->
+                                        "Installing Next Prompt plugin on your Hermes host…"
+                                    com.hermes.android.ui.state.SmartRepliesPluginStatus.NEEDS_RESTART ->
+                                        "Plugin installed — restart your Hermes gateway to activate Smart Replies."
+                                    com.hermes.android.ui.state.SmartRepliesPluginStatus.UNKNOWN ->
+                                        "Uses the Hermes Next Prompt plugin when installed on your host."
+                                }
+                                Text(
+                                    text = statusLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (smartRepliesPluginStatus == com.hermes.android.ui.state.SmartRepliesPluginStatus.READY) {
+                                        cs.primary
+                                    } else {
+                                        cs.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.testTag("settings_smart_replies_status"),
+                                )
+                                if (smartRepliesPluginStatus == com.hermes.android.ui.state.SmartRepliesPluginStatus.NOT_INSTALLED &&
+                                    onInstallSmartRepliesPlugin != null
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onInstallSmartRepliesPlugin,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 44.dp)
+                                            .testTag("settings_smart_replies_install_button"),
+                                    ) {
+                                        Text("Install Next Prompt Plugin")
                                     }
                                 }
                             }

@@ -62,6 +62,9 @@ class SettingsRepository(
         private val CHAT_THINKING_VERBOSITY = stringPreferencesKey("chat_thinking_verbosity")
         private val CHAT_TOOL_VERBOSITY = stringPreferencesKey("chat_tool_verbosity")
         private val CHAT_TOOL_LAYOUT = stringPreferencesKey("chat_tool_layout")
+        private val SMART_START_ENABLED = booleanPreferencesKey("smart_start_enabled")
+        private val SMART_START_INSTRUCTION = stringPreferencesKey("smart_start_instruction")
+        private val SMART_REPLIES_ENABLED = booleanPreferencesKey("smart_replies_enabled")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -104,6 +107,10 @@ class SettingsRepository(
             toolCallLayout = prefs[CHAT_TOOL_LAYOUT]?.let { raw ->
                 runCatching { ToolCallLayout.valueOf(raw) }.getOrNull()
             } ?: ToolCallLayout.COLLAPSED_GROUP,
+            smartStartEnabled = prefs[SMART_START_ENABLED] ?: false,
+            smartStartInstruction = prefs[SMART_START_INSTRUCTION]
+                ?: com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
+            smartRepliesEnabled = prefs[SMART_REPLIES_ENABLED] ?: true,
         )
     }
 
@@ -187,6 +194,18 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[CHAT_TOOL_LAYOUT] = layout.name }
     }
 
+    suspend fun setSmartStartEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[SMART_START_ENABLED] = enabled }
+    }
+
+    suspend fun setSmartStartInstruction(instruction: String) {
+        dataStore.edit { prefs -> prefs[SMART_START_INSTRUCTION] = instruction }
+    }
+
+    suspend fun setSmartRepliesEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[SMART_REPLIES_ENABLED] = enabled }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -212,5 +231,8 @@ class SettingsRepository(
         val thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
         val toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
         val toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+        val smartStartEnabled: Boolean = false,
+        val smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
+        val smartRepliesEnabled: Boolean = true,
     )
 }

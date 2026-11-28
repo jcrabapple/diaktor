@@ -560,6 +560,12 @@ class MainActivity : ComponentActivity() {
                     onSearchSkillHub = shellViewModel::searchSkillsHub,
                     onInstallHubSkill = shellViewModel::installHubSkill,
                     onRefreshHostLogs = shellViewModel::refreshHostLogs,
+                    onToggleSmartStart = shellViewModel::setSmartStartEnabled,
+                    onChangeSmartStartInstruction = shellViewModel::setSmartStartInstruction,
+                    onToggleSmartReplies = shellViewModel::setSmartRepliesEnabled,
+                    onInstallSmartRepliesPlugin = shellViewModel::installSmartRepliesPlugin,
+                    onUseSmartReply = shellViewModel::useSmartReply,
+                    onDismissSmartReply = shellViewModel::dismissSmartReply,
                 )
                 }
             }

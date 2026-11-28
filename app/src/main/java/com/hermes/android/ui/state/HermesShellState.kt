@@ -105,6 +105,19 @@ data class PendingMessageEntry(
     val createdAt: Long = 0L,
 )
 
+data class SmartReplySuggestion(
+    val sessionId: String,
+    val text: String,
+)
+
+enum class SmartRepliesPluginStatus {
+    UNKNOWN,
+    READY,
+    NOT_INSTALLED,
+    INSTALLING,
+    NEEDS_RESTART,
+}
+
 /**
  * Held above tablet collapse conditionals so hiding the Right Context Pane never cancels or loses
  * streaming subagent/terminal/artifact state (`docs/DESIGN.md` §5.2).
@@ -162,6 +175,12 @@ data class HermesShellUiState(
     val draftSessionIds: Set<String> = emptySet(),
     val outboundStatusBySubmissionId: Map<String, String> = emptyMap(),
     val pendingSessionMessages: List<PendingMessageEntry> = emptyList(),
+    val smartStartEnabled: Boolean = false,
+    val smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
+    val smartRepliesEnabled: Boolean = true,
+    val smartReplySuggestion: SmartReplySuggestion? = null,
+    val smartRepliesPluginStatus: SmartRepliesPluginStatus = SmartRepliesPluginStatus.UNKNOWN,
+    val smartRepliesStatusNote: String? = null,
     val pendingLaneARequests: List<PendingServerRequestEntity> = emptyList(),
     val activeLaneBPrompt: GatewaySessionCoordinator.VolatileLaneBPrompt? = null,
     val activeWorkspaceDestination: WorkspaceDestination? = null,

@@ -312,10 +312,49 @@ object PromptSubmitResultSerializer : KSerializer<PromptSubmitResult> {
 }
 
 @Serializable
+data class SessionSeedMessage(
+    val role: String,
+    val content: String,
+    @SerialName("display_kind") val displayKind: String? = null,
+)
+
+@Serializable
 data class SessionCreateParams(
     val profile: String? = null,
     val title: String? = null,
+    val messages: List<SessionSeedMessage>? = null,
 )
+
+/**
+ * Formats Diaktor's Smart Start standing instruction as a hidden seed row (`display_kind: "hidden"`)
+ * for `session.create`, so Hermes follows it for the whole chat while no client displays it.
+ */
+object SmartStartSeedBuilder {
+    const val DEFAULT_INSTRUCTION = "I'm on my phone: keep replies concise and easy to scan."
+    const val PREFACE =
+        "[A standing instruction the user set in Diaktor, the app they are chatting from, for every new chat. " +
+            "Follow it for the whole conversation; don't reply to it.]"
+
+    fun buildSeedMessages(enabled: Boolean, instruction: String?): List<SessionSeedMessage>? {
+        if (!enabled) return null
+        val clean = instruction?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        return listOf(
+            SessionSeedMessage(
+                role = "user",
+                content = "$PREFACE\n\n$clean",
+                displayKind = "hidden",
+            )
+        )
+    }
+
+    fun isHiddenSeedContent(displayKind: String?, content: String?): Boolean {
+        if (displayKind.equals("hidden", ignoreCase = true)) return true
+        val c = content?.trimStart().orEmpty()
+        return c.startsWith(PREFACE) ||
+            c.startsWith("[A standing instruction the user set in ")
+    }
+}
 
 @Serializable
 data class SessionResumeParams(

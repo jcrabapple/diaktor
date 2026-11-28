@@ -15,6 +15,7 @@ import com.hermes.android.protocol.model.CreateCronJobRequest
 import com.hermes.android.protocol.model.CronActionResponse
 import com.hermes.android.protocol.model.CronJobSummary
 import com.hermes.android.protocol.model.HostLogsResponse
+import com.hermes.android.protocol.model.NextPromptStateResponse
 import com.hermes.android.protocol.model.SaveSkillContentRequest
 import com.hermes.android.protocol.model.SkillHubActionResponse
 import com.hermes.android.protocol.model.SkillHubInstallRequest
@@ -1234,6 +1235,58 @@ class HermesRestClient(
             .getOrElse { HostLogsResponse(lines = raw.lines().filter { l -> l.isNotBlank() }) }
     }
 
+    suspend fun getNextPromptSuggestion(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): NextPromptStateResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/plugins/$NEXT_PROMPT_PLUGIN_NAME/suggestion",
+        query = buildList {
+            add("session_id" to sessionId)
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(NextPromptStateResponse.serializer(), it) }
+
+    suspend fun dismissNextPromptSuggestion(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/plugins/$NEXT_PROMPT_PLUGIN_NAME/dismiss",
+            query = buildList {
+                add("session_id" to sessionId)
+                if (!profile.isNullOrBlank()) add("profile" to profile)
+            },
+            jsonBody = null,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun rescanDashboardPlugins(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/dashboard/plugins/rescan",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
     suspend fun toggleSkill(
         serverId: String,
         endpoint: EndpointDescriptor,
@@ -2054,6 +2107,9 @@ class HermesRestClient(
 
     companion object {
         const val DEFAULT_PAIR_LOCKOUT_SECONDS = 900
+        const val NEXT_PROMPT_PLUGIN_NAME = "next-prompt"
+        const val NEXT_PROMPT_PLUGIN_REPO = "https://github.com/soymarketing/hermes-plugin-next-prompt"
+        const val NEXT_PROMPT_PLUGIN_REF = "c200200d6678dc6b093bab03c2e00a4f5a5043ed"
         private val SAFE_DEVICE_ID_RE = Regex("""^dev_[0-9a-f]{12}$""")
     }
 }
