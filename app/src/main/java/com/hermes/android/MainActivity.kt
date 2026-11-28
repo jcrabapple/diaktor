@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onInterruptSpeaking = { app.voiceSessionController.interruptSpeaking() },
+                    onSendVoiceNow = { app.voiceSessionController.sendCurrentUtteranceNow() },
                     onBeginPushToTalk = { app.voiceSessionController.beginPushToTalk() },
                     onEndPushToTalk = { app.voiceSessionController.endPushToTalk() },
                     onSelectVoiceInputMode = { mode ->

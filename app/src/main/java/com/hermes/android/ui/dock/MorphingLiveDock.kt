@@ -46,6 +46,8 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.ClosedCaptionDisabled
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -63,6 +65,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -73,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -81,11 +85,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoicePhase
@@ -101,6 +105,7 @@ import com.hermes.android.ui.theme.LocalReducedMotion
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 
 /**
@@ -391,7 +396,9 @@ private fun TextReadyComposerDock(
                     }
                 }
 
-                // Interactive Model & Thinking selector pill (gets full available middle width)
+                // Interactive Model & Thinking selector pill — compacts to sparkle icon when mid-turn
+                // Queue + Steer controls are active so narrow 320-360dp phones never crowd.
+                val compactModelPill = isGenerating && draft.isNotBlank()
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
@@ -416,29 +423,34 @@ private fun TextReadyComposerDock(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(
+                                    horizontal = if (compactModelPill) 10.dp else 11.dp,
+                                    vertical = 7.dp,
+                                ),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.AutoAwesome,
-                                    contentDescription = null,
+                                    contentDescription = if (compactModelPill) "Model: $modelPillText" else null,
                                     tint = cs.primary,
                                     modifier = Modifier.size(14.dp),
                                 )
-                                Text(
-                                    text = modelPillText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (onOpenModelPicker != null) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                                        contentDescription = "Choose model and thinking level",
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
+                                if (!compactModelPill) {
+                                    Text(
+                                        text = modelPillText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    if (onOpenModelPicker != null) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                                            contentDescription = "Choose model and thinking level",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -722,13 +734,13 @@ private fun ActiveLiveMiniDock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                // No liveRegion during active open-mic voice so TalkBack never speaks into the mic.
                 Text(
                     text = caption,
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -769,6 +781,19 @@ private fun ActiveLiveMiniDock(
     }
 }
 
+@Composable
+private fun KeepScreenAwake(on: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, on) {
+        if (!on) return@DisposableEffect onDispose {}
+        val prior = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose {
+            view.keepScreenOn = prior
+        }
+    }
+}
+
 /**
  * State 3: Always dark-first Full-Screen Voice Stage (`docs/DESIGN.md` §6.3).
  * Primary transport controls enforce `>= 56.dp` (Mute `72.dp`) for eyes-free / vehicle safety.
@@ -787,6 +812,7 @@ fun FullScreenVoiceStage(
     onEndVoice: () -> Unit,
     onSwitchToType: () -> Unit,
     onInterruptSpeaking: () -> Unit = {},
+    onSendVoiceNow: () -> Unit = {},
     onBeginPushToTalk: () -> Unit = {},
     onEndPushToTalk: () -> Unit = {},
     onSelectInputMode: (VoiceInputMode) -> Unit = {},
@@ -798,7 +824,10 @@ fun FullScreenVoiceStage(
     val cs = MaterialTheme.colorScheme
     val reducedMotion = LocalReducedMotion.current
 
+    KeepScreenAwake(voiceState.isActive)
+
     var routeMenuOpen by remember { mutableStateOf(false) }
+    var captionsVisible by remember { mutableStateOf(true) }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(voiceState.startedAtMs) {
@@ -909,6 +938,19 @@ fun FullScreenVoiceStage(
                     }
                 }
 
+                IconButton(
+                    onClick = { captionsVisible = !captionsVisible },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("voice_stage_captions_toggle"),
+                ) {
+                    Icon(
+                        imageVector = if (captionsVisible) Icons.Outlined.ClosedCaption else Icons.Outlined.ClosedCaptionDisabled,
+                        contentDescription = if (captionsVisible) "Hide captions" else "Show captions",
+                        tint = if (captionsVisible) stageInk else stageMuted,
+                    )
+                }
+
                 Text(
                     text = elapsedText,
                     style = MaterialTheme.typography.labelMedium,
@@ -1012,7 +1054,7 @@ fun FullScreenVoiceStage(
                             .testTag("voice_stage_interactive_ring"),
                     ) {
                         SpatialVoiceRing(
-                            amplitude = if (reducedMotion) 0f else activeAmplitude,
+                            amplitude = if (reducedMotion) 0f else sqrt((activeAmplitude * 4f).coerceIn(0f, 1f)),
                             phase = voiceState.phase,
                             isActive = !voiceState.isMuted && voiceState.phase != VoicePhase.IDLE,
                             reducedMotion = reducedMotion,
@@ -1029,35 +1071,66 @@ fun FullScreenVoiceStage(
                                 },
                         )
                     }
+                    val showSendNow = voiceState.chainedMode &&
+                        !isPttMode &&
+                        voiceState.phase == VoicePhase.LISTENING &&
+                        voiceState.userSpeakingNow
                     val ringHint = when {
                         isPttMode && voiceState.isPushToTalkPressed -> "Speaking… release to send"
                         isPttMode -> "Hold orb to speak"
                         canTapInterrupt -> "Tap orb to interrupt"
+                        showSendNow -> "Hearing you…"
+                        voiceState.chainedMode && voiceState.phase == VoicePhase.LISTENING && !voiceState.isMuted ->
+                            "Just talk · say \"stop\" to end"
                         else -> null
                     }
-                    if (ringHint != null) {
-                        Surface(
-                            color = if (canTapInterrupt && !isPttMode) {
-                                hermesColors.ok.copy(alpha = 0.16f)
-                            } else {
-                                hermesColors.voiceStageSurface
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (canTapInterrupt && !isPttMode) hermesColors.ok.copy(alpha = 0.5f) else stageMuted.copy(alpha = 0.35f),
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .then(if (canTapInterrupt && !isPttMode) Modifier.clickable(onClick = onInterruptSpeaking) else Modifier)
-                                .testTag("voice_stage_ring_hint"),
+                    if (ringHint != null || showSendNow) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = ringHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = stageInk,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            )
+                            if (ringHint != null) {
+                                Surface(
+                                    color = if (canTapInterrupt && !isPttMode) {
+                                        hermesColors.ok.copy(alpha = 0.16f)
+                                    } else {
+                                        hermesColors.voiceStageSurface
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (canTapInterrupt && !isPttMode) hermesColors.ok.copy(alpha = 0.5f) else stageMuted.copy(alpha = 0.35f),
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .then(if (canTapInterrupt && !isPttMode) Modifier.clickable(onClick = onInterruptSpeaking) else Modifier)
+                                        .testTag("voice_stage_ring_hint"),
+                                ) {
+                                    Text(
+                                        text = ringHint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = stageInk,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                            if (showSendNow) {
+                                Surface(
+                                    color = hermesColors.voiceStagePrimary,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(onClick = onSendVoiceNow)
+                                        .testTag("voice_stage_send_now_button"),
+                                ) {
+                                    Text(
+                                        text = "Send now",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color(0xFF0B0D12),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1065,45 +1138,80 @@ fun FullScreenVoiceStage(
 
             Spacer(Modifier.height(16.dp))
 
-            // 4. Dual Live Captions
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
-            ) {
-                if (voiceState.userCaption.isNotBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(hermesColors.voiceStageSurface, MaterialTheme.shapes.medium)
-                            .padding(12.dp),
-                    ) {
-                        Text("YOU", style = MaterialTheme.typography.labelSmall, color = stageMuted)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = voiceState.userCaption,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = stageMuted,
-                        )
-                    }
-                }
-
-                Text(
-                    text = voiceState.assistantCaption.ifBlank {
-                        when {
-                            voiceState.isMuted -> "Microphone muted"
-                            voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.CONNECTING -> "Connecting…"
-                            else -> "Listening…"
-                        }
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = stageInk,
+            // 4. Dual Live Captions (toggleable; bottom-anchored so newest words never clip;
+            // no liveRegion during open-mic listening so TalkBack never talks into the mic).
+            if (captionsVisible) {
+                Column(
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                        .clipToBounds()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+                ) {
+                    val showPrevReply = voiceState.userSpeakingNow &&
+                        voiceState.previousAssistantCaption.isNotBlank() &&
+                        voiceState.previousAssistantCaption != voiceState.assistantCaption
+                    if (showPrevReply) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = profileName.uppercase(Locale.US).ifBlank { "HERMES" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = stageMuted.copy(alpha = 0.65f),
+                            )
+                            Text(
+                                text = voiceState.previousAssistantCaption.takeLast(240),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = stageMuted.copy(alpha = 0.72f),
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (voiceState.userCaption.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(hermesColors.voiceStageSurface, MaterialTheme.shapes.medium)
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = "YOU",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (voiceState.userSpeakingNow) hermesColors.voiceStagePrimary else stageMuted,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = voiceState.userCaption,
+                                style = if (voiceState.userSpeakingNow) {
+                                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    MaterialTheme.typography.bodyMedium
+                                },
+                                color = if (voiceState.userSpeakingNow) stageInk else stageMuted,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = voiceState.assistantCaption.ifBlank {
+                            when {
+                                voiceState.isMuted -> "Microphone muted"
+                                voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.CONNECTING -> "Connecting…"
+                                else -> "Listening…"
+                            }
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = stageInk,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
 
             // 5. Optional Lane A Interlock Slot

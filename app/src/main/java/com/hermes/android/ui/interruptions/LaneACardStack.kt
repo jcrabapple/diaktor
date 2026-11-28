@@ -3,7 +3,6 @@ package com.hermes.android.ui.interruptions
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,14 +36,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.database.entity.PendingServerRequestEntity
@@ -47,12 +59,16 @@ import com.hermes.android.protocol.model.ApprovalKind
 import com.hermes.android.protocol.model.CanonicalPendingPrompt
 import com.hermes.android.protocol.model.ServerRequestPayload
 import com.hermes.android.ui.theme.LocalHermesColors
+import kotlinx.coroutines.delay
+
+internal const val APPROVAL_ARM_DELAY_MS = 700L
 
 /**
  * Lane A pinned `CardStack` host (`docs/DESIGN.md` §7.1):
  * Renders foreground-session `approval` and `clarify` cards directly above the Live Dock
- * (respecting `imePadding()`), with `FlowRow` wrapping so 4-choice cards fit `320.dp` widths
- * with every button `>= 48.dp`.
+ * (respecting `imePadding()`), with minimize-to-pill so the user can inspect the transcript
+ * behind the card, a 700ms arming delay to prevent accidental thumb taps, wrapped commands,
+ * and `FlowRow` wrapping so 4-choice cards fit `320.dp` widths with every button `>= 48.dp`.
  */
 @Composable
 fun LaneACardStack(
@@ -60,6 +76,8 @@ fun LaneACardStack(
     onRespondApproval: (requestId: String, choice: String, reason: String?) -> Unit,
     onRespondClarify: (requestId: String, answerText: String) -> Unit,
     onCancelClarify: (requestId: String) -> Unit,
+    onCopyText: (String) -> Unit = {},
+    armDelayMs: Long = APPROVAL_ARM_DELAY_MS,
     modifier: Modifier = Modifier,
 ) {
     if (requests.isEmpty()) return
@@ -67,6 +85,67 @@ fun LaneACardStack(
     val active = requests.first()
     val totalCount = requests.size
     val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
+
+    // Persist minimized request ID across rotation; automatically opens when a different request arrives.
+    var minimizedRequestId by rememberSaveable { mutableStateOf<String?>(null) }
+    val isMinimized = minimizedRequestId == active.requestId
+
+    LaunchedEffect(active.requestId) {
+        if (minimizedRequestId != null && minimizedRequestId != active.requestId) {
+            minimizedRequestId = null
+        }
+    }
+
+    if (isMinimized) {
+        val label = buildString {
+            append(if (active.kind == "clarify") "Question waiting" else "Approval waiting")
+            if (totalCount > 1) append(" · +${totalCount - 1} more")
+        }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = hermesColors.warnContainer,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, hermesColors.warn.copy(alpha = 0.75f)),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { minimizedRequestId = null }
+                    .testTag("lane_a_minimized_pill"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = hermesColors.warn,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = hermesColors.onWarnContainer,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = "Expand request",
+                        tint = hermesColors.onWarnContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = modifier
@@ -90,6 +169,8 @@ fun LaneACardStack(
             ClarifyCard(
                 entity = active,
                 stackCount = totalCount,
+                armDelayMs = armDelayMs,
+                onMinimize = { minimizedRequestId = active.requestId },
                 onSubmit = { ans -> onRespondClarify(active.requestId, ans) },
                 onCancel = { onCancelClarify(active.requestId) },
             )
@@ -97,6 +178,9 @@ fun LaneACardStack(
             ApprovalCard(
                 entity = active,
                 stackCount = totalCount,
+                armDelayMs = armDelayMs,
+                onMinimize = { minimizedRequestId = active.requestId },
+                onCopyText = onCopyText,
                 onRespond = { choice, reason -> onRespondApproval(active.requestId, choice, reason) },
             )
         }
@@ -108,6 +192,9 @@ fun LaneACardStack(
 private fun ApprovalCard(
     entity: PendingServerRequestEntity,
     stackCount: Int,
+    armDelayMs: Long,
+    onMinimize: () -> Unit,
+    onCopyText: (String) -> Unit,
     onRespond: (choice: String, reason: String?) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -117,6 +204,48 @@ private fun ApprovalCard(
     var showReasonInput by remember(entity.requestId) { mutableStateOf(false) }
     var denialReason by remember(entity.requestId) { mutableStateOf("") }
     var commandExpanded by remember(entity.requestId) { mutableStateOf(false) }
+    var commandHasOverflow by remember(entity.requestId) { mutableStateOf(false) }
+    var pendingAlwaysChoice by remember(entity.requestId) { mutableStateOf<String?>(null) }
+
+    // 700ms arming delay so a late thumb tap in the composer zone never accidentally approves a command.
+    var armed by remember(entity.requestId) { mutableStateOf(armDelayMs <= 0L) }
+    LaunchedEffect(entity.requestId, armDelayMs) {
+        if (armDelayMs > 0L) {
+            armed = false
+            delay(armDelayMs)
+            armed = true
+        } else {
+            armed = true
+        }
+    }
+
+    pendingAlwaysChoice?.let { alwaysChoice ->
+        AlertDialog(
+            onDismissRequest = { pendingAlwaysChoice = null },
+            title = { Text("Always allow this command?") },
+            text = {
+                Text(
+                    "Hermes will run similar commands in future sessions without asking again."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingAlwaysChoice = null
+                        onRespond(alwaysChoice, null)
+                    },
+                    modifier = Modifier.testTag("approval_confirm_always_button"),
+                ) {
+                    Text("Always allow")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAlwaysChoice = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     Surface(
         color = cs.surfaceContainerHigh,
@@ -180,6 +309,20 @@ private fun ApprovalCard(
                             color = cs.onSurfaceVariant,
                         )
                     }
+                    IconButton(
+                        onClick = onMinimize,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .semantics { contentDescription = "Minimize approval to read chat" }
+                            .testTag("lane_a_minimize_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
 
                 if (parsed.description.isNotBlank()) {
@@ -191,27 +334,53 @@ private fun ApprovalCard(
                 }
 
                 if (parsed.detailBoxText.isNotBlank()) {
+                    // Wrap command text instead of horizontal scrolling so dangerous flags (--force, rm -rf)
+                    // are never hidden off-screen!
                     Surface(
                         color = cs.surfaceContainerLowest,
                         shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, cs.outlineVariant),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
-                            Text(
-                                text = parsed.detailBoxText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurface,
-                                maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            )
-                            if (parsed.detailBoxText.length > 140) {
+                        Column(modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "$ ${parsed.detailBoxText}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = cs.onSurface,
+                                    maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    onTextLayout = { layout ->
+                                        if (!commandExpanded) {
+                                            commandHasOverflow = layout.hasVisualOverflow
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onCopyText(parsed.detailBoxText) },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("approval_copy_command_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy command",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            if (commandHasOverflow || commandExpanded) {
                                 TextButton(
                                     onClick = { commandExpanded = !commandExpanded },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text(if (commandExpanded) "Collapse" else "Expand")
+                                    Text(if (commandExpanded) "Collapse" else "Show full command")
                                 }
                             }
                         }
@@ -250,7 +419,10 @@ private fun ApprovalCard(
                         when (choice.lowercase()) {
                             "deny", "no", "reject" -> {
                                 OutlinedButton(
-                                    onClick = { onRespond(choice, denialReason.takeIf { it.isNotBlank() }) },
+                                    onClick = {
+                                        if (!armed) return@OutlinedButton
+                                        onRespond(choice, denialReason.takeIf { it.isNotBlank() })
+                                    },
                                     border = BorderStroke(1.dp, cs.error),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
@@ -261,7 +433,10 @@ private fun ApprovalCard(
                             }
                             "once", "allow_once", "approve" -> {
                                 Button(
-                                    onClick = { onRespond(choice, null) },
+                                    onClick = {
+                                        if (!armed) return@Button
+                                        onRespond(choice, null)
+                                    },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -271,7 +446,10 @@ private fun ApprovalCard(
                             }
                             "session", "allow_session" -> {
                                 FilledTonalButton(
-                                    onClick = { onRespond(choice, null) },
+                                    onClick = {
+                                        if (!armed) return@FilledTonalButton
+                                        onRespond(choice, null)
+                                    },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -279,9 +457,25 @@ private fun ApprovalCard(
                                     Text(label)
                                 }
                             }
+                            "always", "allow_always" -> {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!armed) return@OutlinedButton
+                                        pendingAlwaysChoice = choice
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag(tag),
+                                ) {
+                                    Text(label, color = cs.onSurfaceVariant)
+                                }
+                            }
                             else -> {
                                 OutlinedButton(
-                                    onClick = { onRespond(choice, null) },
+                                    onClick = {
+                                        if (!armed) return@OutlinedButton
+                                        onRespond(choice, null)
+                                    },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -301,6 +495,8 @@ private fun ApprovalCard(
 private fun ClarifyCard(
     entity: PendingServerRequestEntity,
     stackCount: Int,
+    armDelayMs: Long,
+    onMinimize: () -> Unit,
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -314,9 +510,19 @@ private fun ClarifyCard(
     val choices = question?.choices.orEmpty()
     val multiSelect = question?.multiSelect == true
 
-    var selectedSingle by remember(entity.requestId) { mutableStateOf("") }
+    var selectedSingle by rememberSaveable(entity.requestId) { mutableStateOf("") }
     val selectedMulti = remember(entity.requestId) { mutableStateListOf<String>() }
-    var customAnswer by remember(entity.requestId) { mutableStateOf("") }
+    var customAnswer by rememberSaveable(entity.requestId) { mutableStateOf("") }
+    var armed by remember(entity.requestId) { mutableStateOf(armDelayMs <= 0L) }
+    LaunchedEffect(entity.requestId, armDelayMs) {
+        if (armDelayMs > 0L) {
+            armed = false
+            delay(armDelayMs)
+            armed = true
+        } else {
+            armed = true
+        }
+    }
 
     Surface(
         color = cs.surfaceContainerHigh,
@@ -342,9 +548,24 @@ private fun ClarifyCard(
                     text = "Clarification · Q 1/${(clarify?.questions?.size ?: 1).coerceAtLeast(1)}",
                     style = MaterialTheme.typography.titleSmall,
                     color = cs.onSurface,
+                    modifier = Modifier.weight(1f),
                 )
+                IconButton(
+                    onClick = onMinimize,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .semantics { contentDescription = "Minimize question to read chat" }
+                        .testTag("lane_a_minimize_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 TextButton(
-                    onClick = onCancel,
+                    onClick = { if (armed) onCancel() },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Cancel")
@@ -363,6 +584,7 @@ private fun ClarifyCard(
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .clickable {
+                            if (!armed) return@clickable
                             if (multiSelect) {
                                 if (opt in selectedMulti) selectedMulti.remove(opt) else selectedMulti.add(opt)
                             } else {
@@ -376,6 +598,7 @@ private fun ClarifyCard(
                         Checkbox(
                             checked = opt in selectedMulti,
                             onCheckedChange = { checked ->
+                                if (!armed) return@Checkbox
                                 if (checked) selectedMulti.add(opt) else selectedMulti.remove(opt)
                             },
                         )
@@ -383,6 +606,7 @@ private fun ClarifyCard(
                         RadioButton(
                             selected = selectedSingle == opt,
                             onClick = {
+                                if (!armed) return@RadioButton
                                 selectedSingle = opt
                                 onSubmit(opt)
                             },

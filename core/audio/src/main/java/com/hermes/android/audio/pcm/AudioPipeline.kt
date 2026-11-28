@@ -158,13 +158,24 @@ class AndroidAudioRecordCapture(
 
         captureJob = scope.launch(dispatcher) {
             val readBuf = ByteArray(frameBytes)
+            var lastAudioMs = android.os.SystemClock.elapsedRealtime()
             try {
                 while (isActive && running.get()) {
-                    val readCount = record.read(readBuf, 0, readBuf.size)
+                    val readCount = record.read(readBuf, 0, readBuf.size, AudioRecord.READ_NON_BLOCKING)
+                    if (readCount == AudioRecord.ERROR_DEAD_OBJECT || readCount == AudioRecord.ERROR_INVALID_OPERATION) {
+                        running.set(false)
+                        break
+                    }
                     if (readCount <= 0) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (!muted.get() && now - lastAudioMs >= NO_AUDIO_TIMEOUT_MS) {
+                            running.set(false)
+                            break
+                        }
                         kotlinx.coroutines.delay(10L)
                         continue
                     }
+                    lastAudioMs = android.os.SystemClock.elapsedRealtime()
                     if (muted.get()) {
                         onPcmFrame(ByteArray(0), 0f)
                         continue
@@ -229,6 +240,7 @@ class AndroidAudioRecordCapture(
         const val SAMPLE_RATE_HZ = 16_000
         const val BYTES_PER_SAMPLE = 2
         const val DEFAULT_FRAME_DURATION_MS = 20 // 640 bytes/frame
+        private const val NO_AUDIO_TIMEOUT_MS = 5_000L
     }
 }
 

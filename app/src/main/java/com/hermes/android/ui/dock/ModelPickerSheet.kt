@@ -1,8 +1,10 @@
 package com.hermes.android.ui.dock
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,11 +44,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.ui.state.ModelChoiceItem
+import java.util.Locale
 
 private val THINKING_LEVELS = listOf(
     "Off" to null,
@@ -54,11 +61,53 @@ private val THINKING_LEVELS = listOf(
     "Max" to "xhigh",
 )
 
+private const val SCOPE_YOURS = "__yours__"
+private const val SCOPE_ALL = "__all__"
+
 /**
- * Per-chat Model & Thinking Picker Bottom Sheet (inspired by Kyllene's `models.jpg`):
+ * Ranked fuzzy match score for model search:
+ * 4 = prefix match, 3 = word-start match, 2 = substring match, 1 = compact subsequence match
+ * (so queries like `"op55"` match `"Opus 5.5"`), 0 = no match.
+ */
+internal fun scoreModelSearchMatch(item: ModelChoiceItem, rawQuery: String): Int {
+    val q = rawQuery.trim().lowercase(Locale.US)
+    if (q.isEmpty()) return 1
+    val fields = listOf(
+        item.displayName.lowercase(Locale.US),
+        item.modelId.lowercase(Locale.US),
+        item.providerLabel.lowercase(Locale.US),
+    )
+    var best = 0
+    for (field in fields) {
+        if (field.startsWith(q)) return 4
+        val words = field.split(' ', '-', '_', '/', '.')
+        if (words.any { it.startsWith(q) }) best = maxOf(best, 3)
+        else if (field.contains(q)) best = maxOf(best, 2)
+        else if (isCompactSubsequence(q, field)) best = maxOf(best, 1)
+    }
+    return best
+}
+
+private fun isCompactSubsequence(query: String, target: String): Boolean {
+    val compactQ = query.filter { it.isLetterOrDigit() }
+    if (compactQ.length < 2) return false
+    var qi = 0
+    for (ch in target) {
+        if (!ch.isLetterOrDigit()) continue
+        if (ch == compactQ[qi]) {
+            qi++
+            if (qi == compactQ.length) return true
+        }
+    }
+    return false
+}
+
+/**
+ * Per-chat Model & Thinking Picker Bottom Sheet:
  * - Thinking effort chips (`Off`, `Low`, `Medium`, `High`, `Max`)
- * - Search + provider filter chips
- * - Starred & provider model list with 1-tap selection and starring
+ * - Opens on `Yours` when models are starred (zero-jank starring keeps scope locked while browsing `All`)
+ * - Ranked fuzzy search (`"op55"` -> `"Opus 5.5"`) + provider filter chips
+ * - Long-press or star icon toggles starred state with haptic feedback
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,21 +124,35 @@ fun ModelPickerBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
-    var selectedProvider by remember { mutableStateOf<String?>(null) }
+    // Lock chosen scope on first interaction so starring a model in "All" never yanks you to "Yours".
+    var userChosenScope by remember { mutableStateOf<String?>(null) }
+    val hasStarred = starredModels.isNotEmpty()
+    val effectiveScope = userChosenScope ?: if (hasStarred) SCOPE_YOURS else SCOPE_ALL
 
     val providers = remember(models) {
         models.mapNotNull { it.providerLabel.takeIf { p -> p.isNotBlank() } }.distinct()
     }
 
-    val filtered = remember(models, searchQuery, selectedProvider) {
-        models.filter { item ->
-            val matchesProvider = selectedProvider == null || item.providerLabel.equals(selectedProvider, ignoreCase = true)
-            val matchesQuery = searchQuery.isBlank() ||
-                item.modelId.contains(searchQuery, ignoreCase = true) ||
-                item.displayName.contains(searchQuery, ignoreCase = true) ||
-                item.providerLabel.contains(searchQuery, ignoreCase = true)
-            matchesProvider && matchesQuery
+    val searching = searchQuery.isNotBlank()
+    val filtered = remember(models, searchQuery, effectiveScope, starredModels) {
+        val scoped = when {
+            searching -> models
+            effectiveScope == SCOPE_YOURS -> models.filter { it.modelId in starredModels }
+            effectiveScope == SCOPE_ALL -> models
+            else -> models.filter { it.providerLabel.equals(effectiveScope, ignoreCase = true) }
+        }
+        if (!searching) {
+            scoped
+        } else {
+            scoped
+                .mapNotNull { item ->
+                    val score = scoreModelSearchMatch(item, searchQuery)
+                    if (score > 0) item to score else null
+                }
+                .sortedByDescending { it.second }
+                .map { it.first }
         }
     }
 
@@ -98,6 +161,23 @@ fun ModelPickerBottomSheet(
     }
     val remainingList = remember(filtered, starredModels) {
         filtered.filterNot { it.modelId in starredModels }
+    }
+    val thinkingScrollState = rememberScrollState()
+    LaunchedEffect(activeReasoningWire) {
+        val activeIdx = THINKING_LEVELS.indexOfFirst { (_, wire) ->
+            activeReasoningWire.equals(wire, ignoreCase = true) ||
+                (wire == null && activeReasoningWire.isNullOrBlank())
+        }
+        if (activeIdx >= 3) {
+            thinkingScrollState.animateScrollTo(thinkingScrollState.maxValue)
+        }
+    }
+
+    fun toggleStarKeepingScope(modelId: String) {
+        if (userChosenScope == null) {
+            userChosenScope = effectiveScope
+        }
+        onToggleStar(modelId)
     }
 
     ModalBottomSheet(
@@ -139,7 +219,7 @@ fun ModelPickerBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(thinkingScrollState),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for ((label, wire) in THINKING_LEVELS) {
@@ -187,24 +267,31 @@ fun ModelPickerBottomSheet(
                     .testTag("model_picker_search"),
             )
 
-            // Provider filter chips
-            if (providers.isNotEmpty()) {
+            // Scope & provider filter chips (Yours | All | Providers)
+            if (providers.isNotEmpty() || hasStarred) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (hasStarred) {
+                        ProviderFilterChip(
+                            label = "Yours",
+                            selected = !searching && effectiveScope == SCOPE_YOURS,
+                            onClick = { userChosenScope = SCOPE_YOURS },
+                        )
+                    }
                     ProviderFilterChip(
                         label = "All",
-                        selected = selectedProvider == null,
-                        onClick = { selectedProvider = null },
+                        selected = !searching && effectiveScope == SCOPE_ALL,
+                        onClick = { userChosenScope = SCOPE_ALL },
                     )
                     for (prov in providers) {
                         ProviderFilterChip(
                             label = prov,
-                            selected = selectedProvider.equals(prov, ignoreCase = true),
-                            onClick = { selectedProvider = prov },
+                            selected = !searching && effectiveScope.equals(prov, ignoreCase = true),
+                            onClick = { userChosenScope = prov },
                         )
                     }
                 }
@@ -245,8 +332,49 @@ fun ModelPickerBottomSheet(
                                     onSelectModel(item.modelId, item.providerId.ifBlank { null })
                                     onDismiss()
                                 },
-                                onToggleStar = { onToggleStar(item.modelId) },
+                                onToggleStar = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    toggleStarKeepingScope(item.modelId)
+                                },
                             )
+                        }
+                    }
+
+                    if (!searching && effectiveScope == SCOPE_YOURS && models.size > starredList.size) {
+                        item(key = "browse_all_models") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { userChosenScope = SCOPE_ALL }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("model_picker_browse_all"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "All models",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.primary,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = models.size.toString(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.ChevronRight,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -269,7 +397,10 @@ fun ModelPickerBottomSheet(
                                     onSelectModel(item.modelId, item.providerId.ifBlank { null })
                                     onDismiss()
                                 },
-                                onToggleStar = { onToggleStar(item.modelId) },
+                                onToggleStar = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    toggleStarKeepingScope(item.modelId)
+                                },
                             )
                         }
                     }
@@ -314,6 +445,7 @@ private fun ProviderFilterChip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ModelOptionRow(
     item: ModelChoiceItem,
@@ -330,7 +462,10 @@ private fun ModelOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onSelect)
+            .combinedClickable(
+                onClick = onSelect,
+                onLongClick = onToggleStar,
+            )
             .testTag("model_option_${item.modelId}"),
     ) {
         Row(

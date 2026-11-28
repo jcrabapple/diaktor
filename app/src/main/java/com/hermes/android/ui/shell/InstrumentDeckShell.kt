@@ -1,5 +1,6 @@
 package com.hermes.android.ui.shell
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -72,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -235,6 +237,7 @@ fun InstrumentDeckShell(
     onCreateVoiceProfile: (VoiceProfileWizardConfig) -> Unit = {},
     onStartVoiceWithProfileName: (String) -> Unit = { onStartVoice() },
     onInterruptSpeaking: () -> Unit = {},
+    onSendVoiceNow: () -> Unit = {},
     onBeginPushToTalk: () -> Unit = {},
     onEndPushToTalk: () -> Unit = {},
     onSelectVoiceInputMode: (VoiceInputMode) -> Unit = {},
@@ -290,7 +293,46 @@ fun InstrumentDeckShell(
 
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         val drawerScope = rememberCoroutineScope()
+        val focusManager = LocalFocusManager.current
         var sidebarExpanded by remember(isExpandedTablet) { mutableStateOf(isExpandedTablet) }
+
+        // Keyboard yields smoothly as soon as the session drawer opens.
+        LaunchedEffect(drawerState.targetValue) {
+            if (drawerState.targetValue == DrawerValue.Open) {
+                focusManager.clearFocus()
+            }
+        }
+
+        // Layered Android Back-button ergonomics:
+        // 1. Voice stage -> collapse to mini bar
+        // 2. Workspace hub / sub-destinations -> return cleanly
+        // 3. Open chat on phone with drawer closed -> open session drawer (left-edge swipe feels natural!)
+        // 4. Resting on drawer / Home -> leave unhandled for native Android predictive-back exit.
+        BackHandler(enabled = state.dockState == LiveDockState.FULL_VOICE_STAGE) {
+            onCollapseVoiceStage()
+        }
+        BackHandler(enabled = state.dockState != LiveDockState.FULL_VOICE_STAGE && state.workspaceHubOpen) {
+            onOpenWorkspaceHub(false)
+        }
+        BackHandler(
+            enabled = state.dockState != LiveDockState.FULL_VOICE_STAGE &&
+                !state.workspaceHubOpen &&
+                state.activeWorkspaceDestination != null &&
+                state.activeWorkspaceDestination != WorkspaceDestination.HOME,
+        ) {
+            onNavigateWorkspace(null)
+        }
+        BackHandler(
+            enabled = !isTablet &&
+                state.dockState != LiveDockState.FULL_VOICE_STAGE &&
+                !state.workspaceHubOpen &&
+                !state.showPairingScreen &&
+                state.activeWorkspaceDestination == null &&
+                drawerState.isClosed,
+        ) {
+            onDrawerOpened?.invoke()
+            drawerScope.launch { drawerState.open() }
+        }
 
         val drawerBody: @Composable () -> Unit = {
             SessionAndBotRosterContent(
@@ -756,6 +798,7 @@ fun InstrumentDeckShell(
                         onRespondApproval = onRespondLaneAApproval,
                         onRespondClarify = onRespondLaneAClarify,
                         onCancelClarify = onCancelLaneAClarify,
+                        onCopyText = onCopyText,
                     )
                 }
 
@@ -934,6 +977,7 @@ fun InstrumentDeckShell(
                             onRespondApproval = onRespondLaneAApproval,
                             onRespondClarify = onRespondLaneAClarify,
                             onCancelClarify = onCancelLaneAClarify,
+                            onCopyText = onCopyText,
                         )
                     }
                 } else {
@@ -949,6 +993,7 @@ fun InstrumentDeckShell(
                     if (!state.inlineVoiceKeyboardOpen) onToggleInlineVoiceKeyboard()
                 },
                 onInterruptSpeaking = onInterruptSpeaking,
+                onSendVoiceNow = onSendVoiceNow,
                 onBeginPushToTalk = onBeginPushToTalk,
                 onEndPushToTalk = onEndPushToTalk,
                 onSelectInputMode = onSelectVoiceInputMode,

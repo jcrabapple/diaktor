@@ -62,6 +62,8 @@ data class VoiceSessionState(
     val outputRms: Float = 0f,
     val userCaption: String = "",
     val assistantCaption: String = "",
+    val previousAssistantCaption: String = "",
+    val userSpeakingNow: Boolean = false,
     val activeTools: List<String> = emptyList(),
     val activeRoute: AudioRouteOption = AudioRouteOption("speaker", "Speaker", AudioRouteType.SPEAKER, true),
     val availableRoutes: List<AudioRouteOption> = listOf(
@@ -214,6 +216,21 @@ class VoiceSessionController(
                             pcmBytes = pcmBytes,
                             rms = rms,
                             onSpeechStarted = { preRoll ->
+                                _state.update { current ->
+                                    val prev = current.assistantCaption.takeIf {
+                                        it.isNotBlank() &&
+                                            !it.startsWith("Listening", ignoreCase = true) &&
+                                            !it.startsWith("Connecting", ignoreCase = true) &&
+                                            !it.startsWith("Hold the orb", ignoreCase = true) &&
+                                            !it.startsWith("Interrupted", ignoreCase = true) &&
+                                            !it.startsWith("Thinking", ignoreCase = true)
+                                    } ?: current.previousAssistantCaption
+                                    current.copy(
+                                        userSpeakingNow = true,
+                                        userCaption = "",
+                                        previousAssistantCaption = prev,
+                                    )
+                                }
                                 startStreamingSttForUtterance(runScope, preRoll)
                             },
                             onSpeechFrame = { frame ->
@@ -221,6 +238,7 @@ class VoiceSessionController(
                             },
                         )
                         if (utteranceWav != null && chainedTurnBusy.compareAndSet(false, true)) {
+                            _state.update { it.copy(userSpeakingNow = false) }
                             chainedTurnJob = runScope.launch {
                                 runChainedVoiceTurn(runScope, utteranceWav)
                             }
@@ -445,6 +463,8 @@ class VoiceSessionController(
                 privacyCurtainActive = false,
                 inputRms = 0f,
                 outputRms = 0f,
+                userSpeakingNow = false,
+                previousAssistantCaption = "",
                 activeTools = emptyList(),
                 startedAtMs = null,
                 errorMessage = if (keepErr) current.errorMessage else null,
@@ -525,6 +545,24 @@ class VoiceSessionController(
         val runScope = activeRunScope
         val wav = vadDetector.forceFinish()
         if (wav != null && runScope != null && chainedModeActive.get() && chainedTurnBusy.compareAndSet(false, true)) {
+            chainedTurnJob = runScope.launch {
+                runChainedVoiceTurn(runScope, wav)
+            }
+        } else {
+            cancelActiveStreamingStt()
+        }
+    }
+
+    /**
+     * Noise-escape "Send now" control for hands-free chained listening: immediately dispatches
+     * accumulated speech without waiting for VAD silence (useful in wind/traffic/noisy rooms).
+     */
+    fun sendCurrentUtteranceNow() {
+        val runScope = activeRunScope ?: return
+        if (!chainedModeActive.get() || chainedTurnBusy.get() || _state.value.privacyCurtainActive) return
+        val wav = vadDetector.forceFinish()
+        _state.update { it.copy(userSpeakingNow = false, inputRms = 0f) }
+        if (wav != null && chainedTurnBusy.compareAndSet(false, true)) {
             chainedTurnJob = runScope.launch {
                 runChainedVoiceTurn(runScope, wav)
             }
@@ -899,6 +937,8 @@ class VoiceSessionController(
                 privacyCurtainActive = false,
                 inputRms = 0f,
                 outputRms = 0f,
+                userSpeakingNow = false,
+                previousAssistantCaption = "",
                 activeTools = emptyList(),
                 startedAtMs = null,
                 errorMessage = errorMessage,
@@ -950,6 +990,15 @@ class VoiceSessionController(
                 backend.transcribeWav(wavBytes).trim()
             }
             if (transcript.isEmpty() || !chainedModeActive.get()) {
+                return
+            }
+            // Hands-free stop phrase ("stop", "goodbye", "that's all", "hey hermes stop"):
+            // end the voice session cleanly without wasting an LLM round-trip.
+            if (com.hermes.android.audio.chained.isVoiceStopCommand(transcript)) {
+                _state.update { it.copy(userCaption = transcript, assistantCaption = "Ending voice session…") }
+                scope.launch {
+                    stopSession(reason = "voice_stop_command")
+                }
                 return
             }
             _state.update { it.copy(userCaption = transcript, assistantCaption = "Thinking…") }

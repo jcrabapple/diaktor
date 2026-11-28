@@ -256,7 +256,8 @@ fun MarkdownContent(
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onBackground,
     secondaryTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    inlineCodeBg: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    // Translucent wash keeps Compose's text selection highlight visible underneath inline code!
+    inlineCodeBg: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f),
     inlineCodeFg: Color = MaterialTheme.colorScheme.onSurface,
     linkColor: Color = MaterialTheme.colorScheme.primary,
     selectable: Boolean = true,
@@ -542,6 +543,17 @@ private fun MarkdownTableCard(
     linkColor: Color,
 ) {
     val cs = MaterialTheme.colorScheme
+    // Proportional column widths based on content length (narrow status/numeric columns stay compact;
+    // prose columns get breathing room up to 220dp before wrapping).
+    val colWidths = remember(headers, rows) {
+        headers.indices.map { colIdx ->
+            val maxChars = maxOf(
+                headers.getOrElse(colIdx) { "" }.length,
+                rows.maxOfOrNull { it.getOrElse(colIdx) { "" }.length } ?: 0,
+            )
+            (maxChars * 7.5f + 24f).coerceIn(72f, 220f).dp
+        }
+    }
     Surface(
         color = cs.surfaceContainerLow,
         shape = RoundedCornerShape(10.dp),
@@ -557,22 +569,27 @@ private fun MarkdownTableCard(
                 modifier = Modifier
                     .background(cs.surfaceContainer)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                for (h in headers) {
+                headers.forEachIndexed { colIdx, h ->
                     Text(
                         text = buildInlineMarkdown(h, inlineCodeBg, inlineCodeFg, linkColor),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = cs.onSurface,
-                        modifier = Modifier.width(120.dp),
+                        modifier = Modifier.width(colWidths[colIdx]),
                     )
                 }
             }
-            for (row in rows) {
+            rows.forEachIndexed { rowIdx, row ->
                 HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .background(
+                            if (rowIdx % 2 == 1) cs.surfaceContainerLowest.copy(alpha = 0.45f)
+                            else Color.Transparent
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     for (colIdx in headers.indices) {
                         val cell = row.getOrElse(colIdx) { "" }
@@ -580,7 +597,7 @@ private fun MarkdownTableCard(
                             text = buildInlineMarkdown(cell, inlineCodeBg, inlineCodeFg, linkColor),
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurface,
-                            modifier = Modifier.width(120.dp),
+                            modifier = Modifier.width(colWidths[colIdx]),
                         )
                     }
                 }
@@ -651,7 +668,11 @@ fun buildInlineMarkdown(
                 } else {
                     ""
                 }
-                if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                // Only allow safe web/mailto schemes (never intent:, file:, javascript:)
+                val safeLink = url.startsWith("http://", ignoreCase = true) ||
+                    url.startsWith("https://", ignoreCase = true) ||
+                    url.startsWith("mailto:", ignoreCase = true)
+                if (safeLink) {
                     withLink(LinkAnnotation.Url(url = url, styles = linkStyles)) {
                         append(label)
                     }

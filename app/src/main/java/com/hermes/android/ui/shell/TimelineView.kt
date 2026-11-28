@@ -1,6 +1,9 @@
 package com.hermes.android.ui.shell
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -58,20 +62,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -87,6 +97,7 @@ import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ConnectionStatusStrip(
@@ -358,78 +369,187 @@ fun InstrumentDeckTimeline(
         )
     }
     val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
 
-    LaunchedEffect(grouped.size) {
-        if (grouped.isNotEmpty()) {
-            listState.animateScrollToItem(grouped.lastIndex)
+    // Smart auto-scroll follow controller: never fights the user's thumb when scrolling up,
+    // stays pinned to live streaming growth at the bottom, and shows a floating Jump / "New reply" pill.
+    var pinnedToBottom by remember { mutableStateOf(true) }
+    var hasUnreadReplyBelow by remember { mutableStateOf(false) }
+    var lastSeenAssistantChars by remember { mutableIntStateOf(0) }
+
+    val isNearBottom by remember(grouped.size) {
+        derivedStateOf {
+            if (grouped.isEmpty()) return@derivedStateOf true
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            val atLastItem = lastVisible.index >= grouped.lastIndex
+            val hiddenBelowPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+            atLastItem && hiddenBelowPx <= 80
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("timeline_list"),
-        contentPadding = PaddingValues(
-            start = horizontalPadding,
-            end = horizontalPadding,
-            top = 12.dp,
-            bottom = 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(grouped, key = { it.key }) { row ->
-            when (row) {
-                is GroupedTimelineRow.ToolBurst -> {
-                    GroupedToolBurstPill(
-                        tools = row.tools,
-                        toolPrefix = branding.toolPrefix,
-                        detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
-                        accentColor = hermesColors.toolAccent,
-                        okColor = hermesColors.ok,
-                        onInspectTool = { inspectedTool = it },
-                    )
+    LaunchedEffect(listState.isScrollInProgress, isNearBottom) {
+        if (listState.isScrollInProgress && !isNearBottom) {
+            pinnedToBottom = false
+        } else if (isNearBottom) {
+            pinnedToBottom = true
+            hasUnreadReplyBelow = false
+        }
+    }
+
+    val lastAssistantChars = remember(items) {
+        val lastAssistant = items.lastOrNull { it.role == "assistant" && it.itemKind != "reasoning" }
+        lastAssistant?.content?.trim()?.length ?: 0
+    }
+    val lastAssistantId = remember(items) {
+        items.lastOrNull { it.role == "assistant" && it.itemKind != "reasoning" }?.itemId
+    }
+
+    LaunchedEffect(grouped.size, lastAssistantId, lastAssistantChars) {
+        if (grouped.isEmpty()) {
+            lastSeenAssistantChars = 0
+            hasUnreadReplyBelow = false
+            return@LaunchedEffect
+        }
+        val assistantGrew = lastAssistantChars > lastSeenAssistantChars ||
+            (lastAssistantChars > 0 && lastAssistantId != null && !pinnedToBottom)
+        if (pinnedToBottom) {
+            lastSeenAssistantChars = lastAssistantChars
+            hasUnreadReplyBelow = false
+            listState.scrollToItem(grouped.lastIndex, Int.MAX_VALUE)
+        } else if (assistantGrew) {
+            hasUnreadReplyBelow = true
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("timeline_list"),
+            contentPadding = PaddingValues(
+                start = horizontalPadding,
+                end = horizontalPadding,
+                top = 12.dp,
+                bottom = 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(grouped, key = { it.key }) { row ->
+                when (row) {
+                    is GroupedTimelineRow.ToolBurst -> {
+                        GroupedToolBurstPill(
+                            tools = row.tools,
+                            toolPrefix = branding.toolPrefix,
+                            detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
+                            accentColor = hermesColors.toolAccent,
+                            okColor = hermesColors.ok,
+                            onInspectTool = { inspectedTool = it },
+                        )
+                    }
+                    is GroupedTimelineRow.SingleItem -> {
+                        val item = row.item
+                        when {
+                            item.itemKind == "tool_call" || item.role == "tool" -> {
+                                ToolTelemetryRow(
+                                    toolPrefix = branding.toolPrefix,
+                                    toolName = item.toolName ?: "tool",
+                                    summary = item.toolResultSummary ?: item.content,
+                                    argsPreview = item.toolArgsJson,
+                                    detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
+                                    isRunning = item.status == "streaming",
+                                    accentColor = hermesColors.toolAccent,
+                                    okColor = hermesColors.ok,
+                                    onClick = { inspectedTool = item },
+                                )
+                            }
+                            item.itemKind == "reasoning" -> {
+                                CollapsibleReasoningPill(
+                                    reasoningText = item.content,
+                                    isStreaming = item.status == "streaming",
+                                    defaultExpanded = thinkingVerbosity == ThinkingVerbosity.FULL,
+                                )
+                            }
+                            item.role == "user" -> {
+                                UserMessageBubble(
+                                    item = item,
+                                    onCopyText = onCopyText,
+                                )
+                            }
+                            else -> {
+                                AssistantMessageBlock(
+                                    item = item,
+                                    responseLabel = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
+                                    thinkingVerbosity = thinkingVerbosity,
+                                    onCopyText = onCopyText,
+                                    onSelectText = { selectTextSheetBody = it },
+                                    onReadAloud = onReadAloud,
+                                    onBranchMessage = onBranchMessage,
+                                )
+                            }
+                        }
+                    }
                 }
-                is GroupedTimelineRow.SingleItem -> {
-                    val item = row.item
-                    when {
-                        item.itemKind == "tool_call" || item.role == "tool" -> {
-                            ToolTelemetryRow(
-                                toolPrefix = branding.toolPrefix,
-                                toolName = item.toolName ?: "tool",
-                                summary = item.toolResultSummary ?: item.content,
-                                argsPreview = item.toolArgsJson,
-                                detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
-                                isRunning = item.status == "streaming",
-                                accentColor = hermesColors.toolAccent,
-                                okColor = hermesColors.ok,
-                                onClick = { inspectedTool = item },
-                            )
+            }
+        }
+
+        // Floating Jump-to-Bottom / "New reply" pill (48dp touch target, Tokyo Night accent when unread)
+        AnimatedVisibility(
+            visible = !isNearBottom && grouped.isNotEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = 12.dp),
+        ) {
+            Surface(
+                color = if (hasUnreadReplyBelow) cs.primary else cs.surfaceContainerHighest,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (hasUnreadReplyBelow) cs.primary else cs.outlineVariant,
+                ),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        pinnedToBottom = true
+                        hasUnreadReplyBelow = false
+                        lastSeenAssistantChars = lastAssistantChars
+                        scrollScope.launch {
+                            if (grouped.isNotEmpty()) {
+                                listState.animateScrollToItem(grouped.lastIndex, Int.MAX_VALUE)
+                            }
                         }
-                        item.itemKind == "reasoning" -> {
-                            CollapsibleReasoningPill(
-                                reasoningText = item.content,
-                                isStreaming = item.status == "streaming",
-                                defaultExpanded = thinkingVerbosity == ThinkingVerbosity.FULL,
-                            )
-                        }
-                        item.role == "user" -> {
-                            UserMessageBubble(
-                                item = item,
-                                onCopyText = onCopyText,
-                            )
-                        }
-                        else -> {
-                            AssistantMessageBlock(
-                                item = item,
-                                responseLabel = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
-                                thinkingVerbosity = thinkingVerbosity,
-                                onCopyText = onCopyText,
-                                onSelectText = { selectTextSheetBody = it },
-                                onReadAloud = onReadAloud,
-                                onBranchMessage = onBranchMessage,
-                            )
-                        }
+                    }
+                    .animateContentSize()
+                    .semantics {
+                        contentDescription = if (hasUnreadReplyBelow) "Jump to new reply" else "Scroll to bottom"
+                    }
+                    .testTag("timeline_jump_to_bottom"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (hasUnreadReplyBelow) 14.dp else 11.dp,
+                        vertical = 10.dp,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ArrowDownward,
+                        contentDescription = null,
+                        tint = if (hasUnreadReplyBelow) cs.onPrimary else cs.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    if (hasUnreadReplyBelow) {
+                        Text(
+                            text = "New reply",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onPrimary,
+                        )
                     }
                 }
             }
@@ -761,7 +881,7 @@ private fun CollapsibleReasoningPill(
     defaultExpanded: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
-    var expanded by remember(defaultExpanded) { mutableStateOf(defaultExpanded) }
+    var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
 
     Column(
         modifier = Modifier
@@ -826,7 +946,7 @@ private fun GroupedToolBurstPill(
     onInspectTool: (TimelineItemEntity) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(tools.firstOrNull()?.itemId) { mutableStateOf(false) }
     val count = tools.size
     val label = if (count == 1) {
         "Ran ${tools.first().toolName ?: "tool"}"
@@ -1025,11 +1145,7 @@ fun LiveWorkingStatusCard(
     }
 
     val elapsedLabel = String.format(Locale.US, "%d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)
-    val headline = if (!activeToolName.isNullOrBlank()) {
-        "Running $activeToolName"
-    } else {
-        "Hermes is working…"
-    }
+    val headline = humanWorkingToolVerb(activeToolName)
 
     Surface(
         color = cs.surfaceContainerHigh,
@@ -1043,7 +1159,7 @@ fun LiveWorkingStatusCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -1078,24 +1194,28 @@ fun LiveWorkingStatusCard(
                     text = elapsedLabel,
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                     color = cs.onSurfaceVariant,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
-                Surface(
-                    color = cs.errorContainer,
-                    shape = CircleShape,
+                IconButton(
+                    onClick = onStopGenerating,
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onStopGenerating)
+                        .size(48.dp)
                         .semantics { contentDescription = "Stop current task" }
                         .testTag("working_card_stop_button"),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Stop,
-                            contentDescription = null,
-                            tint = cs.onErrorContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        color = cs.errorContainer,
+                        shape = CircleShape,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Stop,
+                                contentDescription = null,
+                                tint = cs.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1104,10 +1224,31 @@ fun LiveWorkingStatusCard(
                 trackColor = cs.surfaceContainerHighest,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 6.dp)
                     .height(3.dp)
                     .clip(RoundedCornerShape(999.dp)),
             )
         }
+    }
+}
+
+private fun humanWorkingToolVerb(toolName: String?): String {
+    val raw = toolName?.trim().orEmpty()
+    if (raw.isEmpty()) return "Hermes is working…"
+    val key = raw.lowercase(Locale.US)
+    return when {
+        key.contains("terminal") || key.contains("bash") || key.contains("shell") || key.contains("exec") ->
+            "Running command"
+        key.contains("read_file") || key == "read" -> "Reading a file"
+        key.contains("write_file") || key.contains("edit") || key.contains("patch") -> "Editing a file"
+        key.contains("search_files") || key.contains("grep") || key.contains("find") -> "Searching files"
+        key.contains("web_search") || key.contains("search_web") -> "Searching the web"
+        key.contains("web_extract") || key.contains("browser") || key.contains("fetch") -> "Browsing page"
+        key.contains("delegate") || key.contains("subagent") -> "Running subagent"
+        key.contains("memory") -> "Updating memory"
+        key.contains("cron") || key.contains("schedule") -> "Managing schedule"
+        key.contains("skill") -> "Using skill"
+        else -> "Running ${raw.replace('_', ' ')}"
     }
 }
 

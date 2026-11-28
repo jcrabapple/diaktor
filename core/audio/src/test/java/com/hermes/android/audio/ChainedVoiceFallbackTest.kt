@@ -596,4 +596,57 @@ class ChainedVoiceFallbackTest {
 
         controller.stopSession()
     }
+
+    @Test
+    fun `voice stop command parser recognizes standalone stop phrases without catching real commands`() {
+        assertTrue(com.hermes.android.audio.chained.isVoiceStopCommand("stop"))
+        assertTrue(com.hermes.android.audio.chained.isVoiceStopCommand("Hey Hermes, stop."))
+        assertTrue(com.hermes.android.audio.chained.isVoiceStopCommand("That's all!"))
+        assertTrue(com.hermes.android.audio.chained.isVoiceStopCommand("Goodbye"))
+        assertTrue(com.hermes.android.audio.chained.isVoiceStopCommand("Diaktor hang up"))
+
+        assertTrue(!com.hermes.android.audio.chained.isVoiceStopCommand("stop the backup service"))
+        assertTrue(!com.hermes.android.audio.chained.isVoiceStopCommand("please don't stop yet"))
+        assertTrue(!com.hermes.android.audio.chained.isVoiceStopCommand("can you run the tests"))
+    }
+
+    @Test
+    fun `VAD blip rejection ignores single-frame noise spikes during post-speech silence`() {
+        val vad = EnergyVadUtteranceDetector(
+            onsetFramesRequired = 2,
+            silenceFramesToFinish = 6,
+            preRollFrames = 2,
+        )
+        val pcm = ByteArray(640) { 2 }
+        // 18 speech frames (>320ms)
+        repeat(18) { assertEquals(null, vad.onPcmFrame(pcm, 0.25f)) }
+        assertTrue(vad.isSpeakingNow)
+
+        // 3 quiet frames, then 1 transient road-bump spike, then 2 quiet frames = 6 total -> finishes!
+        repeat(3) { assertEquals(null, vad.onPcmFrame(pcm, 0.002f)) }
+        assertEquals(null, vad.onPcmFrame(pcm, 0.20f)) // single-frame bump must not reset silence!
+        assertEquals(null, vad.onPcmFrame(pcm, 0.002f))
+        val wav = vad.onPcmFrame(pcm, 0.002f)
+        assertTrue("Expected VAD to finish despite single-frame spike", wav != null && wav.size > 44)
+    }
+
+    @Test
+    fun `StreamingSentenceChunker holds back unclosed code fences, markdown links, and MEDIA directives`() {
+        val chunker = com.hermes.android.audio.chained.StreamingSentenceChunker(minSentenceChars = 10)
+        // First sentence + unclosed code fence should emit first sentence and hold back the code block
+        val out1 = chunker.feed("Here is the script to run. ```bash\nls -la")
+        assertEquals(listOf("Here is the script to run."), out1)
+
+        // Closing the code fence + next sentence should strip the code block and speak the follow-up
+        val out2 = chunker.feed("\n```\nThat finishes the cleanup. ")
+        assertEquals(listOf("That finishes the cleanup."), out2)
+
+        // Unclosed link should be held back until closing paren arrives
+        val out3 = chunker.feed("Check the [release notes](https://example.com/rel")
+        assertTrue("Unclosed markdown link must be held back: $out3", out3.isEmpty())
+        val out4 = chunker.feed("eases) right now.\nMEDIA:/tmp/chart.png")
+        assertEquals(listOf("Check the release notes right now."), out4)
+        val flushed = chunker.flush()
+        assertTrue("MEDIA directive must not be spoken aloud: $flushed", flushed.isEmpty())
+    }
 }

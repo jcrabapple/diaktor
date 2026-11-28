@@ -333,6 +333,8 @@ class EnergyVadUtteranceDetector(
     private var inSpeech = false
     private var consecutiveSpeechFrames = 0
     private var consecutiveSilenceFrames = 0
+    private var consecutiveResumeSpeechFrames = 0
+    private var consecutiveResumeMurmurFrames = 0
     private var noiseFloorRms = 0.006f
     @Volatile
     private var targetSilenceFrames = silenceFramesToFinish
@@ -352,6 +354,8 @@ class EnergyVadUtteranceDetector(
         inSpeech = false
         consecutiveSpeechFrames = 0
         consecutiveSilenceFrames = 0
+        consecutiveResumeSpeechFrames = 0
+        consecutiveResumeMurmurFrames = 0
     }
 
     /**
@@ -372,9 +376,11 @@ class EnergyVadUtteranceDetector(
         val effectiveSilence = maxOf(silenceRms, (noiseFloorRms * 1.75f).coerceAtMost(effectiveOnset * 0.8f))
 
         if (!inSpeech) {
-            // Smoothly track ambient noise floor while idle so steady fans/road noise don't trigger VAD.
+            // Asymmetric ambient noise floor tracking: drops fast when room quiets, rises slowly
+            // so steady fans/car noise don't jam VAD open or mask quiet speech.
             if (rms < effectiveOnset) {
-                noiseFloorRms = (noiseFloorRms * 0.94f) + (rms * 0.06f)
+                val alpha = if (rms < noiseFloorRms) 0.25f else 0.025f
+                noiseFloorRms = (noiseFloorRms * (1f - alpha)) + (rms * alpha)
             }
             preRoll.addLast(pcmBytes.copyOf())
             while (preRoll.size > preRollFrames) preRoll.removeFirst()
@@ -384,6 +390,8 @@ class EnergyVadUtteranceDetector(
                 if (consecutiveSpeechFrames >= onsetFramesRequired) {
                     inSpeech = true
                     consecutiveSilenceFrames = 0
+                    consecutiveResumeSpeechFrames = 0
+                    consecutiveResumeMurmurFrames = 0
                     speechBuffer.reset()
                     for (chunk in preRoll) {
                         speechBuffer.write(chunk)
@@ -402,8 +410,29 @@ class EnergyVadUtteranceDetector(
         onSpeechFrame?.invoke(pcmBytes)
         if (rms < effectiveSilence) {
             consecutiveSilenceFrames++
+            consecutiveResumeSpeechFrames = 0
+            consecutiveResumeMurmurFrames = 0
+        } else if (consecutiveSilenceFrames > 0) {
+            // Blip/spike rejection: during post-speech silence, require a brief sustained run
+            // (60ms of speech or 160ms of murmur) before resetting the silence timer so car bumps
+            // or background clicks don't perpetually delay end-of-speech.
+            consecutiveSilenceFrames++
+            if (rms >= effectiveOnset) {
+                consecutiveResumeSpeechFrames++
+                consecutiveResumeMurmurFrames++
+            } else {
+                consecutiveResumeSpeechFrames = 0
+                consecutiveResumeMurmurFrames++
+            }
+            if (consecutiveResumeSpeechFrames >= 3 || consecutiveResumeMurmurFrames >= 8) {
+                consecutiveSilenceFrames = 0
+                consecutiveResumeSpeechFrames = 0
+                consecutiveResumeMurmurFrames = 0
+            }
         } else {
             consecutiveSilenceFrames = 0
+            consecutiveResumeSpeechFrames = 0
+            consecutiveResumeMurmurFrames = 0
         }
 
         val reachedEnd = consecutiveSilenceFrames >= targetSilenceFrames ||
@@ -527,6 +556,26 @@ class StreamingSentenceChunker(
                 }
             }
 
+            // Hold back unclosed fenced code blocks (``` ...), unclosed Markdown links `[label](url`,
+            // or incomplete `MEDIA:` directives so raw syntax is never read aloud mid-stream.
+            if (!flushAll) {
+                val holdIdx = findStreamingHoldbackIndex(current)
+                if (holdIdx >= 0) {
+                    if (holdIdx > 0) {
+                        val safePrefix = current.substring(0, holdIdx)
+                        val splitInSafe = findSplitIndex(safePrefix)
+                        if (splitInSafe > 0) {
+                            val rawPiece = safePrefix.substring(0, splitInSafe)
+                            buf.delete(0, splitInSafe)
+                            val cleaned = stripMarkdownForSpeech(rawPiece)
+                            if (cleaned.isNotEmpty()) out.addAll(splitOversized(cleaned))
+                            continue
+                        }
+                    }
+                    break
+                }
+            }
+
             if (flushAll) {
                 val cleaned = stripMarkdownForSpeech(current)
                 buf.setLength(0)
@@ -599,11 +648,46 @@ class StreamingSentenceChunker(
         }
         return pieces.filter { it.isNotEmpty() }
     }
+
+    /**
+     * Returns the earliest index where an unclosed code fence, unclosed markdown link, or trailing
+     * `MEDIA:` directive begins, or `-1` if the buffer is safe to split normally.
+     */
+    private fun findStreamingHoldbackIndex(text: String): Int {
+        var earliest = -1
+        // Odd count of ``` means we are currently inside an unclosed fenced code block.
+        var fenceIdx = text.indexOf("```")
+        var fenceCount = 0
+        var lastFenceIdx = -1
+        while (fenceIdx >= 0) {
+            fenceCount++
+            lastFenceIdx = fenceIdx
+            fenceIdx = text.indexOf("```", fenceIdx + 3)
+        }
+        if (fenceCount % 2 == 1 && lastFenceIdx >= 0) {
+            earliest = lastFenceIdx
+        }
+        // Unclosed Markdown link `[label](url...` without closing `)`
+        val openLink = text.lastIndexOf("](")
+        if (openLink > 0 && text.indexOf(')', openLink + 2) < 0) {
+            val bracketStart = text.lastIndexOf('[', openLink)
+            val linkIdx = if (bracketStart >= 0) bracketStart else openLink
+            earliest = if (earliest < 0) linkIdx else minOf(earliest, linkIdx)
+        }
+        // Trailing MEDIA: line without newline yet
+        val mediaIdx = text.lastIndexOf("MEDIA:")
+        if (mediaIdx >= 0 && text.indexOf('\n', mediaIdx) < 0) {
+            earliest = if (earliest < 0) mediaIdx else minOf(earliest, mediaIdx)
+        }
+        return earliest
+    }
 }
 
 private val THINK_BLOCK_RE = Regex("""<think[^>]*>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 private val UNCLOSED_THINK_RE = Regex("""<think[^>]*>.*$""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 private val FENCED_CODE_RE = Regex("""```[\s\S]*?```""")
+private val UNCLOSED_FENCE_RE = Regex("""```[\s\S]*$""")
+private val MEDIA_DIRECTIVE_RE = Regex("""(?m)^\s*MEDIA:[^\n]*$""")
 private val MARKDOWN_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val INLINE_CODE_RE = Regex("""`([^`]+)`""")
 private val MARKDOWN_HEADING_OR_BULLET_RE = Regex("""(?m)^\s*(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+)""")
@@ -614,10 +698,56 @@ fun stripMarkdownForSpeech(raw: String): String {
     var text = THINK_BLOCK_RE.replace(raw, " ")
     text = UNCLOSED_THINK_RE.replace(text, " ")
     text = FENCED_CODE_RE.replace(text, " ")
+    text = UNCLOSED_FENCE_RE.replace(text, " ")
+    text = MEDIA_DIRECTIVE_RE.replace(text, " ")
     text = MARKDOWN_LINK_RE.replace(text, "$1")
     text = INLINE_CODE_RE.replace(text, "$1")
     text = MARKDOWN_HEADING_OR_BULLET_RE.replace(text, "")
     text = MARKDOWN_EMPHASIS_RE.replace(text, "")
     text = MULTI_SPACE_RE.replace(text, " ").trim()
     return text
+}
+
+private val STOP_COMMAND_PUNCT_RE = Regex("""[^\p{L}\p{N}\s']""")
+private val VOICE_STOP_PHRASES = setOf(
+    "stop",
+    "stop listening",
+    "stop voice",
+    "stop voice chat",
+    "end call",
+    "end voice",
+    "end voice chat",
+    "hang up",
+    "goodbye",
+    "good bye",
+    "bye",
+    "bye bye",
+    "that's all",
+    "thats all",
+    "never mind",
+    "nevermind",
+    "cancel",
+    "quit",
+    "exit",
+    "done",
+)
+
+/**
+ * Recognizes standalone hands-free stop phrases (optionally prefixed with `"hey hermes"` / `"hermes"` / `"diaktor"`)
+ * so the user can end a call naturally without wasting an LLM round-trip — while allowing real commands
+ * like `"stop the backup service"` to pass through untouched.
+ */
+fun isVoiceStopCommand(transcript: String): Boolean {
+    val cleaned = STOP_COMMAND_PUNCT_RE.replace(transcript.lowercase(), " ")
+        .replace(MULTI_SPACE_RE, " ")
+        .trim()
+    if (cleaned.isEmpty()) return false
+    val withoutWake = cleaned
+        .removePrefix("hey hermes ")
+        .removePrefix("ok hermes ")
+        .removePrefix("hermes ")
+        .removePrefix("hey diaktor ")
+        .removePrefix("diaktor ")
+        .trim()
+    return withoutWake in VOICE_STOP_PHRASES
 }
