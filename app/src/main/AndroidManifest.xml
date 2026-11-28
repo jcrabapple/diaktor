@@ -97,6 +97,15 @@
             android:exported="false"
             android:foregroundServiceType="shortService" />
 
+        <!-- Non-exported notification shade action receivers (Allow Once / Deny & RemoteInput Reply) -->
+        <receiver
+            android:name=".push.ApprovalActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".push.NotificationReplyReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

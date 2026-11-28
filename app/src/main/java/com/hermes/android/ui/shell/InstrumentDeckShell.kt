@@ -286,6 +286,7 @@ fun InstrumentDeckShell(
     onRetryPendingMessage: (String) -> Unit = {},
     onDiscardPendingMessage: (String) -> Unit = {},
     onMovePendingToNewChat: (String) -> Unit = {},
+    onSetLockedProfile: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -734,6 +735,9 @@ fun InstrumentDeckShell(
                                 voiceProfileName = state.effectiveVoiceProfile?.displayName?.ifBlank { state.effectiveVoiceProfileName }
                                     ?: state.effectiveVoiceProfileName,
                                 onOpenVoiceWizard = onOpenVoiceWizard,
+                                profiles = state.profiles,
+                                lockedProfileName = state.lockedProfileName,
+                                onSetLockedProfile = onSetLockedProfile,
                                 modifier = contentModifier,
                             )
                         }

@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1395,10 +1397,12 @@ enum class SettingsCategory(val title: String) {
     APPEARANCE("Appearance"),
     CHAT("Chat Display"),
     VOICE("Voice & Profile"),
+    SECURITY("Security & Lock"),
     NOTIFICATIONS("Notifications & Push"),
     ABOUT("About Diaktor"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchableSettingsScreen(
     themeSource: ThemeSource,
@@ -1427,10 +1431,17 @@ fun SearchableSettingsScreen(
     voiceEngineLabel: String = "Auto",
     voiceProfileName: String = "default",
     onOpenVoiceWizard: (() -> Unit)? = null,
+    profiles: List<com.hermes.android.database.entity.ProfileEntity> = emptyList(),
+    lockedProfileName: String? = null,
+    onSetLockedProfile: (String?) -> Unit = {},
     initialCategory: SettingsCategory? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val appLockController = com.hermes.android.applock.LocalAppLockController.current
+    val appLockPolicy = appLockController?.session?.policy
+    val appLockEnabled = appLockPolicy?.enabled == true
+    val appLockTimeoutMs = appLockPolicy?.timeoutMs ?: com.hermes.android.applock.AppLockPolicy.DEFAULT_TIMEOUT_MS
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(initialCategory) }
     var endpointDraft by remember(pushEndpoint) { mutableStateOf(pushEndpoint) }
@@ -1452,16 +1463,19 @@ fun SearchableSettingsScreen(
         "tokyo", "catppuccin", "nord", "dracula", "gruvbox",
     ).any { it.contains(q) || q.contains(it) })
     val showPush = selectedCategory == SettingsCategory.NOTIFICATIONS || (searching && listOf(
-        "push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee",
+        "push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee", "reply", "shade",
     ).any { it.contains(q) || q.contains(it) })
     val showHost = selectedCategory == SettingsCategory.CONNECTION || (searching && listOf(
-        "pair", "host", "server", "qr", "tailscale", "lan", "security", "check", "connection", "diagnostics", "websocket",
+        "pair", "host", "server", "qr", "tailscale", "lan", "check", "connection", "diagnostics", "websocket",
     ).any { it.contains(q) || q.contains(it) })
     val showVoice = selectedCategory == SettingsCategory.VOICE || (searching && listOf(
-        "voice", "gemini", "live", "stt", "tts", "mic", "profile", "wizard", "call",
+        "voice", "gemini", "live", "stt", "tts", "mic", "wizard", "call",
+    ).any { it.contains(q) || q.contains(it) })
+    val showSecurity = selectedCategory == SettingsCategory.SECURITY || (searching && listOf(
+        "security", "lock", "biometric", "fingerprint", "pin", "privacy", "secure", "timeout", "profile",
     ).any { it.contains(q) || q.contains(it) })
     val showAbout = selectedCategory == SettingsCategory.ABOUT || (searching && listOf(
-        "about", "version", "diaktor", "security", "keystore",
+        "about", "version", "diaktor", "keystore",
     ).any { it.contains(q) || q.contains(it) })
 
     val matchingControlSurfaces = remember(q) {
@@ -1485,6 +1499,17 @@ fun SearchableSettingsScreen(
     val chatSummary = "${thinkingVerbosity.label} thinking · ${toolCallVerbosity.label} tools"
     val connectionSummary = "${if (isOnline) "Connected" else "Offline"} · ${serverName.ifBlank { "Hermes" }}"
     val voiceSummary = "$voiceEngineLabel · $voiceProfileName"
+    val securitySummary = buildString {
+        append(
+            if (appLockEnabled) {
+                "App Lock (${com.hermes.android.applock.AppLockPolicy.timeoutLabel(appLockTimeoutMs)})"
+            } else {
+                "App Lock off"
+            }
+        )
+        append(" · ")
+        append(if (!lockedProfileName.isNullOrBlank()) "Locked: $lockedProfileName" else "Profile unlocked")
+    }
     val pushSummary = if (pushEndpoint.isNotBlank()) {
         "${FlavorPushTransport.DISPLAY_NAME} · Configured"
     } else {
@@ -1550,6 +1575,7 @@ fun SearchableSettingsScreen(
                         Triple(SettingsCategory.APPEARANCE, Icons.Outlined.Palette, appearanceSummary),
                         Triple(SettingsCategory.CHAT, Icons.AutoMirrored.Outlined.Chat, chatSummary),
                         Triple(SettingsCategory.VOICE, Icons.Outlined.GraphicEq, voiceSummary),
+                        Triple(SettingsCategory.SECURITY, Icons.Outlined.Lock, securitySummary),
                         Triple(SettingsCategory.NOTIFICATIONS, Icons.Outlined.Notifications, pushSummary),
                         Triple(SettingsCategory.ABOUT, Icons.Outlined.Info, aboutSummary),
                     )
@@ -1862,6 +1888,36 @@ fun SearchableSettingsScreen(
             }
 
             if (showPush) {
+                item(key = "notification_shade_privacy") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_shade_actions_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "SHADE ACTIONS & LOCKSCREEN PRIVACY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = if (appLockEnabled) {
+                                    "Inline Reply and Allow Once / Deny actions are paused while App Lock is enabled, and notification previews are redacted."
+                                } else {
+                                    "Active: tap Allow Once / Deny on approval alerts or reply inline directly from the Android notification shade."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 item(key = "encrypted_push") {
                     Surface(
                         color = cs.surfaceContainer,
@@ -2002,6 +2058,152 @@ fun SearchableSettingsScreen(
                                         .testTag("settings_open_voice_wizard"),
                                 ) {
                                     Text("Open Voice Setup Wizard")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showSecurity) {
+                item(key = "app_lock_settings") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_security_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "APP LOCK & PRIVACY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Require biometrics or screen lock",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Locks Diaktor when backgrounded or screen turns off, blocks screenshots/recents (FLAG_SECURE), and hides inline notification replies.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = appLockEnabled,
+                                    enabled = appLockController != null &&
+                                        appLockController.session.pendingAuth == null &&
+                                        appLockController.session.credentialRequest == null,
+                                    onCheckedChange = { wantEnabled ->
+                                        appLockController?.authenticate(
+                                            if (wantEnabled) {
+                                                com.hermes.android.applock.AppLockAuthAction.ENABLE
+                                            } else {
+                                                com.hermes.android.applock.AppLockAuthAction.DISABLE
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("settings_app_lock_toggle"),
+                                )
+                            }
+                            appLockController?.session?.errorMessage?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.error,
+                                )
+                            }
+                            if (appLockEnabled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Re-lock timeout",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurface,
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        val timeouts = com.hermes.android.applock.AppLockPolicy.TIMEOUTS
+                                        timeouts.forEachIndexed { idx, ms ->
+                                            val shortLabel = when (ms) {
+                                                0L -> "Now"
+                                                30_000L -> "30s"
+                                                60_000L -> "1m"
+                                                300_000L -> "5m"
+                                                else -> "${ms / 1000L}s"
+                                            }
+                                            SegmentedButton(
+                                                selected = appLockTimeoutMs == ms,
+                                                onClick = { appLockController?.session?.changeTimeout(ms) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, timeouts.size),
+                                                modifier = Modifier
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag("settings_app_lock_timeout_$ms"),
+                                            ) {
+                                                Text(shortLabel, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "profile_lock_settings") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_profile_lock_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "PROFILE LOCK (TEXT CHATS)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Pin text chats and notification deep-links to one profile. Your Home screen voice call profile remains independent.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = lockedProfileName.isNullOrBlank(),
+                                    onClick = { onSetLockedProfile(null) },
+                                    label = { Text("Unlocked") },
+                                    modifier = Modifier.testTag("settings_profile_lock_off"),
+                                )
+                                profiles.forEach { profile ->
+                                    val isSelected = lockedProfileName.equals(profile.name, ignoreCase = true)
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { onSetLockedProfile(profile.name) },
+                                        label = { Text(profile.displayName.ifBlank { profile.name }) },
+                                        modifier = Modifier.testTag("settings_profile_lock_${profile.name}"),
+                                    )
                                 }
                             }
                         }

@@ -98,6 +98,7 @@ class HermesApplication : Application() {
     val draftStore by lazy { DraftStore(this) }
     val slashUsageStore by lazy { SlashUsageStore(this) }
     val pastedImageStore by lazy { PastedImageStore(this) }
+    val profileLockStore by lazy { com.hermes.android.applock.ProfileLockStore(this) }
 
     val clipboardManager: ClipboardManager by lazy {
         getSystemService(CLIPBOARD_SERVICE) as ClipboardManager

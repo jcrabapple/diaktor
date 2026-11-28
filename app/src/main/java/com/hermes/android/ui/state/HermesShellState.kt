@@ -123,6 +123,7 @@ data class HermesShellUiState(
     val profiles: List<ProfileEntity> = emptyList(),
     val activeProfileName: String = "default",
     val preferredVoiceProfile: String? = null,
+    val lockedProfileName: String? = null,
     val sessions: List<SessionEntity> = emptyList(),
     val activeSessionId: String? = null,
     val timeline: List<TimelineItemEntity> = emptyList(),

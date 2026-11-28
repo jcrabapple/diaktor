@@ -1,5 +1,6 @@
 package com.hermes.android.push
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,12 +11,14 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hermes.android.MainActivity
+import com.hermes.android.applock.AppLockStore
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.crypto.WebPushCrypto
 import com.hermes.android.protocol.crypto.WebPushKeyMaterial
@@ -162,6 +165,7 @@ class PushKeyManager(
  */
 object HermesPushProcessor {
     const val CHANNEL_ID_APPROVALS = "hermes_approvals_v1"
+    const val CHANNEL_ID_CHAT_REPLIES = "hermes_chat_replies_v1"
     const val EXTRA_PROFILE = "hermes_push_profile"
     const val EXTRA_SESSION_ID = "hermes_push_session_id"
     const val EXTRA_PROMPT_ID = "hermes_push_prompt_id"
@@ -183,19 +187,12 @@ object HermesPushProcessor {
         )
     }
 
-    fun postNotification(context: Context, payload: DecryptedPushPayload) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID_APPROVALS,
-                "Hermes Approvals & Prompts",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "End-to-end encrypted approval and clarification prompts from your Hermes host."
-            }
-            nm.createNotificationChannel(channel)
-        }
-
+    fun buildApprovalNotification(
+        context: Context,
+        payload: DecryptedPushPayload,
+        appLocked: Boolean = AppLockStore.blocksNotificationReplies(context),
+    ): Notification {
+        val notificationId = payload.promptId.hashCode().takeIf { it != 0 } ?: 7101
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_PROFILE, payload.profile)
@@ -204,22 +201,246 @@ object HermesPushProcessor {
         }
         val pi = PendingIntent.getActivity(
             context,
-            payload.promptId.hashCode(),
+            notificationId,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID_APPROVALS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID_APPROVALS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(payload.title)
-            .setContentText(payload.preview)
+            .setContentTitle(if (appLocked) "Diaktor" else payload.title)
+            .setContentText(if (appLocked) "Approval waiting — unlock Diaktor to review" else payload.preview)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(if (appLocked) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+
+        if (!appLocked && payload.kind.equals("approval", ignoreCase = true) && payload.promptId.isNotBlank()) {
+            val allowOnceIntent = Intent(context, ApprovalActionReceiver::class.java).apply {
+                action = ApprovalActionReceiver.ACTION_APPROVAL_DECISION
+                putExtra(ApprovalActionReceiver.EXTRA_REQUEST_ID, payload.promptId)
+                putExtra(ApprovalActionReceiver.EXTRA_CHOICE, ApprovalShadeHandler.CHOICE_ONCE)
+                putExtra(ApprovalActionReceiver.EXTRA_PROFILE, payload.profile)
+                putExtra(ApprovalActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
+                putExtra(ApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val allowPi = PendingIntent.getBroadcast(
+                context,
+                notificationId * 31 + 1,
+                allowOnceIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val denyIntent = Intent(context, ApprovalActionReceiver::class.java).apply {
+                action = ApprovalActionReceiver.ACTION_APPROVAL_DECISION
+                putExtra(ApprovalActionReceiver.EXTRA_REQUEST_ID, payload.promptId)
+                putExtra(ApprovalActionReceiver.EXTRA_CHOICE, ApprovalShadeHandler.CHOICE_DENY)
+                putExtra(ApprovalActionReceiver.EXTRA_PROFILE, payload.profile)
+                putExtra(ApprovalActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
+                putExtra(ApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val denyPi = PendingIntent.getBroadcast(
+                context,
+                notificationId * 31 + 2,
+                denyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            builder.addAction(0, "Allow Once", allowPi)
+            builder.addAction(0, "Deny", denyPi)
+        }
+        return builder.build()
+    }
+
+    fun postNotification(context: Context, payload: DecryptedPushPayload) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannels(nm)
+        val notificationId = payload.promptId.hashCode().takeIf { it != 0 } ?: 7101
+        val notification = buildApprovalNotification(context, payload)
+        runCatching { nm.notify(notificationId, notification) }
+    }
+
+    fun buildChatReplyNotification(
+        context: Context,
+        profileName: String,
+        sessionId: String,
+        title: String,
+        preview: String,
+        appLocked: Boolean = AppLockStore.blocksNotificationReplies(context),
+    ): Notification {
+        val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7201
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_PROFILE, profileName)
+            putExtra(EXTRA_SESSION_ID, sessionId)
+        }
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID_CHAT_REPLIES)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(if (appLocked) "Diaktor" else title.ifBlank { "Hermes" })
+            .setContentText(if (appLocked) "New reply — unlock Diaktor to view" else preview)
+            .setStyle(
+                if (appLocked) null else NotificationCompat.BigTextStyle().bigText(preview)
+            )
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(if (appLocked) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+
+        if (!appLocked && sessionId.isNotBlank()) {
+            val remoteInput = RemoteInput.Builder(NotificationReplyReceiver.KEY_TEXT_REPLY)
+                .setLabel("Reply to Hermes…")
+                .build()
+            val replyIntent = Intent(context, NotificationReplyReceiver::class.java).apply {
+                action = NotificationReplyReceiver.ACTION_INLINE_REPLY
+                setPackage(context.packageName)
+                putExtra(NotificationReplyReceiver.EXTRA_PROFILE, profileName)
+                putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
+                putExtra(NotificationReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val replyPi = PendingIntent.getBroadcast(
+                context,
+                notificationId * 31 + 7,
+                replyIntent,
+                replyFlags,
+            )
+            val replyAction = NotificationCompat.Action.Builder(0, "Reply", replyPi)
+                .addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(false)
+                .build()
+            builder.addAction(replyAction)
+        }
+        return builder.build()
+    }
+
+    fun postChatReplyNotification(
+        context: Context,
+        profileName: String,
+        sessionId: String,
+        title: String,
+        preview: String,
+    ) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannels(nm)
+        val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7201
+        val notification = buildChatReplyNotification(context, profileName, sessionId, title, preview)
+        runCatching { nm.notify(notificationId, notification) }
+    }
+
+    fun postApprovalOutcomeNotification(
+        context: Context,
+        notificationId: Int,
+        profileName: String,
+        sessionId: String?,
+        choice: String,
+        outcome: ApprovalShadeOutcome,
+    ) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannels(nm)
+        val statusText = when (outcome) {
+            ApprovalShadeOutcome.SENT, ApprovalShadeOutcome.RESOLVED ->
+                if (choice == ApprovalShadeHandler.CHOICE_ONCE) "Approved once" else "Denied"
+            ApprovalShadeOutcome.REFUSED_APP_LOCKED -> "Unlock Diaktor to respond to approvals"
+            ApprovalShadeOutcome.DISCONNECTED -> "Disconnected — open Diaktor to respond"
+            ApprovalShadeOutcome.STALE -> "Approval request already resolved or expired"
+            ApprovalShadeOutcome.REFUSED_INVALID_CHOICE, ApprovalShadeOutcome.FAILED ->
+                "Could not send decision — open Diaktor to retry"
+        }
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_PROFILE, profileName)
+            if (!sessionId.isNullOrBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID_APPROVALS)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Diaktor Approval")
+            .setContentText(statusText)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
+        runCatching { nm.notify(notificationId, notification) }
+    }
 
-        runCatching { nm.notify(payload.promptId.hashCode().takeIf { it != 0 } ?: 7101, notification) }
+    fun postRepliedNotification(
+        context: Context,
+        notificationId: Int,
+        profileName: String,
+        sessionId: String,
+        outcome: NotificationReplyOutcome,
+    ) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannels(nm)
+        val statusText = when (outcome) {
+            NotificationReplyOutcome.SENT -> "Replied"
+            NotificationReplyOutcome.QUEUED_OFFLINE -> "Reply queued — will send on reconnect"
+            NotificationReplyOutcome.REFUSED_APP_LOCKED -> "Unlock Diaktor to reply"
+            NotificationReplyOutcome.REFUSED_PROFILE_LOCKED -> "Blocked by Profile Lock"
+            NotificationReplyOutcome.UNKNOWN_SESSION,
+            NotificationReplyOutcome.EMPTY_REPLY,
+            NotificationReplyOutcome.FAILED -> "Could not send reply — open Diaktor"
+        }
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_PROFILE, profileName)
+            putExtra(EXTRA_SESSION_ID, sessionId)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID_CHAT_REPLIES)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Diaktor")
+            .setContentText(statusText)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(notificationId, notification) }
+    }
+
+    private fun ensureChannels(nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID_APPROVALS,
+                    "Hermes Approvals & Prompts",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "End-to-end encrypted approval and clarification prompts from your Hermes host."
+                }
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID_CHAT_REPLIES,
+                    "Hermes Chat Replies",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Background assistant replies with inline quick reply when App Lock is off."
+                }
+            )
+        }
     }
 }

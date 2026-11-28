@@ -3,7 +3,10 @@ package com.hermes.android.ui.state
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.hermes.android.applock.ProfileLockStore
 import com.hermes.android.audio.VoicePhase
+import com.hermes.android.push.NotificationActionRegistry
+import com.hermes.android.protocol.model.ServerRequestPayload
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.chained.SpokenApprovalDecision
 import com.hermes.android.audio.chained.parseSpokenApproval
@@ -108,10 +111,17 @@ class HermesShellViewModel(
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
     private val draftStore: DraftStore? = null,
     private val slashUsageStore: SlashUsageStore? = null,
+    private val profileLockStore: ProfileLockStore? = null,
+    private val onBackgroundApprovalArrived: ((requestId: String, profileName: String, sessionId: String?, title: String, preview: String) -> Unit)? = null,
+    private val onBackgroundReplyArrived: ((profileName: String, sessionId: String, title: String, preview: String) -> Unit)? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        HermesShellUiState(activeWorkspaceDestination = WorkspaceDestination.HOME)
+        HermesShellUiState(
+            activeWorkspaceDestination = WorkspaceDestination.HOME,
+            lockedProfileName = profileLockStore?.readLockedProfile(),
+            activeProfileName = profileLockStore?.readLockedProfile() ?: "default",
+        )
     )
     val uiState: StateFlow<HermesShellUiState> = _uiState.asStateFlow()
 
@@ -170,6 +180,7 @@ class HermesShellViewModel(
             gatewayClient.unregisterServerRequestHandler(handler)
         }
         registeredServerRequestHandler = null
+        openServerRequests.keys.forEach { NotificationActionRegistry.openApprovalRequests.remove(it) }
         openServerRequests.clear()
         super.onCleared()
     }
@@ -201,8 +212,12 @@ class HermesShellViewModel(
     private fun observeGateway() {
         val handler = ServerRequestHandler { req ->
             openServerRequests[req.id] = req
+            if (req.payload is ServerRequestPayload.Approval) {
+                NotificationActionRegistry.openApprovalRequests[req.id] = req
+            }
             val serverId = _uiState.value.activeServer?.serverId ?: return@ServerRequestHandler false
             val profile = _uiState.value.activeProfileName
+            val activeSessionId = _uiState.value.activeSessionId
             viewModelScope.launch {
                 coordinator.onServerRequest(
                     serverId = serverId,
@@ -210,6 +225,14 @@ class HermesShellViewModel(
                     requestId = req.id,
                     payload = req.payload,
                 )
+            }
+            if (!NotificationActionRegistry.isAppInForeground && req.payload is ServerRequestPayload.Approval) {
+                val approval = req.payload as ServerRequestPayload.Approval
+                val title = "Approval: ${approval.toolName?.takeIf { it.isNotBlank() } ?: "Tool"}"
+                val preview = approval.command?.takeIf { it.isNotBlank() }
+                    ?: approval.description?.takeIf { it.isNotBlank() }
+                    ?: "Action requires approval"
+                onBackgroundApprovalArrived?.invoke(req.id, profile, activeSessionId, title, preview)
             }
             true
         }
@@ -338,6 +361,17 @@ class HermesShellViewModel(
                         usage = it,
                         targetSessionId = event.meta.sessionId?.takeIf { s -> s.isNotBlank() },
                     )
+                }
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    val sid = event.meta.sessionId.takeIf { it.isNotBlank() } ?: _uiState.value.activeSessionId
+                    val preview = event.payload.rendered?.trim()?.takeIf { it.isNotBlank() }
+                        ?: (event.payload.text as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    if (!sid.isNullOrBlank() && preview != null) {
+                        val sessionMatch = _uiState.value.sessions.firstOrNull { it.sessionId == sid }
+                        val profile = sessionMatch?.profileName?.takeIf { it.isNotBlank() } ?: _uiState.value.activeProfileName
+                        val title = sessionMatch?.title?.takeIf { it.isNotBlank() } ?: "Hermes"
+                        onBackgroundReplyArrived?.invoke(profile, sid, title, preview.take(280))
+                    }
                 }
             }
             else -> Unit
@@ -562,9 +596,13 @@ class HermesShellViewModel(
         profilesJob?.cancel()
         profilesJob = viewModelScope.launch {
             store.database.profileDao().observeProfiles(server.serverId).collect { profiles ->
-                val chosenProfile = _uiState.value.activeProfileName.takeIf { name ->
-                    profiles.any { it.name == name }
-                } ?: profiles.firstOrNull { it.isDefault }?.name ?: server.defaultProfile
+                val locked = _uiState.value.lockedProfileName
+                val chosenProfile = locked?.takeIf { name -> profiles.any { it.name == name } }
+                    ?: _uiState.value.activeProfileName.takeIf { name ->
+                        profiles.any { it.name == name }
+                    }
+                    ?: profiles.firstOrNull { it.isDefault }?.name
+                    ?: server.defaultProfile
                 _uiState.update {
                     it.copy(
                         profiles = profiles,
@@ -2112,7 +2150,33 @@ class HermesShellViewModel(
         }
     }
 
+    fun setLockedProfile(profileName: String?) {
+        val clean = profileName?.trim()?.takeIf { it.isNotBlank() }
+        profileLockStore?.setLockedProfile(clean)
+        val cur = _uiState.value
+        _uiState.update { it.copy(lockedProfileName = clean) }
+        if (clean != null && clean != cur.activeProfileName) {
+            val target = cur.profiles.firstOrNull { it.name == clean }
+            if (target != null) {
+                openCanonicalBotChatInternal(target)
+            } else {
+                _uiState.update { it.copy(activeProfileName = clean) }
+            }
+        }
+    }
+
     fun openCanonicalBotChat(profile: ProfileEntity) {
+        val locked = _uiState.value.lockedProfileName
+        if (!locked.isNullOrBlank() && !locked.equals(profile.name, ignoreCase = true)) {
+            _uiState.update {
+                it.copy(chatActionBanner = "Profile locked to $locked. Unlock in Settings → Security & Lock.")
+            }
+            return
+        }
+        openCanonicalBotChatInternal(profile)
+    }
+
+    private fun openCanonicalBotChatInternal(profile: ProfileEntity) {
         viewModelScope.launch {
             val prevState = _uiState.value
             inEphemeralNewChat = false
@@ -3025,6 +3089,7 @@ class HermesShellViewModel(
                 val serverId = _uiState.value.activeServer?.serverId ?: return@launch
                 val pending = _uiState.value.pendingLaneARequests.firstOrNull { it.requestId == requestId }
                 val incoming = openServerRequests.remove(requestId)
+                NotificationActionRegistry.openApprovalRequests.remove(requestId)
                 var delivered = false
                 if (incoming != null) {
                     delivered = runCatching {
@@ -3716,7 +3781,15 @@ class HermesShellViewModel(
 
     fun openNotificationTarget(profileName: String?, sessionId: String?) {
         val current = _uiState.value
-        val targetProfile = profileName?.takeIf { it.isNotBlank() } ?: current.activeProfileName
+        val locked = current.lockedProfileName
+        val requestedProfile = profileName?.takeIf { it.isNotBlank() } ?: current.activeProfileName
+        if (!locked.isNullOrBlank() && !locked.equals(requestedProfile, ignoreCase = true)) {
+            _uiState.update {
+                it.copy(chatActionBanner = "Profile locked to $locked. Unlock in Settings → Security & Lock.")
+            }
+            return
+        }
+        val targetProfile = requestedProfile
         val serverId = current.activeServer?.serverId
         val profileChanged = targetProfile != current.activeProfileName
         val resolvedSessionId = when {
@@ -4491,6 +4564,9 @@ class HermesShellViewModelFactory(
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
     private val draftStore: DraftStore? = null,
     private val slashUsageStore: SlashUsageStore? = null,
+    private val profileLockStore: ProfileLockStore? = null,
+    private val onBackgroundApprovalArrived: ((requestId: String, profileName: String, sessionId: String?, title: String, preview: String) -> Unit)? = null,
+    private val onBackgroundReplyArrived: ((profileName: String, sessionId: String, title: String, preview: String) -> Unit)? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -4503,6 +4579,9 @@ class HermesShellViewModelFactory(
             onPrivacyCurtainChanged = onPrivacyCurtainChanged,
             draftStore = draftStore,
             slashUsageStore = slashUsageStore,
+            profileLockStore = profileLockStore,
+            onBackgroundApprovalArrived = onBackgroundApprovalArrived,
+            onBackgroundReplyArrived = onBackgroundReplyArrived,
         ) as T
     }
 }

@@ -74,6 +74,7 @@ fun LaneBPrivacyCurtainOverlay(
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    val appLockController = com.hermes.android.applock.LocalAppLockController.current
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
 
@@ -83,6 +84,7 @@ fun LaneBPrivacyCurtainOverlay(
 
     DisposableEffect(prompt.requestId) {
         val window = (view.context as? Activity)?.window
+        appLockController?.setExternalSecureWindow(true)
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onFlagSecureChanged?.invoke(true)
         onCurtainLifecycle(true)
@@ -90,7 +92,10 @@ fun LaneBPrivacyCurtainOverlay(
         onDispose {
             secretValue = ""
             identifierValue = ""
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            appLockController?.setExternalSecureWindow(false)
+            if (appLockController?.session?.policy?.enabled != true) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             onFlagSecureChanged?.invoke(false)
             onCurtainLifecycle(false)
         }

@@ -23,7 +23,11 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.ViewModelProvider
+import com.hermes.android.applock.AppLockController
+import com.hermes.android.applock.AppLockHost
 import com.hermes.android.audio.VoicePhase
+import com.hermes.android.protocol.model.DecryptedPushPayload
+import com.hermes.android.push.NotificationActionRegistry
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.chained.DeviceLockGate
 import com.hermes.android.audio.chained.VadSpeedPreset
@@ -49,11 +53,13 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var shellViewModel: HermesShellViewModel
+    private lateinit var appLockController: AppLockController
     private val pendingVoiceLaunchPermissionRequest = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        appLockController = AppLockController(this)
 
         val app = application as HermesApplication
         val appContext = applicationContext
@@ -77,6 +83,29 @@ class MainActivity : ComponentActivity() {
                 },
                 draftStore = app.draftStore,
                 slashUsageStore = app.slashUsageStore,
+                profileLockStore = app.profileLockStore,
+                onBackgroundApprovalArrived = { requestId, profileName, sessionId, title, preview ->
+                    HermesPushProcessor.postNotification(
+                        context = appContext,
+                        payload = DecryptedPushPayload(
+                            kind = "approval",
+                            promptId = requestId,
+                            sessionId = sessionId.orEmpty(),
+                            profile = profileName,
+                            title = title,
+                            preview = preview,
+                        ),
+                    )
+                },
+                onBackgroundReplyArrived = { profileName, sessionId, title, preview ->
+                    HermesPushProcessor.postChatReplyNotification(
+                        context = appContext,
+                        profileName = profileName,
+                        sessionId = sessionId,
+                        title = title,
+                        preview = preview,
+                    )
+                },
             ),
         )[HermesShellViewModel::class.java]
 
@@ -304,6 +333,10 @@ class MainActivity : ComponentActivity() {
                 polarity = settings.themePolarity,
                 forceDarkStatusBarIcons = uiState.dockState == LiveDockState.FULL_VOICE_STAGE,
             ) {
+                AppLockHost(
+                    controller = appLockController,
+                    onExit = { moveTaskToBack(true) },
+                ) {
                 InstrumentDeckShell(
                     state = uiState,
                     themeSource = settings.themeSource,
@@ -519,7 +552,9 @@ class MainActivity : ComponentActivity() {
                     onRetryPendingMessage = shellViewModel::retryPendingMessage,
                     onDiscardPendingMessage = shellViewModel::discardPendingMessage,
                     onMovePendingToNewChat = shellViewModel::movePendingMessageToNewChat,
+                    onSetLockedProfile = shellViewModel::setLockedProfile,
                 )
+                }
             }
         }
     }
@@ -529,8 +564,27 @@ class MainActivity : ComponentActivity() {
         ApprovalWatchShortService.stop(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        NotificationActionRegistry.isAppInForeground = true
+        if (::appLockController.isInitialized) {
+            appLockController.resume()
+        }
+    }
+
+    override fun onPause() {
+        NotificationActionRegistry.isAppInForeground = false
+        if (::appLockController.isInitialized) {
+            appLockController.pause()
+        }
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
+        if (::appLockController.isInitialized) {
+            appLockController.stop()
+        }
         val app = application as HermesApplication
         app.appScope.launch {
             runCatching { app.databaseStore.onLifecyclePause() }
@@ -546,6 +600,13 @@ class MainActivity : ComponentActivity() {
                 ApprovalWatchShortService.start(this, summary)
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (::appLockController.isInitialized) {
+            appLockController.destroy()
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
