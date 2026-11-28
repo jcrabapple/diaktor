@@ -162,7 +162,81 @@ data class CronActionResponse(
     @SerialName("job_id") val jobId: String? = null,
 )
 
-// ── Skills (/api/skills, /api/skills/content) ───────────────────────────────
+@Serializable
+data class CreateCronJobRequest(
+    val name: String = "",
+    val schedule: String,
+    val prompt: String = "",
+    val deliver: String = "local",
+    val timezone: String? = null,
+)
+
+@Serializable
+data class UpdateCronJobRequest(
+    val updates: Map<String, JsonElement>,
+)
+
+// ── Skills (/api/skills, /api/skills/content, /api/skills/hub/*) ────────────
+
+@Serializable
+data class SaveSkillContentRequest(
+    val name: String,
+    val content: String,
+)
+
+@Serializable
+data class HubSkillSummary(
+    val name: String,
+    val description: String = "",
+    val source: String? = null,
+    val category: String? = null,
+    val identifier: String? = null,
+    @SerialName("trust_level") val trustLevel: String? = null,
+    val repo: String? = null,
+    val tags: List<String> = emptyList(),
+) {
+    val effectiveIdentifier: String
+        get() = identifier?.takeIf { it.isNotBlank() } ?: name
+}
+
+@Serializable
+data class SkillHubInstalledEntry(
+    val name: String? = null,
+    @SerialName("trust_level") val trustLevel: String? = null,
+    @SerialName("scan_verdict") val scanVerdict: String? = null,
+)
+
+@Serializable
+data class SkillHubSearchResponse(
+    val results: List<HubSkillSummary> = emptyList(),
+    @SerialName("source_counts") val sourceCounts: Map<String, Int> = emptyMap(),
+    @SerialName("timed_out") val timedOut: List<String> = emptyList(),
+    val installed: Map<String, SkillHubInstalledEntry> = emptyMap(),
+)
+
+@Serializable
+data class SkillHubInstallRequest(
+    val identifier: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class SkillHubActionResponse(
+    val ok: Boolean = true,
+    val message: String? = null,
+    val error: String? = null,
+)
+
+// ── Host Logs (/api/logs) ───────────────────────────────────────────────────
+
+@Serializable
+data class HostLogsResponse(
+    val lines: List<String>? = null,
+    val logs: List<String>? = null,
+) {
+    val allLines: List<String>
+        get() = lines ?: logs ?: emptyList()
+}
 
 @Serializable
 data class SkillSummary(

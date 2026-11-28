@@ -3184,6 +3184,7 @@ class HermesShellViewModel(
             WorkspaceDestination.MEMORY -> refreshMemoryStatus()
             WorkspaceDestination.CONNECTORS -> refreshConnectorsAndWebhooks()
             WorkspaceDestination.ANALYTICS -> refreshAnalytics()
+            WorkspaceDestination.LOGS -> refreshHostLogs()
             else -> Unit
         }
     }
@@ -3539,6 +3540,71 @@ class HermesShellViewModel(
         }
     }
 
+    fun createCronJob(name: String, schedule: String, prompt: String, deliver: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.createCronJob(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    request = com.hermes.android.protocol.model.CreateCronJobRequest(
+                        name = name,
+                        schedule = schedule,
+                        prompt = prompt,
+                        deliver = deliver,
+                    ),
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Created scheduled job \"$name\".")) }
+                refreshCronJobs()
+            }.onFailure { err ->
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Create cron job failed: ${err.message.orEmpty().take(80)}")) }
+            }
+        }
+    }
+
+    fun updateCronJob(jobId: String, name: String, schedule: String, prompt: String, deliver: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.updateCronJob(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    jobId = jobId,
+                    updates = mapOf(
+                        "name" to JsonPrimitive(name),
+                        "schedule" to JsonPrimitive(schedule),
+                        "prompt" to JsonPrimitive(prompt),
+                        "deliver" to JsonPrimitive(deliver),
+                    ),
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Updated scheduled job \"$name\".")) }
+                refreshCronJobs()
+            }.onFailure { err ->
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Update cron job failed: ${err.message.orEmpty().take(80)}")) }
+            }
+        }
+    }
+
+    fun deleteCronJob(jobId: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.deleteCronJob(ctx.serverId, ctx.endpoint, jobId, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Deleted scheduled job.")) }
+                refreshCronJobs()
+            }.onFailure { err ->
+                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Delete cron job failed: ${err.message.orEmpty().take(80)}")) }
+            }
+        }
+    }
+
     fun refreshSkillsMcpPlugins() {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
@@ -3625,8 +3691,148 @@ class HermesShellViewModel(
                     selectedSkillName = null,
                     selectedSkillContent = null,
                     isLoadingSkillContent = false,
+                    isSavingSkillContent = false,
                 )
             )
+        }
+    }
+
+    fun saveSkillContent(name: String, content: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isSavingSkillContent = true)) }
+            runCatching {
+                restClient.saveSkillContent(ctx.serverId, ctx.endpoint, name, content, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            selectedSkillContent = content,
+                            isSavingSkillContent = false,
+                            statusBanner = "Saved $name SKILL.md.",
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            isSavingSkillContent = false,
+                            statusBanner = "Save SKILL.md failed: ${err.message.orEmpty().take(80)}",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun searchSkillsHub(query: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update {
+                it.copy(
+                    controlPlane = it.controlPlane.copy(
+                        skillHubQuery = query,
+                        isSearchingSkillHub = true,
+                        statusBanner = null,
+                    )
+                )
+            }
+            runCatching {
+                restClient.searchSkillsHub(ctx.serverId, ctx.endpoint, query, limit = 30, profile = ctx.profile, allowInsecureLan = ctx.allowInsecureLan)
+            }.onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            skillHubResults = resp.results,
+                            isSearchingSkillHub = false,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            isSearchingSkillHub = false,
+                            statusBanner = "Skills Hub search failed: ${err.message.orEmpty().take(80)}",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun installHubSkill(identifier: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.installHubSkill(ctx.serverId, ctx.endpoint, identifier, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            statusBanner = resp.message?.takeIf { m -> m.isNotBlank() } ?: "Installed skill $identifier.",
+                        )
+                    )
+                }
+                refreshSkillsMcpPlugins()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            statusBanner = "Install skill failed: ${err.message.orEmpty().take(80)}",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshHostLogs(
+        file: String = _uiState.value.controlPlane.hostLogFile,
+        level: String = _uiState.value.controlPlane.hostLogLevel,
+    ) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update {
+                it.copy(
+                    controlPlane = it.controlPlane.copy(
+                        hostLogFile = file,
+                        hostLogLevel = level,
+                        isLoading = true,
+                        statusBanner = null,
+                    )
+                )
+            }
+            runCatching {
+                restClient.getHostLogs(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    file = file,
+                    lines = 200,
+                    level = level,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            hostLogLines = resp.allLines,
+                            isLoading = false,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            isLoading = false,
+                            statusBanner = "Host logs error: ${err.message.orEmpty().take(80)}",
+                        )
+                    )
+                }
+            }
         }
     }
 

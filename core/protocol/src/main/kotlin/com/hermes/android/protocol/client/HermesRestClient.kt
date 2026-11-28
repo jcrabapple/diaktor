@@ -11,8 +11,15 @@ import com.hermes.android.protocol.model.AudioTranscribeRequest
 import com.hermes.android.protocol.model.AudioTranscribeResponse
 import com.hermes.android.protocol.model.AuthProvidersResponse
 import com.hermes.android.protocol.model.ConfigUpdateRequest
+import com.hermes.android.protocol.model.CreateCronJobRequest
 import com.hermes.android.protocol.model.CronActionResponse
 import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.protocol.model.HostLogsResponse
+import com.hermes.android.protocol.model.SaveSkillContentRequest
+import com.hermes.android.protocol.model.SkillHubActionResponse
+import com.hermes.android.protocol.model.SkillHubInstallRequest
+import com.hermes.android.protocol.model.SkillHubSearchResponse
+import com.hermes.android.protocol.model.UpdateCronJobRequest
 import com.hermes.android.protocol.model.DashboardPasswordLoginRequest
 import com.hermes.android.protocol.model.DashboardPasswordLoginResponse
 import com.hermes.android.protocol.model.EndpointDescriptor
@@ -1036,6 +1043,64 @@ class HermesRestClient(
         ) { HermesJson.decodeFromString(CronActionResponse.serializer(), it) }
     }
 
+    suspend fun createCronJob(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        request: CreateCronJobRequest,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): CronJobSummary {
+        val payload = HermesJson.encodeToString(CreateCronJobRequest.serializer(), request)
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/cron/jobs",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(CronJobSummary.serializer(), it) }
+    }
+
+    suspend fun updateCronJob(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        jobId: String,
+        updates: Map<String, kotlinx.serialization.json.JsonElement>,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): CronJobSummary {
+        val encodedId = java.net.URLEncoder.encode(jobId, "UTF-8")
+        val payload = HermesJson.encodeToString(
+            UpdateCronJobRequest.serializer(),
+            UpdateCronJobRequest(updates = updates),
+        )
+        return authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/cron/jobs/$encodedId",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(CronJobSummary.serializer(), it) }
+    }
+
+    suspend fun deleteCronJob(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        jobId: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encodedId = java.net.URLEncoder.encode(jobId, "UTF-8")
+        authenticatedDelete(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/cron/jobs/$encodedId",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
     suspend fun getSkills(
         serverId: String,
         endpoint: EndpointDescriptor,
@@ -1078,6 +1143,96 @@ class HermesRestClient(
         },
         allowInsecureLan = allowInsecureLan,
     ) { HermesJson.decodeFromString(SkillContentResponse.serializer(), it) }
+
+    suspend fun saveSkillContent(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        content: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            SaveSkillContentRequest.serializer(),
+            SaveSkillContentRequest(name = name, content = content),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/skills/content",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun searchSkillsHub(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        query: String,
+        limit: Int = 30,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SkillHubSearchResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/skills/hub/search",
+        query = buildList {
+            add("q" to query)
+            add("limit" to limit.coerceIn(1, 100).toString())
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(SkillHubSearchResponse.serializer(), it) }
+
+    suspend fun installHubSkill(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        identifier: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SkillHubActionResponse {
+        val payload = HermesJson.encodeToString(
+            SkillHubInstallRequest.serializer(),
+            SkillHubInstallRequest(identifier = identifier, profile = profile),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/skills/hub/install",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { raw ->
+            runCatching { HermesJson.decodeFromString(SkillHubActionResponse.serializer(), raw) }
+                .getOrDefault(SkillHubActionResponse(ok = true))
+        }
+    }
+
+    suspend fun getHostLogs(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        file: String = "agent",
+        lines: Int = 200,
+        level: String = "ALL",
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): HostLogsResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/logs",
+        query = buildList {
+            add("file" to file)
+            add("lines" to lines.coerceIn(10, 1000).toString())
+            add("level" to level)
+            add("component" to "all")
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { raw ->
+        runCatching { HermesJson.decodeFromString(HostLogsResponse.serializer(), raw) }
+            .getOrElse { HostLogsResponse(lines = raw.lines().filter { l -> l.isNotBlank() }) }
+    }
 
     suspend fun toggleSkill(
         serverId: String,

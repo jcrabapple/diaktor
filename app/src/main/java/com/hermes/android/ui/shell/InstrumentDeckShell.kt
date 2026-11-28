@@ -287,6 +287,13 @@ fun InstrumentDeckShell(
     onDiscardPendingMessage: (String) -> Unit = {},
     onMovePendingToNewChat: (String) -> Unit = {},
     onSetLockedProfile: (String?) -> Unit = {},
+    onCreateCronJob: ((name: String, schedule: String, prompt: String, deliver: String) -> Unit)? = null,
+    onUpdateCronJob: ((jobId: String, name: String, schedule: String, prompt: String, deliver: String) -> Unit)? = null,
+    onDeleteCronJob: ((jobId: String) -> Unit)? = null,
+    onSaveSkillContent: ((name: String, content: String) -> Unit)? = null,
+    onSearchSkillHub: ((query: String) -> Unit)? = null,
+    onInstallHubSkill: ((identifier: String) -> Unit)? = null,
+    onRefreshHostLogs: (file: String, level: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -758,6 +765,9 @@ fun InstrumentDeckShell(
                                 statusBanner = state.controlPlane.statusBanner,
                                 onRefresh = onRefreshCron,
                                 onCronAction = onCronAction,
+                                onCreateCronJob = onCreateCronJob,
+                                onUpdateCronJob = onUpdateCronJob,
+                                onDeleteCronJob = onDeleteCronJob,
                                 onBack = { onNavigateWorkspace(null) },
                                 modifier = contentModifier,
                             )
@@ -772,11 +782,17 @@ fun InstrumentDeckShell(
                                 selectedSkillName = state.controlPlane.selectedSkillName,
                                 selectedSkillContent = state.controlPlane.selectedSkillContent,
                                 isLoadingSkillContent = state.controlPlane.isLoadingSkillContent,
+                                isSavingSkillContent = state.controlPlane.isSavingSkillContent,
+                                skillHubResults = state.controlPlane.skillHubResults,
+                                isSearchingSkillHub = state.controlPlane.isSearchingSkillHub,
                                 onRefresh = onRefreshSkillsMcp,
                                 onToggleSkill = onToggleSkill,
                                 onLockSkill = onLockSkill,
                                 onOpenSkillDetail = onOpenSkillDetail,
+                                onSaveSkillContent = onSaveSkillContent,
                                 onDismissSkillDetail = onDismissSkillDetail,
+                                onSearchSkillHub = onSearchSkillHub,
+                                onInstallHubSkill = onInstallHubSkill,
                                 onToggleMcp = onToggleMcp,
                                 onTestMcp = onTestMcp,
                                 onTogglePlugin = onTogglePlugin,
@@ -814,6 +830,21 @@ fun InstrumentDeckShell(
                                 selectedDays = state.controlPlane.analyticsDays,
                                 onSelectDays = onRefreshAnalytics,
                                 onRefresh = { onRefreshAnalytics(state.controlPlane.analyticsDays) },
+                                onBack = { onNavigateWorkspace(null) },
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.LOGS -> {
+                            com.hermes.android.ui.controlplane.HostLogsScreen(
+                                lines = state.controlPlane.hostLogLines,
+                                selectedFile = state.controlPlane.hostLogFile,
+                                selectedLevel = state.controlPlane.hostLogLevel,
+                                isLoading = state.controlPlane.isLoading,
+                                statusBanner = state.controlPlane.statusBanner,
+                                onSelectFile = { file -> onRefreshHostLogs(file, state.controlPlane.hostLogLevel) },
+                                onSelectLevel = { level -> onRefreshHostLogs(state.controlPlane.hostLogFile, level) },
+                                onRefresh = { onRefreshHostLogs(state.controlPlane.hostLogFile, state.controlPlane.hostLogLevel) },
+                                onCopyText = onCopyText,
                                 onBack = { onNavigateWorkspace(null) },
                                 modifier = contentModifier,
                             )

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Home
@@ -1034,6 +1035,7 @@ private fun ToolsTabBody(
             ),
             "SYSTEM & INSIGHTS" to listOf(
                 Triple(WorkspaceDestination.ANALYTICS, Icons.Outlined.BarChart, "Token usage & billing"),
+                Triple(WorkspaceDestination.LOGS, Icons.Outlined.Description, "Agent & gateway logs"),
                 Triple(WorkspaceDestination.CONNECTORS, Icons.Outlined.Link, "Messaging & webhooks"),
                 Triple(WorkspaceDestination.SETTINGS, Icons.Outlined.Settings, "Theme, skins & hosts"),
             ),

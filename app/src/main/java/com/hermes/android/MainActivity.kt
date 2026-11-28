@@ -553,6 +553,13 @@ class MainActivity : ComponentActivity() {
                     onDiscardPendingMessage = shellViewModel::discardPendingMessage,
                     onMovePendingToNewChat = shellViewModel::movePendingMessageToNewChat,
                     onSetLockedProfile = shellViewModel::setLockedProfile,
+                    onCreateCronJob = shellViewModel::createCronJob,
+                    onUpdateCronJob = shellViewModel::updateCronJob,
+                    onDeleteCronJob = shellViewModel::deleteCronJob,
+                    onSaveSkillContent = shellViewModel::saveSkillContent,
+                    onSearchSkillHub = shellViewModel::searchSkillsHub,
+                    onInstallHubSkill = shellViewModel::installHubSkill,
+                    onRefreshHostLogs = shellViewModel::refreshHostLogs,
                 )
                 }
             }

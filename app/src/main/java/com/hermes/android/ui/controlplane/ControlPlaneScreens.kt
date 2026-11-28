@@ -29,10 +29,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -83,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.protocol.model.HubSkillSummary
 import com.hermes.android.protocol.model.KanbanBoardSummary
 import com.hermes.android.protocol.model.KanbanColumnGroup
 import com.hermes.android.protocol.model.KanbanTaskDetailResponse
@@ -139,6 +144,13 @@ data class ControlPlaneUiState(
     val selectedSkillName: String? = null,
     val selectedSkillContent: String? = null,
     val isLoadingSkillContent: Boolean = false,
+    val isSavingSkillContent: Boolean = false,
+    val skillHubResults: List<HubSkillSummary> = emptyList(),
+    val skillHubQuery: String = "",
+    val isSearchingSkillHub: Boolean = false,
+    val hostLogLines: List<String> = emptyList(),
+    val hostLogFile: String = "agent",
+    val hostLogLevel: String = "ALL",
     val messagingPlatforms: List<MessagingPlatformSummary> = emptyList(),
     val webhooks: WebhooksListResponse = WebhooksListResponse(),
     val analytics: UsageAnalyticsResponse = UsageAnalyticsResponse(),
@@ -245,17 +257,24 @@ fun CronJobsScreen(
     statusBanner: String? = null,
     onRefresh: () -> Unit,
     onCronAction: (jobId: String, action: String) -> Unit,
+    onCreateCronJob: ((name: String, schedule: String, prompt: String, deliver: String) -> Unit)? = null,
+    onUpdateCronJob: ((jobId: String, name: String, schedule: String, prompt: String, deliver: String) -> Unit)? = null,
+    onDeleteCronJob: ((jobId: String) -> Unit)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var query by remember { mutableStateOf("") }
+    var editorOpen by remember { mutableStateOf(false) }
+    var editingJob by remember { mutableStateOf<CronJobSummary?>(null) }
+    var pendingDeleteJob by remember { mutableStateOf<CronJobSummary?>(null) }
     val filtered = remember(jobs, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) jobs else jobs.filter {
             it.name.lowercase().contains(q) ||
                 it.displaySchedule.lowercase().contains(q) ||
+                CronExpressionFormatter.format(it.displaySchedule).lowercase().contains(q) ||
                 it.prompt.lowercase().contains(q)
         }
     }
@@ -271,6 +290,35 @@ fun CronJobsScreen(
         )
         if (!statusBanner.isNullOrBlank()) {
             ControlPlaneStatusBanner(statusBanner)
+        }
+        if (onCreateCronJob != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${jobs.size} scheduled job${if (jobs.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
+                )
+                Button(
+                    onClick = {
+                        editingJob = null
+                        editorOpen = true
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .testTag("cron_new_job_button"),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("New Job")
+                }
+            }
         }
         if (isLoading && jobs.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -343,14 +391,17 @@ fun CronJobsScreen(
                             }
 
                             // Human schedule + optional raw cron expression
+                            val rawExpr = job.rawScheduleExpr ?: job.displaySchedule
+                            val humanSchedule = CronExpressionFormatter.format(rawExpr)
+                                .ifBlank { job.displaySchedule.ifBlank { "Manual schedule" } }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = job.displaySchedule.ifBlank { "Manual schedule" },
+                                    text = humanSchedule,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurface,
                                 )
                                 val metaParts = buildList {
-                                    job.rawScheduleExpr?.let { add(it) }
+                                    if (rawExpr.isNotBlank() && rawExpr != humanSchedule) add(rawExpr)
                                     job.effectiveNextRun?.let { add("Next: ${it.take(16).replace('T', ' ')}") }
                                     job.profile?.takeIf { it.isNotBlank() }?.let { add("Profile: $it") }
                                 }
@@ -390,6 +441,37 @@ fun CronJobsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.End,
                             ) {
+                                if (onUpdateCronJob != null) {
+                                    IconButton(
+                                        onClick = {
+                                            editingJob = job
+                                            editorOpen = true
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("cron_edit_${job.id}"),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Edit,
+                                            contentDescription = "Edit ${job.name}",
+                                            tint = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (onDeleteCronJob != null) {
+                                    IconButton(
+                                        onClick = { pendingDeleteJob = job },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("cron_delete_${job.id}"),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = "Delete ${job.name}",
+                                            tint = cs.error,
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = { onCronAction(job.id, "trigger") },
                                     modifier = Modifier
@@ -416,6 +498,54 @@ fun CronJobsScreen(
             }
         }
     }
+
+    if (editorOpen) {
+        CronJobEditorModalSheet(
+            initialJob = editingJob,
+            onSave = { name, schedule, prompt, deliver ->
+                val target = editingJob
+                editorOpen = false
+                editingJob = null
+                if (target == null) {
+                    onCreateCronJob?.invoke(name, schedule, prompt, deliver)
+                } else {
+                    onUpdateCronJob?.invoke(target.id, name, schedule, prompt, deliver)
+                }
+            },
+            onDismiss = {
+                editorOpen = false
+                editingJob = null
+            },
+        )
+    }
+
+    pendingDeleteJob?.let { victim ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDeleteJob = null },
+            title = { Text("Delete scheduled job?") },
+            text = { Text("Remove \"${victim.name.ifBlank { victim.id }}\" from Hermes?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteJob = null
+                        onDeleteCronJob?.invoke(victim.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError,
+                    ),
+                    modifier = Modifier.testTag("cron_delete_confirm_button"),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingDeleteJob = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 // ── 2. Skills, MCP & Plugins ────────────────────────────────────────────────
@@ -431,11 +561,17 @@ fun SkillsMcpPluginsScreen(
     selectedSkillName: String? = null,
     selectedSkillContent: String? = null,
     isLoadingSkillContent: Boolean = false,
+    isSavingSkillContent: Boolean = false,
+    skillHubResults: List<HubSkillSummary> = emptyList(),
+    isSearchingSkillHub: Boolean = false,
     onRefresh: () -> Unit,
     onToggleSkill: (name: String, enabled: Boolean) -> Unit,
     onLockSkill: (name: String, locked: Boolean) -> Unit,
     onOpenSkillDetail: ((name: String) -> Unit)? = null,
+    onSaveSkillContent: ((name: String, content: String) -> Unit)? = null,
     onDismissSkillDetail: (() -> Unit)? = null,
+    onSearchSkillHub: ((query: String) -> Unit)? = null,
+    onInstallHubSkill: ((identifier: String) -> Unit)? = null,
     onToggleMcp: (name: String, enabled: Boolean) -> Unit,
     onTestMcp: (name: String) -> Unit,
     onTogglePlugin: (name: String, enabled: Boolean) -> Unit,
@@ -447,7 +583,13 @@ fun SkillsMcpPluginsScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedCategory by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
-    val tabs = listOf("Skills (${skills.size})", "MCP (${mcpServers.size})", "Plugins (${plugins.size})")
+    var hubQuery by remember { mutableStateOf("") }
+    val tabs = listOf(
+        "Skills (${skills.size})",
+        "MCP (${mcpServers.size})",
+        "Plugins (${plugins.size})",
+        "Hub",
+    )
     val categories = remember(skills) {
         listOf("All") + skills.map { it.category.ifBlank { "general" } }.distinct().sorted()
     }
@@ -692,7 +834,7 @@ fun SkillsMcpPluginsScreen(
                     }
                 }
             }
-            else -> {
+            2 -> {
                 val filtered = plugins.filter {
                     q.isEmpty() ||
                         it.name.lowercase().contains(q) ||
@@ -789,11 +931,134 @@ fun SkillsMcpPluginsScreen(
                     }
                 }
             }
+
+            3 -> {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("skills_hub_tab"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = hubQuery,
+                            onValueChange = { hubQuery = it },
+                            singleLine = true,
+                            placeholder = { Text("Search Hermes Skills Hub…") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("skills_hub_search_input"),
+                        )
+                        Button(
+                            onClick = { onSearchSkillHub?.invoke(hubQuery.trim()) },
+                            enabled = !isSearchingSkillHub && onSearchSkillHub != null,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("skills_hub_search_button"),
+                        ) {
+                            Text("Search")
+                        }
+                    }
+                    if (isSearchingSkillHub) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (skillHubResults.isEmpty()) {
+                        EmptySurfaceNote(
+                            if (isSearchingSkillHub) "Searching Skills Hub…"
+                            else "Search community skills and install directly onto your Hermes host."
+                        )
+                    } else {
+                        val installedNames = remember(skills) { skills.map { it.name.lowercase() }.toSet() }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(skillHubResults, key = { it.effectiveIdentifier }) { hubSkill ->
+                                val alreadyInstalled = hubSkill.name.lowercase() in installedNames
+                                Surface(
+                                    color = cs.surfaceContainer,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, cs.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("hub_skill_row_${hubSkill.effectiveIdentifier}"),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = hubSkill.name,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                val meta = listOfNotNull(
+                                                    hubSkill.source?.takeIf { it.isNotBlank() },
+                                                    hubSkill.category?.takeIf { it.isNotBlank() },
+                                                    hubSkill.trustLevel?.takeIf { it.isNotBlank() },
+                                                ).joinToString(" · ")
+                                                if (meta.isNotBlank()) {
+                                                    Text(
+                                                        text = meta,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = cs.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { onInstallHubSkill?.invoke(hubSkill.effectiveIdentifier) },
+                                                enabled = !alreadyInstalled && onInstallHubSkill != null,
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 40.dp)
+                                                    .testTag("skills_hub_install_${hubSkill.effectiveIdentifier}"),
+                                            ) {
+                                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text(if (alreadyInstalled) "Installed" else "Install")
+                                            }
+                                        }
+                                        if (hubSkill.description.isNotBlank()) {
+                                            Text(
+                                                text = hubSkill.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     if (selectedSkillName != null && onDismissSkillDetail != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val matchedSkill = skills.firstOrNull { it.name == selectedSkillName }
+        val isLocked = matchedSkill?.locked == true
+        var editMode by remember(selectedSkillName) { mutableStateOf(false) }
+        var editedContent by remember(selectedSkillName, selectedSkillContent) {
+            mutableStateOf(selectedSkillContent.orEmpty())
+        }
         ModalBottomSheet(
             onDismissRequest = onDismissSkillDetail,
             sheetState = sheetState,
@@ -809,11 +1074,38 @@ fun SkillsMcpPluginsScreen(
                     .padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = selectedSkillName,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = cs.onSurface,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = selectedSkillName,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!isLoadingSkillContent && onSaveSkillContent != null) {
+                        OutlinedButton(
+                            onClick = { editMode = !editMode },
+                            enabled = !isLocked,
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("skill_detail_edit_toggle"),
+                        ) {
+                            Text(if (editMode) "Preview" else "Edit")
+                        }
+                    }
+                }
+                if (isLocked) {
+                    Text(
+                        text = "This skill is locked. Unlock it first to edit SKILL.md.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
                 if (isLoadingSkillContent) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -821,6 +1113,35 @@ fun SkillsMcpPluginsScreen(
                     ) {
                         CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         Text("Loading SKILL.md…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                } else if (editMode) {
+                    OutlinedTextField(
+                        value = editedContent,
+                        onValueChange = { editedContent = it },
+                        minLines = 10,
+                        maxLines = 22,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        label = { Text("SKILL.md") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("skill_detail_editor_input"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveSkillContent?.invoke(selectedSkillName, editedContent)
+                                editMode = false
+                            },
+                            enabled = !isSavingSkillContent && !isLocked,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("skill_detail_save_button"),
+                        ) {
+                            Text(if (isSavingSkillContent) "Saving…" else "Save SKILL.md")
+                        }
                     }
                 } else {
                     MarkdownContent(

@@ -46,6 +46,7 @@ enum class WorkspaceDestination(
     MEMORY("Memory", "Persistent knowledge", false),
     CONNECTORS("Connectors", "Messaging & webhooks", false),
     ANALYTICS("Analytics", "Usage & billing", false),
+    LOGS("Host Logs", "Agent & gateway logs", false),
     SETTINGS("Settings", "Theme, hosts & privacy", false),
     PAIRING("Pair Host", "QR & manual code", false),
 }
