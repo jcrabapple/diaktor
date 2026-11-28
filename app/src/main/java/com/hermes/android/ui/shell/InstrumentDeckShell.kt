@@ -283,6 +283,9 @@ fun InstrumentDeckShell(
     onPickPhotos: (() -> Unit)? = null,
     onPickFiles: (() -> Unit)? = null,
     onPasteClipboardImage: (() -> Unit)? = null,
+    onRetryPendingMessage: (String) -> Unit = {},
+    onDiscardPendingMessage: (String) -> Unit = {},
+    onMovePendingToNewChat: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -301,6 +304,7 @@ fun InstrumentDeckShell(
     }
 
     val reducedMotion = LocalReducedMotion.current
+    var pendingSheetOpen by rememberSaveable { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(
@@ -328,6 +332,12 @@ fun InstrumentDeckShell(
 
         val isInChatTimeline = state.activeWorkspaceDestination == null && !state.workspaceHubOpen && !state.showPairingScreen
         KeepScreenAwakeEffect(enabled = keepScreenAwake && isInChatTimeline)
+
+        LaunchedEffect(state.pendingSessionMessages.isEmpty()) {
+            if (state.pendingSessionMessages.isEmpty()) {
+                pendingSheetOpen = false
+            }
+        }
 
         LaunchedEffect(state.activeSessionId) {
             chatSearchOpen = false
@@ -543,6 +553,13 @@ fun InstrumentDeckShell(
                     onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
                 )
 
+                if (isInChatTimeline && state.pendingSessionMessages.isNotEmpty()) {
+                    PendingMessagesTopStrip(
+                        entries = state.pendingSessionMessages,
+                        onOpenSheet = { pendingSheetOpen = true },
+                    )
+                }
+
                 val actionBanner = state.chatActionBanner
                 if (!actionBanner.isNullOrBlank()) {
                     Surface(
@@ -634,6 +651,7 @@ fun InstrumentDeckShell(
                                 serverName = state.activeServer?.serverName ?: "Hermes",
                                 isOnline = state.connectionState is ConnectionState.Connected,
                                 activeProfileName = state.activeProfileName,
+                                selectedVoiceProfileName = state.effectiveVoiceProfileName,
                                 profiles = state.profiles,
                                 sessions = state.sessions,
                                 kanban = state.controlPlane.kanban,
@@ -706,6 +724,16 @@ fun InstrumentDeckShell(
                                 onSelectToolCallLayout = onSelectToolCallLayout,
                                 connectionDiagnostics = state.connectionDiagnostics,
                                 onRunConnectionDiagnostics = onRunConnectionDiagnostics,
+                                serverName = state.activeServer?.serverName ?: "Hermes",
+                                isOnline = state.connectionState is ConnectionState.Connected,
+                                voiceEngineLabel = when (state.voiceSetup.selectedEngine) {
+                                    "gemini_live" -> "Gemini Live"
+                                    "chained_stream" -> "Chained STT/TTS"
+                                    else -> "Auto"
+                                },
+                                voiceProfileName = state.effectiveVoiceProfile?.displayName?.ifBlank { state.effectiveVoiceProfileName }
+                                    ?: state.effectiveVoiceProfileName,
+                                onOpenVoiceWizard = onOpenVoiceWizard,
                                 modifier = contentModifier,
                             )
                         }
@@ -1098,7 +1126,8 @@ fun InstrumentDeckShell(
         ) {
             FullScreenVoiceStage(
                 sessionTitle = state.activeSession?.title ?: "New Chat",
-                profileName = state.activeProfile?.displayName ?: state.activeProfileName,
+                profileName = state.effectiveVoiceProfile?.displayName?.ifBlank { state.effectiveVoiceProfileName }
+                    ?: state.effectiveVoiceProfileName,
                 voiceState = state.voiceState,
                 needsManualConnectButton = state.launchedFromVoiceShortcut && !state.voiceState.isActive,
                 laneASlot = if (state.foregroundLaneARequests.isNotEmpty()) {
@@ -1131,6 +1160,19 @@ fun InstrumentDeckShell(
                 onSelectVadSpeed = onSelectVoiceVadSpeed,
                 onToggleEarcons = onToggleVoiceEarcons,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (pendingSheetOpen && state.pendingSessionMessages.isNotEmpty()) {
+            PendingMessagesModalSheet(
+                entries = state.pendingSessionMessages,
+                onRetry = onRetryPendingMessage,
+                onDiscard = onDiscardPendingMessage,
+                onStartNewConversation = { key ->
+                    pendingSheetOpen = false
+                    onMovePendingToNewChat(key)
+                },
+                onDismiss = { pendingSheetOpen = false },
             )
         }
 

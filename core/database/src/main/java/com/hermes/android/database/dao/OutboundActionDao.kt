@@ -82,6 +82,14 @@ interface OutboundActionDao {
     @Query(
         """
         DELETE FROM pending_outbound_actions
+        WHERE idempotencyKey = :idempotencyKey
+        """
+    )
+    suspend fun deleteAction(idempotencyKey: String): Int
+
+    @Query(
+        """
+        DELETE FROM pending_outbound_actions
         WHERE serverId = :serverId AND status = 'acked' AND createdAt < :olderThanMs
         """
     )

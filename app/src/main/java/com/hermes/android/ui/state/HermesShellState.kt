@@ -93,6 +93,17 @@ data class SessionUsageSnapshot(
     val errorMessage: String? = null,
 )
 
+data class PendingMessageEntry(
+    val idempotencyKey: String,
+    val sessionId: String,
+    val profileName: String,
+    val text: String,
+    val status: String, // "queued" | "in_flight" | "failed"
+    val isSessionNotOwned: Boolean = false,
+    val errorDetail: String? = null,
+    val createdAt: Long = 0L,
+)
+
 /**
  * Held above tablet collapse conditionals so hiding the Right Context Pane never cancels or loses
  * streaming subagent/terminal/artifact state (`docs/DESIGN.md` §5.2).
@@ -111,6 +122,7 @@ data class HermesShellUiState(
     val servers: List<ServerEntity> = emptyList(),
     val profiles: List<ProfileEntity> = emptyList(),
     val activeProfileName: String = "default",
+    val preferredVoiceProfile: String? = null,
     val sessions: List<SessionEntity> = emptyList(),
     val activeSessionId: String? = null,
     val timeline: List<TimelineItemEntity> = emptyList(),
@@ -147,6 +159,7 @@ data class HermesShellUiState(
     val connectionDiagnostics: ConnectionDiagnosticsState = ConnectionDiagnosticsState(),
     val draftSessionIds: Set<String> = emptySet(),
     val outboundStatusBySubmissionId: Map<String, String> = emptyMap(),
+    val pendingSessionMessages: List<PendingMessageEntry> = emptyList(),
     val pendingLaneARequests: List<PendingServerRequestEntity> = emptyList(),
     val activeLaneBPrompt: GatewaySessionCoordinator.VolatileLaneBPrompt? = null,
     val activeWorkspaceDestination: WorkspaceDestination? = null,
@@ -167,6 +180,18 @@ data class HermesShellUiState(
 ) {
     val activeProfile: ProfileEntity?
         get() = profiles.firstOrNull { it.name == activeProfileName } ?: profiles.firstOrNull()
+
+    /**
+     * Voice profile used for Home / Live Voice calls, intentionally decoupled from [activeProfileName]
+     * so choosing a dedicated voice profile never switches the user's text chats.
+     */
+    val effectiveVoiceProfileName: String
+        get() = preferredVoiceProfile?.takeIf { pref ->
+            pref.isNotBlank() && (profiles.isEmpty() || profiles.any { it.name == pref })
+        } ?: activeProfileName
+
+    val effectiveVoiceProfile: ProfileEntity?
+        get() = profiles.firstOrNull { it.name == effectiveVoiceProfileName } ?: activeProfile
 
     val activeSession: SessionEntity?
         get() = sessions.firstOrNull { it.sessionId == activeSessionId }

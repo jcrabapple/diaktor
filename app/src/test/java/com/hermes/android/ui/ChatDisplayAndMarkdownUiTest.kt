@@ -211,6 +211,8 @@ class ChatDisplayAndMarkdownUiTest {
             }
         }
 
+        composeRule.onNodeWithTag("settings_category_CHAT").performClick()
+
         composeRule.onNodeWithTag("settings_thinking_FULL").performClick()
         assertEquals(ThinkingVerbosity.FULL, thinkingPicked)
 

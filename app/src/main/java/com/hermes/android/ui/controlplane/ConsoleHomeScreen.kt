@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,6 +77,7 @@ private val HOME_AVATAR_PALETTE = listOf(
  * - `Bots` roster card: every profile with status, 1-tap chat, and 1-tap direct voice call
  * - 2-column Bento row: live `Kanban` counts + next `Cron` job
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConsoleHomeScreen(
     serverName: String,
@@ -91,6 +94,7 @@ fun ConsoleHomeScreen(
     onOpenDestination: (WorkspaceDestination) -> Unit,
     onNewChat: () -> Unit,
     onBack: () -> Unit,
+    selectedVoiceProfileName: String = activeProfileName,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStartVoice: () -> Unit = {},
     onExpandVoiceStage: () -> Unit = {},
@@ -106,6 +110,9 @@ fun ConsoleHomeScreen(
     val activeProfileObj = profiles.firstOrNull { it.name == activeProfileName }
     val activeProfileLabel = activeProfileObj?.displayName?.ifBlank { activeProfileName }
         ?: activeProfileName.replaceFirstChar { it.uppercase() }
+    val voiceProfileObj = profiles.firstOrNull { it.name == selectedVoiceProfileName }
+    val voiceProfileLabel = voiceProfileObj?.displayName?.ifBlank { selectedVoiceProfileName }
+        ?: selectedVoiceProfileName.replaceFirstChar { it.uppercase() }
     val runningSessions = sessions.filter { !it.isArchived && it.isRunning }
     val activeRunningCount = runningSessions.size + kanban.runningCount
     val nextCron = cronJobs.firstOrNull { !it.isPausedEffective } ?: cronJobs.firstOrNull()
@@ -233,7 +240,7 @@ fun ConsoleHomeScreen(
                                         text = if (isLiveCall) {
                                             "LIVE VOICE CALL · ${voiceState.phase.name}"
                                         } else {
-                                            "VOICE READY · $activeProfileLabel"
+                                            "VOICE READY · $voiceProfileLabel"
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = cs.onSurface,
@@ -292,8 +299,10 @@ fun ConsoleHomeScreen(
                                 Text(
                                     text = if (isLiveCall) {
                                         voiceState.assistantCaption.ifBlank { "Tap to return to the live voice stage" }
+                                    } else if (selectedVoiceProfileName != activeProfileName) {
+                                        "Voice calls use $voiceProfileLabel · text chats stay on $activeProfileLabel"
                                     } else {
-                                        "Hands-free voice conversation with Hermes ($activeProfileLabel)"
+                                        "Hands-free voice conversation with Hermes ($voiceProfileLabel)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant,
@@ -302,16 +311,17 @@ fun ConsoleHomeScreen(
                                 )
                             }
 
-                            // Profile selector chips when multiple profiles exist
+                            // Wrapping voice profile selector pills (independent of text-chat profile)
                             if (profiles.size > 1 && !isLiveCall) {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
+                                        .testTag("home_voice_profile_wrap"),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     for (profile in profiles) {
-                                        val selected = profile.name == activeProfileName
+                                        val selected = profile.name == selectedVoiceProfileName
                                         Surface(
                                             color = if (selected) cs.primaryContainer else cs.surfaceContainer.copy(alpha = 0.85f),
                                             shape = RoundedCornerShape(999.dp),

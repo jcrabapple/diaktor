@@ -205,8 +205,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(uiState.activeProfileName, uiState.activeSessionId) {
-                app.activeVoiceProfile = uiState.activeProfileName
+            LaunchedEffect(uiState.activeProfileName, uiState.preferredVoiceProfile, uiState.activeSessionId, uiState.voiceState.isActive) {
+                if (!uiState.voiceState.isActive) {
+                    app.activeVoiceProfile = uiState.effectiveVoiceProfileName
+                }
                 app.activeVoiceSessionId = uiState.activeSessionId ?: "live"
             }
 
@@ -323,7 +325,12 @@ class MainActivity : ComponentActivity() {
                     onSubmitLaneBSecret = shellViewModel::submitLaneBSecret,
                     onCancelLaneBSecret = shellViewModel::cancelLaneBSecret,
                     onStartVoice = {
-                        requestAndStartVoice()
+                        val voiceProfile = uiState.effectiveVoiceProfileName
+                        val voiceDisplay = uiState.effectiveVoiceProfile?.displayName?.ifBlank { voiceProfile } ?: voiceProfile
+                        requestAndStartVoice(
+                            profileName = voiceProfile,
+                            displayName = voiceDisplay,
+                        )
                     },
                     onSelectProfileOnHome = shellViewModel::selectProfileOnHome,
                     onCallBot = { profile ->
@@ -509,6 +516,9 @@ class MainActivity : ComponentActivity() {
                     onPasteClipboardImage = {
                         pasteImageFromClipboard()
                     },
+                    onRetryPendingMessage = shellViewModel::retryPendingMessage,
+                    onDiscardPendingMessage = shellViewModel::discardPendingMessage,
+                    onMovePendingToNewChat = shellViewModel::movePendingMessageToNewChat,
                 )
             }
         }
@@ -639,10 +649,11 @@ class MainActivity : ComponentActivity() {
         overrideDisplayName: String? = null,
     ) {
         val app = application as HermesApplication
-        val sessionId = shellViewModel.uiState.value.activeSessionId ?: "live"
-        val profileName = overrideProfileName ?: shellViewModel.uiState.value.activeProfileName
+        val st = shellViewModel.uiState.value
+        val sessionId = st.activeSessionId ?: "live"
+        val profileName = overrideProfileName ?: st.effectiveVoiceProfileName
         val displayName = overrideDisplayName
-            ?: shellViewModel.uiState.value.activeProfile?.displayName
+            ?: st.effectiveVoiceProfile?.displayName?.ifBlank { profileName }
             ?: "Hermes Voice"
         app.activeVoiceProfile = profileName
         app.activeVoiceSessionId = sessionId

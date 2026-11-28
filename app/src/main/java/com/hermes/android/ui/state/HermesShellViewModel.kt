@@ -132,6 +132,8 @@ class HermesShellViewModel(
     private val perSessionAttachments = ConcurrentHashMap<String, List<ComposerAttachmentChip>>()
     // Preserves measured context window & usage snapshots per session across chat/profile switches.
     private val perSessionUsage = ConcurrentHashMap<String, SessionUsageSnapshot>()
+    // Retains failed / SESSION_NOT_OWNED pending entries per session for the Pending Messages rescue sheet.
+    private val failedPendingBySession = ConcurrentHashMap<String, ConcurrentHashMap<String, PendingMessageEntry>>()
     // Tracks whether Room has emitted the initial server list so cold-start Direct Share waits for real serverId.
     @Volatile
     private var serversLoaded: Boolean = false
@@ -180,10 +182,12 @@ class HermesShellViewModel(
                 _uiState.update { current ->
                     val skinChanged = current.activeSkin.name != resolvedSkin.name
                     val engineChanged = current.voiceSetup.selectedEngine != settings.voiceEnginePreference
-                    val profileChanged = current.voiceSetup.selectedVoiceProfile != settings.preferredVoiceProfile
+                    val profileChanged = current.voiceSetup.selectedVoiceProfile != settings.preferredVoiceProfile ||
+                        current.preferredVoiceProfile != settings.preferredVoiceProfile
                     if (!skinChanged && !engineChanged && !profileChanged) current
                     else current.copy(
                         activeSkin = resolvedSkin,
+                        preferredVoiceProfile = settings.preferredVoiceProfile,
                         voiceSetup = current.voiceSetup.copy(
                             selectedEngine = settings.voiceEnginePreference,
                             selectedVoiceProfile = settings.preferredVoiceProfile,
@@ -643,13 +647,38 @@ class HermesShellViewModel(
                     // Preserve any already-marked failed badges for this session while reflecting live pending rows.
                     val existingFailed = _uiState.value.outboundStatusBySubmissionId.filterValues { it == "failed" }
                     statusMap.putAll(existingFailed)
+                    val mergedEntries = LinkedHashMap<String, PendingMessageEntry>()
+                    failedPendingBySession[key.sessionId]?.values?.forEach { failedEntry ->
+                        mergedEntries[failedEntry.idempotencyKey] = failedEntry
+                        statusMap[failedEntry.idempotencyKey] = "failed"
+                    }
                     for (row in pending) {
                         statusMap[row.idempotencyKey] = row.status
+                        if (row.actionType == "prompt.submit") {
+                            val promptText = runCatching {
+                                HermesJson.decodeFromString(PromptSubmitParams.serializer(), row.payloadJson).text
+                            }.getOrElse {
+                                runCatching {
+                                    val obj = HermesJson.parseToJsonElement(row.payloadJson) as? kotlinx.serialization.json.JsonObject
+                                    (obj?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                                }.getOrNull().orEmpty()
+                            }
+                            mergedEntries[row.idempotencyKey] = PendingMessageEntry(
+                                idempotencyKey = row.idempotencyKey,
+                                sessionId = row.sessionId,
+                                profileName = row.profileName,
+                                text = promptText,
+                                status = row.status,
+                                createdAt = row.createdAt,
+                            )
+                        }
                     }
+                    val sortedEntries = mergedEntries.values.sortedBy { it.createdAt }
                     _uiState.update {
                         it.copy(
                             queuedPromptCount = pending.count { p -> p.status == "queued" },
                             outboundStatusBySubmissionId = statusMap,
+                            pendingSessionMessages = sortedEntries,
                         )
                     }
                 }
@@ -1413,6 +1442,28 @@ class HermesShellViewModel(
                                         attemptAt = System.currentTimeMillis(),
                                     )
                                 }
+                            } else if (isSessionNotOwnedError(msg)) {
+                                store.markOutboundActionFailed(submissionId)
+                                val conflictEntry = PendingMessageEntry(
+                                    idempotencyKey = submissionId,
+                                    sessionId = sessionId,
+                                    profileName = profileName,
+                                    text = finalText,
+                                    status = "failed",
+                                    isSessionNotOwned = true,
+                                    errorDetail = "This chat is open in another window. Start a new conversation with this message?",
+                                    createdAt = nowMs,
+                                )
+                                failedPendingBySession
+                                    .computeIfAbsent(sessionId) { ConcurrentHashMap() }[submissionId] = conflictEntry
+                                _uiState.update { cur ->
+                                    val updatedPending = (cur.pendingSessionMessages.filterNot { it.idempotencyKey == submissionId } + conflictEntry)
+                                        .sortedBy { it.createdAt }
+                                    cur.copy(
+                                        outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId + (submissionId to "failed"),
+                                        pendingSessionMessages = updatedPending,
+                                    )
+                                }
                             } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
                                 // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
                                 store.markOutboundActionFailed(submissionId)
@@ -1443,6 +1494,92 @@ class HermesShellViewModel(
         }
     }
 
+    fun discardPendingMessage(idempotencyKey: String) {
+        viewModelScope.launch {
+            runCatching { store.database.outboundActionDao().deleteAction(idempotencyKey) }
+            failedPendingBySession.values.forEach { it.remove(idempotencyKey) }
+            _uiState.update { cur ->
+                cur.copy(
+                    pendingSessionMessages = cur.pendingSessionMessages.filterNot { it.idempotencyKey == idempotencyKey },
+                    outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - idempotencyKey,
+                )
+            }
+        }
+    }
+
+    fun retryPendingMessage(idempotencyKey: String) {
+        val entry = _uiState.value.pendingSessionMessages.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return
+        viewModelScope.launch {
+            if (_uiState.value.connectionState !is ConnectionState.Connected) {
+                showTransientChatBanner("Connect to Hermes to send pending message")
+                return@launch
+            }
+            val serverId = _uiState.value.activeServer?.serverId ?: return@launch
+            val action = store.database.outboundActionDao().getAction(idempotencyKey)
+            val params = action?.let {
+                runCatching { HermesJson.decodeFromString(PromptSubmitParams.serializer(), it.payloadJson) }.getOrNull()
+            } ?: PromptSubmitParams(
+                sessionId = entry.sessionId,
+                profile = entry.profileName,
+                text = entry.text,
+                submissionId = idempotencyKey,
+            )
+            outboxMutex.withLock {
+                runCatching {
+                    val targetSid = ensureServerSessionAttached(
+                        serverId = serverId,
+                        profileName = entry.profileName,
+                        localOrServerSessionId = params.sessionId,
+                        titleHint = entry.text.take(48),
+                        forceCreateNew = params.sessionId.startsWith("local-"),
+                    )
+                    gatewayClient.submitPrompt(params.copy(sessionId = targetSid))
+                }.onSuccess {
+                    store.ackOutboundAction(idempotencyKey)
+                    failedPendingBySession[entry.sessionId]?.remove(idempotencyKey)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            pendingSessionMessages = cur.pendingSessionMessages.filterNot { it.idempotencyKey == idempotencyKey },
+                            outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - idempotencyKey,
+                        )
+                    }
+                    showTransientChatBanner("Pending message sent")
+                }.onFailure { err ->
+                    val msg = err.message.orEmpty()
+                    if (isSessionNotOwnedError(msg)) {
+                        val updated = entry.copy(
+                            status = "failed",
+                            isSessionNotOwned = true,
+                            errorDetail = "This chat is open in another window. Start a new conversation with this message?",
+                        )
+                        failedPendingBySession
+                            .computeIfAbsent(entry.sessionId) { ConcurrentHashMap() }[idempotencyKey] = updated
+                        _uiState.update { cur ->
+                            cur.copy(
+                                pendingSessionMessages = cur.pendingSessionMessages.map {
+                                    if (it.idempotencyKey == idempotencyKey) updated else it
+                                },
+                            )
+                        }
+                    } else {
+                        showTransientChatBanner("Retry failed: ${msg.take(64).ifBlank { "error" }}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun movePendingMessageToNewChat(idempotencyKey: String) {
+        val entry = _uiState.value.pendingSessionMessages.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return
+        discardPendingMessage(idempotencyKey)
+        createNewChat(carryDraft = entry.text)
+        if (_uiState.value.connectionState is ConnectionState.Connected) {
+            sendCurrentDraft(queued = false)
+        } else {
+            showTransientChatBanner("Moved to new conversation — review and send")
+        }
+    }
+
     /**
      * Opens a fresh blank chat WITHOUT persisting an empty row in the sidebar.
      * The conversation is created and added to the sidebar only when the first message is sent.
@@ -1454,12 +1591,16 @@ class HermesShellViewModel(
         inEphemeralNewChat = true
         timelineJob?.cancel()
         timelineJob = null
+        outboundObserverJob?.cancel()
+        outboundObserverJob = null
         _uiState.update {
             it.copy(
                 activeSessionId = null,
                 timeline = emptyList(),
                 isGenerating = false,
                 goneSessionRescue = null,
+                pendingSessionMessages = emptyList(),
+                outboundStatusBySubmissionId = emptyMap(),
                 activeWorkspaceDestination = null,
                 composerDraft = carryDraft ?: "",
                 attachments = emptyList(),
@@ -1956,21 +2097,19 @@ class HermesShellViewModel(
      * (`docs/DESIGN.md` §5.3). Never pins stale IDs across compression/rotation boundaries.
      */
     /**
-     * Selects a bot/profile from the Voice-First Home screen without leaving Home,
-     * so the user can target a specific profile before initiating a voice call.
+     * Selects the preferred voice-call profile on the Home screen WITHOUT switching the active
+     * text-chat profile. Persists the choice so it stays selected across app restarts.
      */
     fun selectProfileOnHome(profile: ProfileEntity) {
         _uiState.update { cur ->
             cur.copy(
-                activeProfileName = profile.name,
-                activeModelLabel = profile.model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
-                activeProviderName = profile.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderName,
-                modelOverrideActive = false,
+                preferredVoiceProfile = profile.name,
+                voiceSetup = cur.voiceSetup.copy(selectedVoiceProfile = profile.name),
             )
         }
-        attachSessionObservers(profile.serverId, profile.name)
-        refreshRecentSessionsForActiveProfile()
-        refreshActiveModelInfo()
+        viewModelScope.launch {
+            settingsRepository.setPreferredVoiceProfile(profile.name)
+        }
     }
 
     fun openCanonicalBotChat(profile: ProfileEntity) {
@@ -4334,6 +4473,12 @@ class HermesShellViewModel(
     companion object {
         private const val LOCAL_OFFLINE_SERVER_ID = "local_offline_host"
         private const val MAX_OUTBOX_ATTEMPTS = 5
+
+        fun isSessionNotOwnedError(message: String): Boolean =
+            message.contains("SESSION_NOT_OWNED", ignoreCase = true) ||
+                message.contains("not owned", ignoreCase = true) ||
+                message.contains("owned by another", ignoreCase = true) ||
+                message.contains("open in another", ignoreCase = true)
     }
 }
 

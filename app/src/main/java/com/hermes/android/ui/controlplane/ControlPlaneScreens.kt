@@ -1,5 +1,6 @@
 package com.hermes.android.ui.controlplane
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,13 +26,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.hermes.android.BuildConfig
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1377,7 +1388,16 @@ fun AnalyticsScreen(
     }
 }
 
-// ── 6. Global Searchable Settings (Appearance, Encrypted Push, Host & Jumps) ──
+// ── 6. Segmented Settings Index & Searchable Sub-Pages ────────────────────────
+
+enum class SettingsCategory(val title: String) {
+    CONNECTION("Connection"),
+    APPEARANCE("Appearance"),
+    CHAT("Chat Display"),
+    VOICE("Voice & Profile"),
+    NOTIFICATIONS("Notifications & Push"),
+    ABOUT("About Diaktor"),
+}
 
 @Composable
 fun SearchableSettingsScreen(
@@ -1402,20 +1422,47 @@ fun SearchableSettingsScreen(
     onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
     connectionDiagnostics: ConnectionDiagnosticsState = ConnectionDiagnosticsState(),
     onRunConnectionDiagnostics: () -> Unit = {},
+    serverName: String = "Hermes",
+    isOnline: Boolean = false,
+    voiceEngineLabel: String = "Auto",
+    voiceProfileName: String = "default",
+    onOpenVoiceWizard: (() -> Unit)? = null,
+    initialCategory: SettingsCategory? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf(initialCategory) }
     var endpointDraft by remember(pushEndpoint) { mutableStateOf(pushEndpoint) }
     val q = searchQuery.trim().lowercase()
 
-    val showChatDisplay = q.isEmpty() || listOf(
+    BackHandler(enabled = selectedCategory != null) {
+        selectedCategory = null
+    }
+
+    val searching = q.isNotEmpty()
+    val showIndex = !searching && selectedCategory == null
+
+    val showChatDisplay = selectedCategory == SettingsCategory.CHAT || (searching && listOf(
         "chat", "thinking", "reasoning", "tool", "tools", "verbose", "verbosity",
         "collapse", "collapsed", "lines", "individual", "markdown", "display",
-    ).any { it.contains(q) || q.contains(it) }
-    val showAppearance = q.isEmpty() || listOf("theme", "skin", "dark", "light", "wallpaper", "color", "appearance").any { it.contains(q) || q.contains(it) }
-    val showPush = q.isEmpty() || listOf("push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee").any { it.contains(q) || q.contains(it) }
-    val showHost = q.isEmpty() || listOf("pair", "host", "server", "qr", "tailscale", "lan", "security", "check", "connection", "diagnostics", "websocket").any { it.contains(q) || q.contains(it) }
+    ).any { it.contains(q) || q.contains(it) })
+    val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || (searching && listOf(
+        "theme", "skin", "dark", "light", "wallpaper", "color", "appearance",
+        "tokyo", "catppuccin", "nord", "dracula", "gruvbox",
+    ).any { it.contains(q) || q.contains(it) })
+    val showPush = selectedCategory == SettingsCategory.NOTIFICATIONS || (searching && listOf(
+        "push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee",
+    ).any { it.contains(q) || q.contains(it) })
+    val showHost = selectedCategory == SettingsCategory.CONNECTION || (searching && listOf(
+        "pair", "host", "server", "qr", "tailscale", "lan", "security", "check", "connection", "diagnostics", "websocket",
+    ).any { it.contains(q) || q.contains(it) })
+    val showVoice = selectedCategory == SettingsCategory.VOICE || (searching && listOf(
+        "voice", "gemini", "live", "stt", "tts", "mic", "profile", "wizard", "call",
+    ).any { it.contains(q) || q.contains(it) })
+    val showAbout = selectedCategory == SettingsCategory.ABOUT || (searching && listOf(
+        "about", "version", "diaktor", "security", "keystore",
+    ).any { it.contains(q) || q.contains(it) })
 
     val matchingControlSurfaces = remember(q) {
         WorkspaceDestination.entries.filter { dest ->
@@ -1424,6 +1471,26 @@ fun SearchableSettingsScreen(
             )
         }
     }
+
+    val polarityLabel = when (themePolarity) {
+        ThemePolarity.SYSTEM -> "Auto"
+        ThemePolarity.DARK -> "Dark"
+        ThemePolarity.LIGHT -> "Light"
+    }
+    val appearanceSummary = if (themeSource == ThemeSource.SYSTEM_WALLPAPER) {
+        "System Wallpaper · $polarityLabel"
+    } else {
+        "${BuiltinSkins.displayLabel(activeSkin.name)} · $polarityLabel"
+    }
+    val chatSummary = "${thinkingVerbosity.label} thinking · ${toolCallVerbosity.label} tools"
+    val connectionSummary = "${if (isOnline) "Connected" else "Offline"} · ${serverName.ifBlank { "Hermes" }}"
+    val voiceSummary = "$voiceEngineLabel · $voiceProfileName"
+    val pushSummary = if (pushEndpoint.isNotBlank()) {
+        "${FlavorPushTransport.DISPLAY_NAME} · Configured"
+    } else {
+        "${FlavorPushTransport.DISPLAY_NAME} · Not configured"
+    }
+    val aboutSummary = "v${BuildConfig.VERSION_NAME} · Native Hermes Client"
 
     Column(modifier = modifier.fillMaxSize().background(cs.background).testTag("settings_screen")) {
         Row(
@@ -1434,33 +1501,130 @@ fun SearchableSettingsScreen(
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            IconButton(
+                onClick = {
+                    if (selectedCategory != null) selectedCategory = null else onBack()
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("settings_back_button"),
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                     contentDescription = "Back",
                     tint = cs.onSurface,
                 )
             }
-            Text("Settings", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+            Text(
+                text = selectedCategory?.title ?: "Settings",
+                style = MaterialTheme.typography.titleMedium,
+                color = cs.onSurface,
+            )
         }
         HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = cs.onSurfaceVariant) },
-            placeholder = { Text("Search settings, push, skins, cron, MCP…") },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .testTag("settings_global_search"),
-        )
+        if (selectedCategory == null) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = cs.onSurfaceVariant) },
+                placeholder = { Text("Search settings, push, skins, cron, MCP…") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("settings_global_search"),
+            )
+        } else {
+            Spacer(Modifier.height(10.dp))
+        }
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (showIndex) {
+                item(key = "segmented_index") {
+                    val rows: List<Triple<SettingsCategory, ImageVector, String>> = listOf(
+                        Triple(SettingsCategory.CONNECTION, Icons.Outlined.Dns, connectionSummary),
+                        Triple(SettingsCategory.APPEARANCE, Icons.Outlined.Palette, appearanceSummary),
+                        Triple(SettingsCategory.CHAT, Icons.AutoMirrored.Outlined.Chat, chatSummary),
+                        Triple(SettingsCategory.VOICE, Icons.Outlined.GraphicEq, voiceSummary),
+                        Triple(SettingsCategory.NOTIFICATIONS, Icons.Outlined.Notifications, pushSummary),
+                        Triple(SettingsCategory.ABOUT, Icons.Outlined.Info, aboutSummary),
+                    )
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_segmented_index"),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            rows.forEachIndexed { idx, (category, icon, summary) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 64.dp)
+                                        .clickable { selectedCategory = category }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("settings_category_${category.name}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cs.primary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = category.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Outlined.ChevronRight,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                if (idx < rows.lastIndex) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = cs.outlineVariant,
+                                        modifier = Modifier.padding(start = 68.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (showChatDisplay) {
                 item(key = "chat_display") {
                     Surface(
@@ -1577,7 +1741,10 @@ fun SearchableSettingsScreen(
 
             if (showAppearance) {
                 item(key = "appearance") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("settings_appearance_section"),
+                    ) {
                         Text("APPEARANCE & SKIN", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             SegmentedButton(
@@ -1792,6 +1959,81 @@ fun SearchableSettingsScreen(
                                 Text("Scan QR code or enter manual host & pair code", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                             }
                             Text("OPEN", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                        }
+                    }
+                }
+            }
+
+            if (showVoice) {
+                item(key = "voice_settings") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_voice_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "VOICE & DEDICATED PROFILE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Engine: $voiceEngineLabel",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "Voice profile: $voiceProfileName (independent of text chats)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            if (onOpenVoiceWizard != null) {
+                                Button(
+                                    onClick = onOpenVoiceWizard,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_open_voice_wizard"),
+                                ) {
+                                    Text("Open Voice Setup Wizard")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAbout) {
+                item(key = "about_diaktor") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_about_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("DIAKTOR", style = MaterialTheme.typography.labelSmall, color = cs.primary)
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "Native Android companion for Hermes Agent with hardware-backed Keystore tokens, E2EE push, and decoupled voice/text profiles.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
                         }
                     }
                 }

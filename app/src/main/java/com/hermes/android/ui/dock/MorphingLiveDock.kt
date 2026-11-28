@@ -1,15 +1,21 @@
 package com.hermes.android.ui.dock
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -20,6 +26,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -367,7 +374,7 @@ private fun TextReadyComposerDock(
         }
     }
 
-    // Modern floating two-row composer card (inspired by Kyllene & Hermes Mobile)
+    // Modern floating composer card with expressive morphing primary action and adaptive model pill wrap.
     Surface(
         color = cs.surfaceContainerHigh,
         shape = RoundedCornerShape(24.dp),
@@ -378,7 +385,13 @@ private fun TextReadyComposerDock(
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("text_composer_dock"),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val wrapModelPill = maxWidth < 360.dp || fontScale >= 1.15f
+            val hasSendableContent = draft.isNotBlank() || attachments.any { !it.localPath.isNullOrBlank() }
+            val compactModelPill = !wrapModelPill && isGenerating && hasSendableContent
+
+            Column(modifier = Modifier.fillMaxWidth()) {
             // Optional attachment chips / queued prompts strip above input
             if (queuedPromptCount > 0 || attachments.isNotEmpty()) {
                 Row(
@@ -466,7 +479,24 @@ private fun TextReadyComposerDock(
                 )
             }
 
-            // Row 2: Clean bottom toolbar — [ + ] [ ✨ Model · Thinking ▾ ]      [ Voice ] [ Send/Stop ]
+            // Adaptive narrow-width / enlarged-text model pill row so fixed action targets never clip the label.
+            if (wrapModelPill && modelPillText.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 4.dp)
+                        .testTag("composer_model_pill_wrapped_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ComposerModelPillChip(
+                        modelPillText = modelPillText,
+                        compact = false,
+                        onOpenModelPicker = onOpenModelPicker,
+                    )
+                }
+            }
+
+            // Row 2: Clean bottom toolbar — [ + ] [ ✨ Model · Thinking ▾ ]      [ Dictate ] [ Voice / Send / Stop ]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -548,65 +578,17 @@ private fun TextReadyComposerDock(
                     }
                 }
 
-                // Interactive Model & Thinking selector pill — compacts to sparkle icon when mid-turn
-                // Queue + Steer controls are active so narrow 320-360dp phones never crowd.
-                val hasSendableContent = draft.isNotBlank() || attachments.any { !it.localPath.isNullOrBlank() }
-                val compactModelPill = isGenerating && hasSendableContent
+                // Center slot: inline Model & Thinking pill on normal widths, or flexible spacer when wrapped.
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (modelPillText.isNotBlank()) {
-                        Surface(
-                            color = cs.surfaceContainerHighest,
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, cs.outlineVariant),
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .then(
-                                    if (onOpenModelPicker != null) {
-                                        Modifier.clickable(onClick = onOpenModelPicker)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .testTag("composer_model_pill"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(
-                                    horizontal = if (compactModelPill) 10.dp else 11.dp,
-                                    vertical = 7.dp,
-                                ),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.AutoAwesome,
-                                    contentDescription = if (compactModelPill) "Model: $modelPillText" else null,
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                if (!compactModelPill) {
-                                    Text(
-                                        text = modelPillText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = cs.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (onOpenModelPicker != null) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                                            contentDescription = "Choose model and thinking level",
-                                            tint = cs.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    if (!wrapModelPill && modelPillText.isNotBlank()) {
+                        ComposerModelPillChip(
+                            modelPillText = modelPillText,
+                            compact = compactModelPill,
+                            onOpenModelPicker = onOpenModelPicker,
+                        )
                     }
                 }
 
@@ -657,140 +639,193 @@ private fun TextReadyComposerDock(
                     }
                 }
 
-                // Right-side primary controls (48dp touch targets with crisp 38dp visual circles)
-                when {
-                    isGenerating && !hasSendableContent -> {
-                        IconButton(
-                            onClick = onStopGenerating,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics { contentDescription = "Stop generating" }
-                                .testTag("composer_stop_button"),
-                        ) {
-                            Surface(
-                                color = cs.errorContainer,
-                                shape = CircleShape,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Stop,
-                                        contentDescription = null,
-                                        tint = cs.onErrorContainer,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
+                // Secondary contextual right-side action (Queue mid-turn, or quick Voice trigger while composing)
+                if (isGenerating && hasSendableContent) {
+                    Surface(
+                        color = cs.secondaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onQueuePrompt)
+                            .testTag("composer_queue_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text("Queue", style = MaterialTheme.typography.labelMedium, color = cs.onSecondaryContainer)
                         }
                     }
-                    isGenerating && hasSendableContent -> {
+                } else if (!isGenerating && hasSendableContent) {
+                    IconButton(
+                        onClick = onStartVoice,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics { contentDescription = "Start Live Voice" }
+                            .testTag("live_waveform_pill"),
+                    ) {
                         Surface(
-                            color = cs.secondaryContainer,
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(onClick = onQueuePrompt)
-                                .testTag("composer_queue_button"),
+                            color = cs.surfaceContainerHighest,
+                            shape = CircleShape,
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
-                                Text("Queue", style = MaterialTheme.typography.labelMedium, color = cs.onSecondaryContainer)
-                            }
-                        }
-                        IconButton(
-                            onClick = onSend,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics { contentDescription = "Steer active turn" }
-                                .testTag("composer_send_button"),
-                        ) {
-                            Surface(
-                                color = cs.primary,
-                                shape = CircleShape,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ArrowUpward,
-                                        contentDescription = null,
-                                        tint = cs.onPrimary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
                             }
                         }
                     }
-                    hasSendableContent -> {
-                        IconButton(
-                            onClick = onStartVoice,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics { contentDescription = "Start Live Voice" }
-                                .testTag("live_waveform_pill"),
-                        ) {
-                            Surface(
-                                color = cs.surfaceContainerHighest,
-                                shape = CircleShape,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.GraphicEq,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                            }
+                }
+
+                // Expressive morphing primary action button (Voice circle -> Send squircle -> Stop rounded square)
+                val primaryMode = when {
+                    isGenerating && !hasSendableContent -> PrimaryComposerMode.STOP
+                    hasSendableContent -> PrimaryComposerMode.SEND
+                    else -> PrimaryComposerMode.VOICE
+                }
+                val primaryCorner by animateDpAsState(
+                    targetValue = when (primaryMode) {
+                        PrimaryComposerMode.VOICE -> 20.dp
+                        PrimaryComposerMode.SEND -> 13.dp
+                        PrimaryComposerMode.STOP -> 10.dp
+                    },
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
+                    label = "composer_primary_corner",
+                )
+                val primaryContainerColor by animateColorAsState(
+                    targetValue = when (primaryMode) {
+                        PrimaryComposerMode.VOICE -> cs.primaryContainer
+                        PrimaryComposerMode.SEND -> cs.primary
+                        PrimaryComposerMode.STOP -> cs.errorContainer
+                    },
+                    animationSpec = tween(160),
+                    label = "composer_primary_bg",
+                )
+                val primaryContentColor by animateColorAsState(
+                    targetValue = when (primaryMode) {
+                        PrimaryComposerMode.VOICE -> cs.onPrimaryContainer
+                        PrimaryComposerMode.SEND -> cs.onPrimary
+                        PrimaryComposerMode.STOP -> cs.onErrorContainer
+                    },
+                    animationSpec = tween(160),
+                    label = "composer_primary_fg",
+                )
+                val primaryTag = when (primaryMode) {
+                    PrimaryComposerMode.STOP -> "composer_stop_button"
+                    PrimaryComposerMode.SEND -> "composer_send_button"
+                    PrimaryComposerMode.VOICE -> "live_waveform_pill"
+                }
+                val primaryDesc = when (primaryMode) {
+                    PrimaryComposerMode.STOP -> "Stop generating"
+                    PrimaryComposerMode.SEND -> if (isGenerating) "Steer active turn" else "Send message"
+                    PrimaryComposerMode.VOICE -> "Start Gemini Live voice"
+                }
+                IconButton(
+                    onClick = {
+                        when (primaryMode) {
+                            PrimaryComposerMode.STOP -> onStopGenerating()
+                            PrimaryComposerMode.SEND -> onSend()
+                            PrimaryComposerMode.VOICE -> onStartVoice()
                         }
-                        IconButton(
-                            onClick = onSend,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics { contentDescription = "Send message" }
-                                .testTag("composer_send_button"),
-                        ) {
-                            Surface(
-                                color = cs.primary,
-                                shape = CircleShape,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ArrowUpward,
-                                        contentDescription = null,
-                                        tint = cs.onPrimary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = primaryDesc }
+                        .testTag(primaryTag),
+                ) {
+                    Surface(
+                        color = primaryContainerColor,
+                        shape = RoundedCornerShape(primaryCorner),
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AnimatedContent(
+                                targetState = primaryMode,
+                                transitionSpec = { fadeIn(tween(110)) togetherWith fadeOut(tween(90)) },
+                                label = "composer_primary_glyph",
+                            ) { mode ->
+                                val icon = when (mode) {
+                                    PrimaryComposerMode.STOP -> Icons.Outlined.Stop
+                                    PrimaryComposerMode.SEND -> Icons.Outlined.ArrowUpward
+                                    PrimaryComposerMode.VOICE -> Icons.Outlined.GraphicEq
                                 }
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = primaryContentColor,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }
-                    else -> {
-                        // Foreground gesture required by Android 15 to launch HermesVoiceService.
-                        IconButton(
-                            onClick = onStartVoice,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics { contentDescription = "Start Gemini Live voice" }
-                                .testTag("live_waveform_pill"),
-                        ) {
-                            Surface(
-                                color = cs.primaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.GraphicEq,
-                                        contentDescription = null,
-                                        tint = cs.onPrimaryContainer,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                }
+            }
+            }
+        }
+    }
+}
+
+private enum class PrimaryComposerMode {
+    VOICE,
+    SEND,
+    STOP,
+}
+
+@Composable
+private fun ComposerModelPillChip(
+    modelPillText: String,
+    compact: Boolean,
+    onOpenModelPicker: (() -> Unit)?,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainerHighest,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .then(
+                if (onOpenModelPicker != null) {
+                    Modifier.clickable(onClick = onOpenModelPicker)
+                } else {
+                    Modifier
+                }
+            )
+            .testTag("composer_model_pill"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 11.dp,
+                vertical = 7.dp,
+            ),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = if (compact) "Model: $modelPillText" else null,
+                tint = cs.primary,
+                modifier = Modifier.size(14.dp),
+            )
+            if (!compact) {
+                Text(
+                    text = modelPillText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onOpenModelPicker != null) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Choose model and thinking level",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
         }
