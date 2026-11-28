@@ -301,25 +301,49 @@ class HermesRestClient(
         val state = b64.encodeToString(stateBytes)
         val loopbackRedirectUri = "http://127.0.0.1:1/hermes-android-cb"
 
-        // Step 3: Start native authorize flow -> receive PKCE broker cookie (302 -> /login)
-        val authResp = client.get("$origin/auth/native/authorize") {
-            parameter("provider", providerName)
-            parameter("code_challenge", codeChallenge)
-            parameter("code_challenge_method", "S256")
-            parameter("redirect_uri", loopbackRedirectUri)
-            parameter("state", state)
-        }
-        val authStatus = authResp.status.value
+        // Step 3: Start native authorize flow -> receive PKCE broker cookie (302 -> /login).
+        // Hosts configured with a public_base_url (e.g. Cloudflare/public domain) redirect non-public
+        // origins (such as Tailscale Serve or LAN) to `<public_base_url>/auth/native/authorize?...&public_host_hop=1`
+        // without issuing a cookie on the first request. Retry once on the SAME user-chosen origin with
+        // `public_host_hop=1` so the host issues the PKCE cookie directly without leaking credentials off-origin.
+        suspend fun requestNativeAuthorize(includePublicHostHop: Boolean): HttpResponse =
+            client.get("$origin/auth/native/authorize") {
+                parameter("provider", providerName)
+                parameter("code_challenge", codeChallenge)
+                parameter("code_challenge_method", "S256")
+                parameter("redirect_uri", loopbackRedirectUri)
+                parameter("state", state)
+                if (includePublicHostHop) {
+                    parameter("public_host_hop", "1")
+                }
+            }
+
+        fun extractSetCookies(resp: HttpResponse): String =
+            resp.headers.getAll(HttpHeaders.SetCookie)
+                .orEmpty()
+                .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { '=' in it } }
+                .joinToString("; ")
+
+        var authResp = requestNativeAuthorize(includePublicHostHop = false)
+        var authStatus = authResp.status.value
         if (authStatus == 404) {
             return PairOutcome.Failure(404, "Dashboard username/password login is not enabled on this host.")
         }
         if (authStatus !in 200..399) {
             return PairOutcome.Failure(authStatus, SecretRedactor.redact(authResp.bodyAsText()))
         }
-        val cookieHeader = authResp.headers.getAll(HttpHeaders.SetCookie)
-            .orEmpty()
-            .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { '=' in it } }
-            .joinToString("; ")
+        var cookieHeader = extractSetCookies(authResp)
+        if (cookieHeader.isBlank() &&
+            authStatus in 300..399 &&
+            authResp.headers[HttpHeaders.Location]?.contains("public_host_hop=1", ignoreCase = true) == true
+        ) {
+            authResp = requestNativeAuthorize(includePublicHostHop = true)
+            authStatus = authResp.status.value
+            if (authStatus !in 200..399) {
+                return PairOutcome.Failure(authStatus, SecretRedactor.redact(authResp.bodyAsText()))
+            }
+            cookieHeader = extractSetCookies(authResp)
+        }
         if (cookieHeader.isBlank()) {
             return PairOutcome.Failure(authStatus, "Host did not issue a native login state cookie.")
         }
