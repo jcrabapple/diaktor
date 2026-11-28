@@ -86,6 +86,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.request.url
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
@@ -101,6 +102,12 @@ class RedirectRefusedException(val statusCode: Int, location: String?) :
 
 class RestApiException(val statusCode: Int, rawMessage: String) :
     IOException("HTTP $statusCode: ${SecretRedactor.redact(rawMessage)}")
+
+data class DownloadedHostFile(
+    val bytes: ByteArray,
+    val contentType: String,
+    val fileName: String,
+)
 
 sealed interface PairOutcome {
     data class Success(val response: MobilePairResponse) : PairOutcome
@@ -835,6 +842,62 @@ class HermesRestClient(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
             HermesJson.decodeFromString(WorkspaceFileReadResponse.serializer(), body)
+        }
+    }
+
+    /**
+     * Downloads raw binary bytes for a host/workspace file referenced by `MEDIA:<path>`.
+     *
+     * Prefers `/api/fs/download` (profile-scoped, supports SSH workspaces) and falls back to
+     * `/api/files/download` on HTTP 404. Always authenticates via the `Authorization: Bearer` header
+     * (never query-string `?token=`) and enforces a strict [maxBytes] cap.
+     */
+    suspend fun downloadHostFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+        maxBytes: Long = 16L * 1024L * 1024L,
+    ): DownloadedHostFile {
+        val token = requireBearerToken(serverId)
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            var response = client.get {
+                url("$origin/api/fs/download")
+                parameter("path", path)
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            if (response.status.value == 404) {
+                response = client.get {
+                    url("$origin/api/files/download")
+                    parameter("path", path)
+                    if (!profile.isNullOrBlank()) parameter("profile", profile)
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                ensureNonRedirectAndAuthorized(serverId, response)
+            }
+            if (!response.status.isSuccess()) {
+                throw RestApiException(response.status.value, response.bodyAsText())
+            }
+            val declaredLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+            if (declaredLen != null && declaredLen > maxBytes) {
+                throw IOException("File exceeds ${maxBytes / (1024L * 1024L)} MB download limit")
+            }
+            val bytes = response.readRawBytes()
+            if (bytes.size.toLong() > maxBytes) {
+                throw IOException("File exceeds ${maxBytes / (1024L * 1024L)} MB download limit")
+            }
+            val mime = response.headers[HttpHeaders.ContentType]
+                ?.substringBefore(';')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "application/octet-stream"
+            val name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "attachment" }
+            DownloadedHostFile(bytes = bytes, contentType = mime, fileName = name)
         }
     }
 

@@ -4,11 +4,14 @@ import android.Manifest
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.ViewModelProvider
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
@@ -72,8 +76,24 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 draftStore = app.draftStore,
+                slashUsageStore = app.slashUsageStore,
             ),
         )[HermesShellViewModel::class.java]
+
+        // Receive rich-content image pastes from Gboard / Samsung Keyboard clipboard strips.
+        ViewCompat.setOnReceiveContentListener(window.decorView, arrayOf("image/*")) { _, payload ->
+            val split = payload.partition { item -> item.uri != null }
+            val uriPayload = split.first
+            val remaining = split.second
+            if (uriPayload != null) {
+                val clip = uriPayload.clip
+                val uris = (0 until clip.itemCount).mapNotNull { idx -> clip.getItemAt(idx).uri }
+                if (uris.isNotEmpty()) {
+                    importAttachmentsFromUris(uris, requireImage = true, successLabel = "Pasted image to composer")
+                }
+            }
+            remaining
+        }
 
         val deviceLockGate = DeviceLockGate(appContext)
         app.voiceSessionController.spokenTranscriptInterceptor = { transcript ->
@@ -130,6 +150,22 @@ class MainActivity : ComponentActivity() {
                             overrideDisplayName = target?.second,
                         )
                     }
+                }
+            }
+
+            val photoPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    importAttachmentsFromUris(uris, requireImage = true, successLabel = null)
+                }
+            }
+
+            val filePickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenMultipleDocuments(),
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    importAttachmentsFromUris(uris, requireImage = false, successLabel = null)
                 }
             }
 
@@ -461,6 +497,18 @@ class MainActivity : ComponentActivity() {
                     onAddKanbanComment = shellViewModel::addKanbanComment,
                     onReclaimKanbanTask = shellViewModel::reclaimKanbanTask,
                     onDeleteKanbanTask = shellViewModel::deleteKanbanTask,
+                    onDownloadHostMedia = shellViewModel::downloadHostMedia,
+                    onPickPhotos = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onPickFiles = {
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPasteClipboardImage = {
+                        pasteImageFromClipboard()
+                    },
                 )
             }
         }
@@ -546,6 +594,45 @@ class MainActivity : ComponentActivity() {
 
     private fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun pasteImageFromClipboard() {
+        val app = application as HermesApplication
+        val clip = app.clipboardManager.primaryClip
+        val uris = if (clip != null) {
+            (0 until clip.itemCount).mapNotNull { idx -> clip.getItemAt(idx).uri }
+        } else {
+            emptyList()
+        }
+        if (uris.isEmpty()) {
+            Toast.makeText(this, "No image found on clipboard", Toast.LENGTH_SHORT).show()
+            return
+        }
+        importAttachmentsFromUris(uris, requireImage = true, successLabel = "Pasted image to composer")
+    }
+
+    private fun importAttachmentsFromUris(
+        uris: List<Uri>,
+        requireImage: Boolean,
+        successLabel: String?,
+    ) {
+        val app = application as HermesApplication
+        app.appScope.launch(Dispatchers.IO) {
+            val imported = mutableListOf<com.hermes.android.os.SharedAttachment>()
+            var lastError: String? = null
+            for (uri in uris.take(com.hermes.android.os.SharePayloadExtractor.MAX_SHARED_FILES)) {
+                app.pastedImageStore.importUri(uri, requireImage = requireImage)
+                    .onSuccess { imported += it }
+                    .onFailure { err -> lastError = err.message }
+            }
+            withContext(Dispatchers.Main) {
+                if (imported.isNotEmpty() && ::shellViewModel.isInitialized) {
+                    shellViewModel.attachLocalFiles(imported, bannerMessage = successLabel)
+                } else if (!lastError.isNullOrBlank()) {
+                    Toast.makeText(applicationContext, lastError, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     private fun startLiveVoiceForeground(
         overrideProfileName: String? = null,

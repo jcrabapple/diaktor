@@ -89,7 +89,10 @@ import com.hermes.android.data.repository.ThinkingVerbosity
 import com.hermes.android.data.repository.ToolCallLayout
 import com.hermes.android.data.repository.ToolCallVerbosity
 import com.hermes.android.database.entity.TimelineItemEntity
+import com.hermes.android.protocol.client.DownloadedHostFile
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.chat.HostMediaAttachmentStrip
+import com.hermes.android.ui.chat.HostMediaExtractor
 import com.hermes.android.ui.chat.MarkdownContent
 import com.hermes.android.ui.chat.splitInlineThinking
 import com.hermes.android.ui.state.GoneSessionRescue
@@ -308,6 +311,10 @@ fun InstrumentDeckTimeline(
     thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
     toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
     toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    searchQuery: String = "",
+    activeSearchItemId: String? = null,
+    activeSearchScrollToken: Int = 0,
+    onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
     modifier: Modifier = Modifier,
 ) {
     val branding = LocalHermesBranding.current
@@ -426,6 +433,21 @@ fun InstrumentDeckTimeline(
         }
     }
 
+    // In-chat search match jump: scroll smoothly to the grouped row holding the active search hit.
+    LaunchedEffect(activeSearchItemId, activeSearchScrollToken, grouped.size) {
+        val targetId = activeSearchItemId ?: return@LaunchedEffect
+        val idx = grouped.indexOfFirst { row ->
+            when (row) {
+                is GroupedTimelineRow.SingleItem -> row.item.itemId == targetId
+                is GroupedTimelineRow.ToolBurst -> row.tools.any { it.itemId == targetId }
+            }
+        }
+        if (idx >= 0) {
+            pinnedToBottom = false
+            listState.animateScrollToItem(idx)
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -479,6 +501,8 @@ fun InstrumentDeckTimeline(
                                 UserMessageBubble(
                                     item = item,
                                     deliveryStatus = item.submissionId?.let { outboundStatusBySubmissionId[it] },
+                                    searchQuery = searchQuery,
+                                    isActiveSearchMatch = item.itemId == activeSearchItemId,
                                     onCopyText = onCopyText,
                                     onCheckDelivery = if (onCheckUndelivered != null) { { onCheckUndelivered(item) } } else null,
                                     onResend = if (onResendUndelivered != null) { { onResendUndelivered(item) } } else null,
@@ -490,6 +514,9 @@ fun InstrumentDeckTimeline(
                                     item = item,
                                     responseLabel = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
                                     thinkingVerbosity = thinkingVerbosity,
+                                    searchQuery = searchQuery,
+                                    isActiveSearchMatch = item.itemId == activeSearchItemId,
+                                    onDownloadHostMedia = onDownloadHostMedia,
                                     onCopyText = onCopyText,
                                     onSelectText = { selectTextSheetBody = it },
                                     onReadAloud = onReadAloud,
@@ -647,6 +674,8 @@ fun InstrumentDeckTimeline(
 private fun UserMessageBubble(
     item: TimelineItemEntity,
     deliveryStatus: String? = null,
+    searchQuery: String = "",
+    isActiveSearchMatch: Boolean = false,
     onCopyText: (String) -> Unit,
     onCheckDelivery: (() -> Unit)? = null,
     onResend: (() -> Unit)? = null,
@@ -705,6 +734,8 @@ private fun UserMessageBubble(
                     inlineCodeFg = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
                     linkColor = if (isFailed || isPending) cs.primary else cs.onPrimaryContainer,
                     selectable = true,
+                    searchHighlightQuery = searchQuery,
+                    isActiveSearchMatch = isActiveSearchMatch,
                 )
             }
         }
@@ -807,6 +838,9 @@ private fun AssistantMessageBlock(
     item: TimelineItemEntity,
     responseLabel: String,
     thinkingVerbosity: ThinkingVerbosity,
+    searchQuery: String = "",
+    isActiveSearchMatch: Boolean = false,
+    onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
     onCopyText: (String) -> Unit,
     onSelectText: (String) -> Unit,
     onReadAloud: ((String) -> Unit)?,
@@ -815,6 +849,10 @@ private fun AssistantMessageBlock(
     val cs = MaterialTheme.colorScheme
     val isStreaming = item.status == "streaming"
     val (inlineThink, cleanBody) = remember(item.content) { splitInlineThinking(item.content) }
+    val mediaDirectives = remember(cleanBody) { HostMediaExtractor.extract(cleanBody) }
+    val proseBody = remember(cleanBody, mediaDirectives) {
+        if (mediaDirectives.isEmpty()) cleanBody else HostMediaExtractor.strip(cleanBody)
+    }
     var copiedMessage by remember { mutableStateOf(false) }
 
     LaunchedEffect(copiedMessage) {
@@ -881,16 +919,26 @@ private fun AssistantMessageBlock(
                 )
             }
 
-            if (cleanBody.isNotBlank()) {
+            if (proseBody.isNotBlank()) {
                 MarkdownContent(
-                    text = cleanBody,
+                    text = proseBody,
                     onCopyCode = onCopyText,
                     selectable = true,
+                    searchHighlightQuery = searchQuery,
+                    isActiveSearchMatch = isActiveSearchMatch,
+                )
+            }
+
+            if (mediaDirectives.isNotEmpty()) {
+                HostMediaAttachmentStrip(
+                    directives = mediaDirectives,
+                    onDownloadHostMedia = onDownloadHostMedia,
                 )
             }
 
             // Message action footer for committed responses (Select Text, Branch, Read Aloud, Copy)
-            if (!isStreaming && cleanBody.isNotBlank()) {
+            val copyableBody = proseBody.ifBlank { cleanBody }
+            if (!isStreaming && copyableBody.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -899,7 +947,7 @@ private fun AssistantMessageBlock(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     IconButton(
-                        onClick = { onSelectText(cleanBody) },
+                        onClick = { onSelectText(copyableBody) },
                         modifier = Modifier
                             .size(36.dp)
                             .testTag("message_select_button"),
@@ -928,7 +976,7 @@ private fun AssistantMessageBlock(
                     }
                     if (onReadAloud != null) {
                         IconButton(
-                            onClick = { onReadAloud(cleanBody) },
+                            onClick = { onReadAloud(copyableBody) },
                             modifier = Modifier
                                 .size(36.dp)
                                 .testTag("message_speak_button"),
@@ -943,7 +991,7 @@ private fun AssistantMessageBlock(
                     }
                     IconButton(
                         onClick = {
-                            onCopyText(cleanBody)
+                            onCopyText(copyableBody)
                             copiedMessage = true
                         },
                         modifier = Modifier

@@ -32,6 +32,8 @@ import com.hermes.android.audio.socket.GeminiLiveTokenProvider
 import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.data.repository.SlashUsageStore
+import com.hermes.android.os.PastedImageStore
 import com.hermes.android.database.HermesDatabase
 import com.hermes.android.database.HermesDatabaseStore
 import com.hermes.android.protocol.client.HermesRestClient
@@ -94,6 +96,8 @@ class HermesApplication : Application() {
     }
     val settingsRepository by lazy { SettingsRepository(this) }
     val draftStore by lazy { DraftStore(this) }
+    val slashUsageStore by lazy { SlashUsageStore(this) }
+    val pastedImageStore by lazy { PastedImageStore(this) }
 
     val clipboardManager: ClipboardManager by lazy {
         getSystemService(CLIPBOARD_SERVICE) as ClipboardManager

@@ -15,6 +15,9 @@ import com.hermes.android.data.repository.CanonicalBotRosterResolver
 import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.data.repository.SlashUsageStore
+import com.hermes.android.os.SharedAttachment
+import com.hermes.android.protocol.client.DownloadedHostFile
 import com.hermes.android.database.HermesDatabaseStore
 import com.hermes.android.database.SessionKey
 import com.hermes.android.database.entity.PendingOutboundActionEntity
@@ -104,6 +107,7 @@ class HermesShellViewModel(
     val settingsRepository: SettingsRepository,
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
     private val draftStore: DraftStore? = null,
+    private val slashUsageStore: SlashUsageStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -688,7 +692,7 @@ class HermesShellViewModel(
                 val query = trigger.query
                 val localMatches = ComposerTriggerDetector.defaultBuiltinSlashItems.filter {
                     it.text.startsWith(query, ignoreCase = true)
-                }
+                }.let { slashUsageStore?.rankCompletions(it) ?: it }
                 _uiState.update { it.copy(slashCompletions = localMatches, pathCompletions = emptyList()) }
                 if (_uiState.value.connectionState is ConnectionState.Connected) {
                     completionJob = viewModelScope.launch {
@@ -701,7 +705,8 @@ class HermesShellViewModel(
                             )
                         }.onSuccess { result ->
                             if (_uiState.value.composerDraft == draft && result.items.isNotEmpty()) {
-                                _uiState.update { it.copy(slashCompletions = result.items) }
+                                val ranked = slashUsageStore?.rankCompletions(result.items) ?: result.items
+                                _uiState.update { it.copy(slashCompletions = ranked) }
                             }
                         }
                     }
@@ -726,10 +731,12 @@ class HermesShellViewModel(
                 }
             }
             null -> {
+                val rankedDefault = slashUsageStore?.rankCompletions(ComposerTriggerDetector.defaultBuiltinSlashItems)
+                    ?: ComposerTriggerDetector.defaultBuiltinSlashItems
                 _uiState.update {
                     it.copy(
                         pathCompletions = emptyList(),
-                        slashCompletions = ComposerTriggerDetector.defaultBuiltinSlashItems,
+                        slashCompletions = rankedDefault,
                     )
                 }
             }
@@ -741,6 +748,7 @@ class HermesShellViewModel(
         when (val trigger = ComposerTriggerDetector.detect(currentDraft)) {
             is ActiveComposerTrigger.Slash -> {
                 val cmd = item.text.trim()
+                slashUsageStore?.recordUse(cmd)
                 val sessionId = _uiState.value.activeSessionId
                 if (_uiState.value.connectionState is ConnectionState.Connected && sessionId != null) {
                     _uiState.update { it.copy(composerDraft = "") }
@@ -918,6 +926,53 @@ class HermesShellViewModel(
             }
             savePersistedDraft(serverId, current.activeProfileName, null, draft.text)
             showTransientChatBanner("Shared to composer — review and send")
+        }
+    }
+
+    /**
+     * Stages locally imported images/files (e.g., pasted from clipboard/Gboard or picked via the
+     * photo/file picker) into the active chat composer without auto-sending.
+     */
+    fun attachLocalFiles(attachments: List<SharedAttachment>, bannerMessage: String? = null) {
+        if (attachments.isEmpty()) return
+        val newChips = attachments.map { attachment ->
+            ComposerAttachmentChip(
+                id = "local:${UUID.randomUUID()}",
+                label = attachment.displayName,
+                kind = attachment.chipKind,
+                localPath = attachment.localPath,
+                mimeType = attachment.mimeType,
+                sizeBytes = attachment.sizeBytes,
+            )
+        }
+        val activeSid = _uiState.value.activeSessionId
+        _uiState.update { cur ->
+            val updated = cur.attachments + newChips
+            if (activeSid != null) {
+                perSessionAttachments[activeSid] = updated
+            }
+            cur.copy(attachments = updated)
+        }
+        if (!bannerMessage.isNullOrBlank()) {
+            showTransientChatBanner(bannerMessage)
+        }
+    }
+
+    /**
+     * Downloads raw bytes for a host/workspace file referenced by `MEDIA:<path>` using the active
+     * server endpoint and profile scope.
+     */
+    suspend fun downloadHostMedia(path: String): Result<DownloadedHostFile> {
+        val ctx = activeEndpointContext()
+            ?: return Result.failure(IllegalStateException("Not connected to a paired Hermes host"))
+        return runCatching {
+            restClient.downloadHostFile(
+                serverId = ctx.serverId,
+                endpoint = ctx.endpoint,
+                path = path,
+                profile = ctx.profile,
+                allowInsecureLan = ctx.allowInsecureLan,
+            )
         }
     }
 
@@ -1151,6 +1206,9 @@ class HermesShellViewModel(
             return
         }
         if (!sendInFlight.compareAndSet(false, true)) return
+        if (text.startsWith("/")) {
+            slashUsageStore?.recordUse(text)
+        }
 
         // Clear composer state synchronously before launching async uploads/submission so a rapid
         // double-tap cannot re-enter with the same draft or local files.
@@ -4287,6 +4345,7 @@ class HermesShellViewModelFactory(
     private val settingsRepository: SettingsRepository,
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
     private val draftStore: DraftStore? = null,
+    private val slashUsageStore: SlashUsageStore? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -4298,6 +4357,7 @@ class HermesShellViewModelFactory(
             settingsRepository = settingsRepository,
             onPrivacyCurtainChanged = onPrivacyCurtainChanged,
             draftStore = draftStore,
+            slashUsageStore = slashUsageStore,
         ) as T
     }
 }

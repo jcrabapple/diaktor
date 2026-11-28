@@ -31,20 +31,26 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -65,15 +71,21 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import com.hermes.android.protocol.client.DownloadedHostFile
+import com.hermes.android.ui.chat.ChatSearchEngine
+import com.hermes.android.ui.chat.KeepScreenAwakeEffect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -267,6 +279,10 @@ fun InstrumentDeckShell(
     onAddKanbanComment: (String, String) -> Unit = { _, _ -> },
     onReclaimKanbanTask: (String) -> Unit = {},
     onDeleteKanbanTask: (String) -> Unit = {},
+    onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
+    onPickPhotos: (() -> Unit)? = null,
+    onPickFiles: (() -> Unit)? = null,
+    onPasteClipboardImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -303,6 +319,52 @@ fun InstrumentDeckShell(
         val focusManager = LocalFocusManager.current
         var sidebarExpanded by remember(isExpandedTablet) { mutableStateOf(isExpandedTablet) }
 
+        // Bundle 1: In-chat search & per-chat Keep Screen Awake state.
+        var chatSearchOpen by rememberSaveable { mutableStateOf(false) }
+        var chatSearchQuery by rememberSaveable { mutableStateOf("") }
+        var chatSearchMatchIndex by rememberSaveable { mutableIntStateOf(-1) }
+        var chatSearchScrollToken by remember { mutableIntStateOf(0) }
+        var keepScreenAwake by rememberSaveable { mutableStateOf(false) }
+
+        val isInChatTimeline = state.activeWorkspaceDestination == null && !state.workspaceHubOpen && !state.showPairingScreen
+        KeepScreenAwakeEffect(enabled = keepScreenAwake && isInChatTimeline)
+
+        LaunchedEffect(state.activeSessionId) {
+            chatSearchOpen = false
+            chatSearchQuery = ""
+            chatSearchMatchIndex = -1
+        }
+
+        val chatSearchResult = remember(
+            state.timeline,
+            chatSearchQuery,
+            chatSearchOpen,
+            thinkingVerbosity,
+            toolCallVerbosity,
+        ) {
+            if (!chatSearchOpen || chatSearchQuery.isBlank()) {
+                com.hermes.android.ui.chat.ChatSearchResult(emptyList(), 0, capped = false)
+            } else {
+                ChatSearchEngine.findMatches(
+                    items = state.timeline,
+                    query = chatSearchQuery,
+                    thinkingVerbosity = thinkingVerbosity,
+                    toolCallVerbosity = toolCallVerbosity,
+                )
+            }
+        }
+
+        LaunchedEffect(chatSearchResult.matches) {
+            if (chatSearchResult.matches.isEmpty()) {
+                chatSearchMatchIndex = -1
+            } else if (chatSearchMatchIndex !in chatSearchResult.matches.indices) {
+                chatSearchMatchIndex = 0
+                chatSearchScrollToken++
+            }
+        }
+
+        val activeSearchItemId = chatSearchResult.matches.getOrNull(chatSearchMatchIndex)?.itemId
+
         // Keyboard yields smoothly as soon as the session drawer opens.
         LaunchedEffect(drawerState.targetValue) {
             if (drawerState.targetValue == DrawerValue.Open) {
@@ -312,11 +374,17 @@ fun InstrumentDeckShell(
 
         // Layered Android Back-button ergonomics:
         // 1. Voice stage -> collapse to mini bar
-        // 2. Workspace hub / sub-destinations -> return cleanly
-        // 3. Open chat on phone with drawer closed -> open session drawer (left-edge swipe feels natural!)
-        // 4. Resting on drawer / Home -> leave unhandled for native Android predictive-back exit.
+        // 2. Open in-chat search -> close search bar cleanly
+        // 3. Workspace hub / sub-destinations -> return cleanly
+        // 4. Open chat on phone with drawer closed -> open session drawer (left-edge swipe feels natural!)
+        // 5. Resting on drawer / Home -> leave unhandled for native Android predictive-back exit.
         BackHandler(enabled = state.dockState == LiveDockState.FULL_VOICE_STAGE) {
             onCollapseVoiceStage()
+        }
+        BackHandler(enabled = state.dockState != LiveDockState.FULL_VOICE_STAGE && chatSearchOpen) {
+            chatSearchOpen = false
+            chatSearchQuery = ""
+            chatSearchMatchIndex = -1
         }
         BackHandler(enabled = state.dockState != LiveDockState.FULL_VOICE_STAGE && state.workspaceHubOpen) {
             onOpenWorkspaceHub(false)
@@ -427,8 +495,45 @@ fun InstrumentDeckShell(
                     onDeleteActiveChat = if (onDeleteSession != null && state.activeSessionId != null) {
                         { onDeleteSession(state.activeSessionId) }
                     } else null,
+                    onOpenChatSearch = {
+                        chatSearchOpen = true
+                    },
+                    keepScreenAwake = keepScreenAwake,
+                    onToggleKeepScreenAwake = { keepScreenAwake = !keepScreenAwake },
                     onRefreshHome = onRefreshHome,
                 )
+
+                if (chatSearchOpen && isInChatTimeline) {
+                    InChatSearchBar(
+                        query = chatSearchQuery,
+                        matchIndex = chatSearchMatchIndex,
+                        totalMatches = chatSearchResult.totalMatches,
+                        capped = chatSearchResult.capped,
+                        onQueryChange = { next ->
+                            chatSearchQuery = next
+                            chatSearchMatchIndex = -1
+                        },
+                        onPrevious = {
+                            val next = ChatSearchEngine.navigate(chatSearchMatchIndex, chatSearchResult.matches.size, forward = false)
+                            if (next >= 0) {
+                                chatSearchMatchIndex = next
+                                chatSearchScrollToken++
+                            }
+                        },
+                        onNext = {
+                            val next = ChatSearchEngine.navigate(chatSearchMatchIndex, chatSearchResult.matches.size, forward = true)
+                            if (next >= 0) {
+                                chatSearchMatchIndex = next
+                                chatSearchScrollToken++
+                            }
+                        },
+                        onClose = {
+                            chatSearchOpen = false
+                            chatSearchQuery = ""
+                            chatSearchMatchIndex = -1
+                        },
+                    )
+                }
 
                 ConnectionStatusStrip(
                     connectionState = state.connectionState,
@@ -757,6 +862,10 @@ fun InstrumentDeckShell(
                                 thinkingVerbosity = thinkingVerbosity,
                                 toolCallVerbosity = toolCallVerbosity,
                                 toolCallLayout = toolCallLayout,
+                                searchQuery = if (chatSearchOpen) chatSearchQuery else "",
+                                activeSearchItemId = if (chatSearchOpen) activeSearchItemId else null,
+                                activeSearchScrollToken = chatSearchScrollToken,
+                                onDownloadHostMedia = onDownloadHostMedia,
                                 modifier = contentModifier,
                             )
                         }
@@ -875,6 +984,9 @@ fun InstrumentDeckShell(
                             val sep = if (state.composerDraft.isEmpty() || state.composerDraft.endsWith(" ")) "" else " "
                             onDraftChange(state.composerDraft + sep + "@")
                         },
+                        onPickPhotos = onPickPhotos,
+                        onPickFiles = onPickFiles,
+                        onPasteClipboardImage = onPasteClipboardImage,
                         onToggleDictation = onToggleDictation,
                         onToggleReadAloudPause = onToggleReadAloudPause,
                         onStopReadAloud = onStopReadAloud,
@@ -1073,6 +1185,127 @@ fun InstrumentDeckShell(
 }
 
 @Composable
+private fun InChatSearchBar(
+    query: String,
+    matchIndex: Int,
+    totalMatches: Int,
+    capped: Boolean,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val countLabel = when {
+        query.isBlank() -> ""
+        totalMatches == 0 -> "0 / 0"
+        capped -> "${matchIndex + 1} / ${com.hermes.android.ui.chat.ChatSearchEngine.MAX_MATCHES}+"
+        else -> "${matchIndex + 1} / $totalMatches"
+    }
+
+    Surface(
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("in_chat_search_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .size(18.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search messages…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("in_chat_search_input"),
+                )
+            }
+            if (countLabel.isNotEmpty()) {
+                Text(
+                    text = countLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = if (totalMatches > 0) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .testTag("in_chat_search_count"),
+                )
+            }
+            IconButton(
+                onClick = onPrevious,
+                enabled = totalMatches > 0,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("in_chat_search_prev"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowUp,
+                    contentDescription = "Previous match",
+                    tint = if (totalMatches > 0) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = onNext,
+                enabled = totalMatches > 0,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("in_chat_search_next"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Next match",
+                    tint = if (totalMatches > 0) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("in_chat_search_close"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Close search",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun InstrumentDeckTopBar(
     screenWidth: Dp,
     isTablet: Boolean,
@@ -1084,6 +1317,9 @@ private fun InstrumentDeckTopBar(
     onCompressSession: (() -> Unit)? = null,
     onArchiveActiveChat: (() -> Unit)? = null,
     onDeleteActiveChat: (() -> Unit)? = null,
+    onOpenChatSearch: (() -> Unit)? = null,
+    keepScreenAwake: Boolean = false,
+    onToggleKeepScreenAwake: (() -> Unit)? = null,
     onRefreshHome: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1091,9 +1327,7 @@ private fun InstrumentDeckTopBar(
     var chatMenuExpanded by remember { mutableStateOf(false) }
     var confirmDeleteActiveChat by remember { mutableStateOf(false) }
     val isHomeScreen = state.activeWorkspaceDestination == WorkspaceDestination.HOME && !state.workspaceHubOpen
-    val showChatMenu = state.activeWorkspaceDestination == null &&
-        !state.workspaceHubOpen &&
-        (onOpenUsageModal != null || onCompressSession != null || onArchiveActiveChat != null || onDeleteActiveChat != null)
+    val showChatMenu = state.activeWorkspaceDestination == null && !state.workspaceHubOpen
 
     val badgeCount = if (state.totalCrossProfileOpenRequests > 0) {
         state.totalCrossProfileOpenRequests
@@ -1284,6 +1518,44 @@ private fun InstrumentDeckTopBar(
                         onDismissRequest = { chatMenuExpanded = false },
                         modifier = Modifier.testTag("chat_actions_menu"),
                     ) {
+                        if (onOpenChatSearch != null) {
+                            DropdownMenuItem(
+                                text = { Text("Search in chat") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Search,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    chatMenuExpanded = false
+                                    onOpenChatSearch()
+                                },
+                                modifier = Modifier.testTag("chat_menu_search"),
+                            )
+                        }
+                        if (onToggleKeepScreenAwake != null) {
+                            DropdownMenuItem(
+                                text = { Text("Keep screen awake") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BrightnessHigh,
+                                        contentDescription = null,
+                                    )
+                                },
+                                trailingIcon = {
+                                    Checkbox(
+                                        checked = keepScreenAwake,
+                                        onCheckedChange = null,
+                                        modifier = Modifier.testTag("chat_menu_keep_awake_checkbox"),
+                                    )
+                                },
+                                onClick = {
+                                    onToggleKeepScreenAwake()
+                                },
+                                modifier = Modifier.testTag("chat_menu_keep_awake"),
+                            )
+                        }
                         if (onOpenUsageModal != null) {
                             DropdownMenuItem(
                                 text = { Text("Usage & Cost") },

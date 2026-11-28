@@ -261,9 +261,22 @@ fun MarkdownContent(
     inlineCodeFg: Color = MaterialTheme.colorScheme.onSurface,
     linkColor: Color = MaterialTheme.colorScheme.primary,
     selectable: Boolean = true,
+    searchHighlightQuery: String = "",
+    isActiveSearchMatch: Boolean = false,
 ) {
     val blocks = remember(text) { parseMarkdownBlocks(text) }
     val cs = MaterialTheme.colorScheme
+    val matchBg = if (isActiveSearchMatch) cs.primary else cs.primary.copy(alpha = 0.28f)
+    val matchFg = if (isActiveSearchMatch) cs.onPrimary else textColor
+
+    fun styledInline(raw: String): AnnotatedString {
+        val base = buildInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
+        return if (searchHighlightQuery.isBlank()) {
+            base
+        } else {
+            ChatSearchEngine.applyHighlight(base, searchHighlightQuery, matchBg, matchFg)
+        }
+    }
 
     val body: @Composable () -> Unit = {
         Column(
@@ -279,7 +292,7 @@ fun MarkdownContent(
                             else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                            text = styledInline(block.text),
                             style = style,
                             color = textColor,
                             modifier = Modifier.padding(top = 4.dp),
@@ -287,7 +300,7 @@ fun MarkdownContent(
                     }
                     is MarkdownBlock.Paragraph -> {
                         Text(
-                            text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                            text = styledInline(block.text),
                             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                             color = textColor,
                         )
@@ -333,7 +346,7 @@ fun MarkdownContent(
                                         }
                                     }
                                     Text(
-                                        text = buildInlineMarkdown(item.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                        text = styledInline(item.text),
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
                                         color = textColor,
                                         modifier = Modifier.weight(1f),
@@ -359,7 +372,7 @@ fun MarkdownContent(
                                         modifier = Modifier.padding(top = 2.dp, end = 8.dp),
                                     )
                                     Text(
-                                        text = buildInlineMarkdown(item, inlineCodeBg, inlineCodeFg, linkColor),
+                                        text = styledInline(item),
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
                                         color = textColor,
                                         modifier = Modifier.weight(1f),
@@ -385,7 +398,7 @@ fun MarkdownContent(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = buildInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor),
+                                text = styledInline(block.text),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontStyle = FontStyle.Italic,
                                     lineHeight = 22.sp,

@@ -147,6 +147,9 @@ fun BottomLiveDockBar(
     onStopGenerating: () -> Unit,
     onInsertSlash: () -> Unit,
     onInsertAtRef: () -> Unit = {},
+    onPickPhotos: (() -> Unit)? = null,
+    onPickFiles: (() -> Unit)? = null,
+    onPasteClipboardImage: (() -> Unit)? = null,
     onToggleDictation: (() -> Unit)? = null,
     onToggleReadAloudPause: (() -> Unit)? = null,
     onStopReadAloud: (() -> Unit)? = null,
@@ -205,6 +208,9 @@ fun BottomLiveDockBar(
                     onStopGenerating = onStopGenerating,
                     onInsertSlash = onInsertSlash,
                     onInsertAtRef = onInsertAtRef,
+                    onPickPhotos = onPickPhotos,
+                    onPickFiles = onPickFiles,
+                    onPasteClipboardImage = onPasteClipboardImage,
                     onToggleDictation = onToggleDictation,
                     onStartVoice = onStartVoice,
                 )
@@ -338,6 +344,9 @@ private fun TextReadyComposerDock(
     onStopGenerating: () -> Unit,
     onInsertSlash: () -> Unit,
     onInsertAtRef: () -> Unit,
+    onPickPhotos: (() -> Unit)? = null,
+    onPickFiles: (() -> Unit)? = null,
+    onPasteClipboardImage: (() -> Unit)? = null,
     onToggleDictation: (() -> Unit)? = null,
     onStartVoice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -492,6 +501,36 @@ private fun TextReadyComposerDock(
                         expanded = actionMenuOpen,
                         onDismissRequest = { actionMenuOpen = false },
                     ) {
+                        if (onPickPhotos != null) {
+                            DropdownMenuItem(
+                                text = { Text("Attach photo") },
+                                onClick = {
+                                    actionMenuOpen = false
+                                    onPickPhotos()
+                                },
+                                modifier = Modifier.testTag("composer_menu_attach_photo"),
+                            )
+                        }
+                        if (onPickFiles != null) {
+                            DropdownMenuItem(
+                                text = { Text("Attach file") },
+                                onClick = {
+                                    actionMenuOpen = false
+                                    onPickFiles()
+                                },
+                                modifier = Modifier.testTag("composer_menu_attach_file"),
+                            )
+                        }
+                        if (onPasteClipboardImage != null) {
+                            DropdownMenuItem(
+                                text = { Text("Paste image from clipboard") },
+                                onClick = {
+                                    actionMenuOpen = false
+                                    onPasteClipboardImage()
+                                },
+                                modifier = Modifier.testTag("composer_menu_paste_image"),
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Insert / command") },
                             onClick = {
