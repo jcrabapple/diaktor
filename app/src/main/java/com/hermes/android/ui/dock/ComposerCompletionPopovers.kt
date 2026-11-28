@@ -42,6 +42,9 @@ data class ComposerAttachmentChip(
     val id: String,
     val label: String,
     val kind: String, // "ref" | "image" | "pdf" | "file"
+    val localPath: String? = null,
+    val mimeType: String? = null,
+    val sizeBytes: Long = 0L,
 )
 
 sealed interface ActiveComposerTrigger {

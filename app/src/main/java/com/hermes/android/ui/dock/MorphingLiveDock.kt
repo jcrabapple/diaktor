@@ -511,7 +511,8 @@ private fun TextReadyComposerDock(
 
                 // Interactive Model & Thinking selector pill — compacts to sparkle icon when mid-turn
                 // Queue + Steer controls are active so narrow 320-360dp phones never crowd.
-                val compactModelPill = isGenerating && draft.isNotBlank()
+                val hasSendableContent = draft.isNotBlank() || attachments.any { !it.localPath.isNullOrBlank() }
+                val compactModelPill = isGenerating && hasSendableContent
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
@@ -571,7 +572,7 @@ private fun TextReadyComposerDock(
                 }
 
                 // Inline composer dictation button (separate from full-duplex Live Voice calls)
-                if (onToggleDictation != null && !(isGenerating && draft.isNotBlank())) {
+                if (onToggleDictation != null && !(isGenerating && hasSendableContent)) {
                     val isListening = dictationState.phase == DictationPhase.LISTENING
                     val isTranscribing = dictationState.phase == DictationPhase.TRANSCRIBING
                     IconButton(
@@ -619,7 +620,7 @@ private fun TextReadyComposerDock(
 
                 // Right-side primary controls (48dp touch targets with crisp 38dp visual circles)
                 when {
-                    isGenerating && draft.isBlank() -> {
+                    isGenerating && !hasSendableContent -> {
                         IconButton(
                             onClick = onStopGenerating,
                             modifier = Modifier
@@ -643,7 +644,7 @@ private fun TextReadyComposerDock(
                             }
                         }
                     }
-                    isGenerating && draft.isNotBlank() -> {
+                    isGenerating && hasSendableContent -> {
                         Surface(
                             color = cs.secondaryContainer,
                             shape = RoundedCornerShape(999.dp),
@@ -680,7 +681,7 @@ private fun TextReadyComposerDock(
                             }
                         }
                     }
-                    draft.isNotBlank() -> {
+                    hasSendableContent -> {
                         IconButton(
                             onClick = onStartVoice,
                             modifier = Modifier

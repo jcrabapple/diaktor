@@ -64,10 +64,15 @@ import com.hermes.android.ui.dock.ActiveComposerTrigger
 import com.hermes.android.ui.dock.ComposerAttachmentChip
 import com.hermes.android.ui.dock.ComposerTriggerDetector
 import com.hermes.android.ui.theme.BuiltinSkins
+import com.hermes.android.os.SharePayloadExtractor
+import com.hermes.android.os.SharedDraft
 import com.hermes.android.ui.workspace.ArtifactItem
 import com.hermes.android.ui.workspace.TerminalStreamEntry
+import java.io.File
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,6 +81,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -760,14 +766,107 @@ class HermesShellViewModel(
     }
 
     fun removeAttachmentChip(chipId: String) {
+        val removed = _uiState.value.attachments.firstOrNull { it.id == chipId }
         _uiState.update { current ->
             current.copy(attachments = current.attachments.filterNot { it.id == chipId })
+        }
+        deleteSharedTempFile(removed?.localPath)
+    }
+
+    private fun deleteSharedTempFile(localPath: String?) {
+        if (localPath.isNullOrBlank()) return
+        runCatching {
+            val file = File(localPath)
+            if (file.isFile && file.parentFile?.name == "shared") {
+                file.delete()
+            }
+        }
+    }
+
+    /**
+     * Stages text and/or files shared into Diaktor from another Android app into the composer
+     * without auto-sending. Supports both generic Share (starts a new chat) and Direct Share
+     * (opens the chosen recent session and merges with any existing unsent draft).
+     */
+    fun applySharedDraft(draft: SharedDraft) {
+        if (draft.isEmpty) return
+        val newChips = draft.attachments.map { attachment ->
+            ComposerAttachmentChip(
+                id = "shared:${UUID.randomUUID()}",
+                label = attachment.displayName,
+                kind = attachment.chipKind,
+                localPath = attachment.localPath,
+                mimeType = attachment.mimeType,
+                sizeBytes = attachment.sizeBytes,
+            )
+        }
+        val current = _uiState.value
+        val serverId = current.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+        val targetSessionId = draft.targetSessionId?.takeIf { it.isNotBlank() }
+
+        if (targetSessionId != null) {
+            val targetProfile = draft.targetProfileName?.takeIf { it.isNotBlank() } ?: current.activeProfileName
+            inEphemeralNewChat = false
+            saveSessionUsageSnapshot(current)
+            savePersistedDraft(serverId, current.activeProfileName, current.activeSessionId, current.composerDraft)
+
+            val existingDraft = if (current.activeSessionId == targetSessionId && current.activeProfileName == targetProfile) {
+                current.composerDraft
+            } else {
+                loadPersistedDraft(serverId, targetProfile, targetSessionId)
+            }
+            val mergedDraft = SharePayloadExtractor.mergeDraftText(existingDraft, draft.text)
+            val existingAttachments = if (current.activeSessionId == targetSessionId && current.activeProfileName == targetProfile) {
+                current.attachments
+            } else {
+                emptyList()
+            }
+            val profileChanged = targetProfile != current.activeProfileName
+            _uiState.update { cur ->
+                val restoredUsage = restoredUsageFor(targetSessionId, cur)
+                cur.copy(
+                    activeProfileName = targetProfile,
+                    activeSessionId = targetSessionId,
+                    activeWorkspaceDestination = null,
+                    workspaceHubOpen = false,
+                    goneSessionRescue = null,
+                    composerDraft = mergedDraft,
+                    attachments = existingAttachments + newChips,
+                    outboundStatusBySubmissionId = emptyMap(),
+                    contextUsedTokens = restoredUsage.contextUsedTokens,
+                    contextMaxTokens = restoredUsage.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                    sessionUsage = restoredUsage,
+                )
+            }
+            savePersistedDraft(serverId, targetProfile, targetSessionId, mergedDraft)
+            if (profileChanged && current.activeServer != null) {
+                attachSessionObservers(serverId, targetProfile)
+            }
+            if (current.activeServer != null) {
+                observeTimelineFor(SessionKey(serverId, targetProfile, targetSessionId))
+                hydrateServerSessionHistoryIfConnected(serverId, targetProfile, targetSessionId)
+            }
+            val targetLabel = draft.targetSessionTitle?.trim()?.take(28)?.ifBlank { null } ?: "chat"
+            showTransientChatBanner("Shared to $targetLabel — review and send")
+        } else {
+            savePersistedDraft(serverId, current.activeProfileName, current.activeSessionId, current.composerDraft)
+            createNewChat(carryDraft = draft.text)
+            _uiState.update { cur ->
+                cur.copy(
+                    workspaceHubOpen = false,
+                    attachments = newChips,
+                )
+            }
+            savePersistedDraft(serverId, current.activeProfileName, null, draft.text)
+            showTransientChatBanner("Shared to composer — review and send")
         }
     }
 
     fun queueCurrentDraft() {
-        val text = _uiState.value.composerDraft.trim()
-        if (text.isEmpty()) return
+        val state = _uiState.value
+        val text = state.composerDraft.trim()
+        val hasLocalAttachments = state.attachments.any { !it.localPath.isNullOrBlank() }
+        if (text.isEmpty() && !hasLocalAttachments) return
         _uiState.update { it.copy(queuedPromptCount = it.queuedPromptCount + 1) }
         sendCurrentDraft(queued = true)
     }
@@ -980,13 +1079,22 @@ class HermesShellViewModel(
     fun sendCurrentDraft(queued: Boolean = false) {
         val state = _uiState.value
         val text = state.composerDraft.trim()
-        if (text.isEmpty()) return
+        val localAttachments = state.attachments.filter { !it.localPath.isNullOrBlank() }
+        if (text.isEmpty() && localAttachments.isEmpty()) return
+        if (localAttachments.isNotEmpty() && state.connectionState !is ConnectionState.Connected) {
+            showTransientChatBanner("Connect to Hermes to send shared attachments")
+            return
+        }
 
         viewModelScope.launch {
             val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
             val profileName = state.activeProfileName
             val isConnected = _uiState.value.connectionState is ConnectionState.Connected
             inEphemeralNewChat = false
+
+            val titleHint = text.ifBlank {
+                localAttachments.firstOrNull()?.label ?: "Shared attachment"
+            }.take(48)
 
             var sessionId: String
             val existingSid = state.activeSessionId
@@ -996,18 +1104,80 @@ class HermesShellViewModel(
                         serverId = serverId,
                         profileName = profileName,
                         localOrServerSessionId = existingSid ?: "local-new",
-                        titleHint = text.take(48),
+                        titleHint = titleHint,
                         forceCreateNew = existingSid == null,
                     )
                 }.getOrNull()
-                sessionId = attached ?: existingSid ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
+                sessionId = attached ?: existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
             } else {
-                sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = text.take(48))
+                sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
             }
             if (sessionId != existingSid) {
                 _uiState.update { it.copy(activeSessionId = sessionId) }
                 observeTimelineFor(SessionKey(serverId, profileName, sessionId))
             }
+
+            // Stage any shared image/file attachments via Hermes RPCs before prompt.submit.
+            var finalText = text
+            if (localAttachments.isNotEmpty()) {
+                val uploadedRefs = mutableListOf<String>()
+                var uploadedImages = 0
+                showTransientChatBanner("Uploading ${localAttachments.size} attachment(s)…", autoClearMs = 10_000L)
+                for (chip in localAttachments) {
+                    val path = chip.localPath ?: continue
+                    val uploadResult = runCatching {
+                        val bytes = withContext(Dispatchers.IO) {
+                            val file = File(path)
+                            if (!file.isFile) {
+                                throw IllegalStateException("File unavailable")
+                            }
+                            file.readBytes()
+                        }
+                        val encoded = withContext(Dispatchers.Default) {
+                            Base64.getEncoder().encodeToString(bytes)
+                        }
+                        if (chip.kind == "image") {
+                            gatewayClient.attachImageBytes(
+                                sessionId = sessionId,
+                                contentBase64 = encoded,
+                                filename = chip.label,
+                                profile = profileName,
+                            )
+                            uploadedImages++
+                            null
+                        } else {
+                            val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                            val res = gatewayClient.attachFileDataUrl(
+                                sessionId = sessionId,
+                                dataUrl = "data:$mime;base64,$encoded",
+                                name = chip.label,
+                                path = "",
+                                profile = profileName,
+                            )
+                            res.refText?.takeIf { it.startsWith("@file:") }
+                                ?: res.path?.takeIf { it.isNotBlank() }?.let { "@file:$it" }
+                        }
+                    }
+                    uploadResult.onSuccess { ref ->
+                        if (!ref.isNullOrBlank()) uploadedRefs += ref
+                    }.onFailure { err ->
+                        val reason = err.message?.take(64)?.ifBlank { null } ?: "upload failed"
+                        showTransientChatBanner("Could not upload ${chip.label}: $reason")
+                        return@launch
+                    }
+                }
+                dismissChatActionBanner()
+                for (chip in localAttachments) {
+                    deleteSharedTempFile(chip.localPath)
+                }
+                finalText = (listOf(text) + uploadedRefs)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .ifBlank {
+                        if (uploadedImages == 1) "Shared image" else "Shared $uploadedImages images"
+                    }
+            }
+
             val key = SessionKey(serverId, profileName, sessionId)
             val submissionId = "sub-${UUID.randomUUID()}"
             val nowMs = System.currentTimeMillis()
@@ -1017,7 +1187,7 @@ class HermesShellViewModel(
             store.commitUserMessage(
                 key = key,
                 itemId = "user:$submissionId",
-                content = text,
+                content = finalText,
                 submissionId = submissionId,
                 nowMs = nowMs,
             )
@@ -1034,7 +1204,7 @@ class HermesShellViewModel(
             val params = PromptSubmitParams(
                 sessionId = sessionId,
                 profile = profileName,
-                text = text,
+                text = finalText,
                 submissionId = submissionId,
                 queued = if (queued) true else null,
                 modelOverride = modelOverride,
@@ -1074,13 +1244,13 @@ class HermesShellViewModel(
                                     serverId = serverId,
                                     profileName = profileName,
                                     localOrServerSessionId = sessionId,
-                                    titleHint = text.take(48),
+                                    titleHint = finalText.take(48),
                                     forceCreateNew = true,
                                 )
                                 store.commitUserMessage(
                                     key = SessionKey(serverId, profileName, freshSid),
                                     itemId = "user:$submissionId",
-                                    content = text,
+                                    content = finalText,
                                     submissionId = submissionId,
                                     nowMs = nowMs,
                                 )
@@ -1102,7 +1272,7 @@ class HermesShellViewModel(
                             store.markOutboundActionFailed(submissionId)
                             _uiState.update {
                                 it.copy(
-                                    composerDraft = text,
+                                    composerDraft = finalText,
                                     outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"),
                                 )
                             }
@@ -1141,6 +1311,7 @@ class HermesShellViewModel(
                 goneSessionRescue = null,
                 activeWorkspaceDestination = null,
                 composerDraft = carryDraft ?: "",
+                attachments = emptyList(),
                 contextUsedTokens = 0L,
                 sessionUsage = SessionUsageSnapshot(
                     sessionId = null,
@@ -3240,18 +3411,37 @@ class HermesShellViewModel(
     }
 
     fun openNotificationTarget(profileName: String?, sessionId: String?) {
-        val targetProfile = profileName?.takeIf { it.isNotBlank() } ?: _uiState.value.activeProfileName
-        val serverId = _uiState.value.activeServer?.serverId
+        val current = _uiState.value
+        val targetProfile = profileName?.takeIf { it.isNotBlank() } ?: current.activeProfileName
+        val serverId = current.activeServer?.serverId
+        val resolvedSessionId = sessionId?.takeIf { it.isNotBlank() } ?: current.activeSessionId
+        inEphemeralNewChat = false
+        saveSessionUsageSnapshot(current)
+        if (serverId != null) {
+            savePersistedDraft(serverId, current.activeProfileName, current.activeSessionId, current.composerDraft)
+        }
+        val restoredDraft = if (serverId != null && resolvedSessionId != null) {
+            loadPersistedDraft(serverId, targetProfile, resolvedSessionId)
+        } else {
+            current.composerDraft
+        }
+        val profileChanged = targetProfile != current.activeProfileName
         _uiState.update {
             it.copy(
                 activeProfileName = targetProfile,
-                activeSessionId = sessionId?.takeIf { s -> s.isNotBlank() } ?: it.activeSessionId,
+                activeSessionId = resolvedSessionId,
                 activeWorkspaceDestination = null,
                 workspaceHubOpen = false,
+                goneSessionRescue = null,
+                composerDraft = restoredDraft,
             )
         }
-        if (serverId != null && !sessionId.isNullOrBlank()) {
-            observeTimelineFor(SessionKey(serverId, targetProfile, sessionId))
+        if (serverId != null && profileChanged) {
+            attachSessionObservers(serverId, targetProfile)
+        }
+        if (serverId != null && !resolvedSessionId.isNullOrBlank()) {
+            observeTimelineFor(SessionKey(serverId, targetProfile, resolvedSessionId))
+            hydrateServerSessionHistoryIfConnected(serverId, targetProfile, resolvedSessionId)
         }
     }
 

@@ -475,6 +475,46 @@ class JsonRpcGatewayClient(
     suspend fun submitPrompt(params: PromptSubmitParams): PromptSubmitResult =
         request("prompt.submit", PromptSubmitParams.serializer(), params, PromptSubmitResult.serializer())
 
+    suspend fun attachImageBytes(
+        sessionId: String,
+        contentBase64: String,
+        filename: String,
+        profile: String? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        request(
+            method = "image.attach_bytes",
+            paramsSerializer = com.hermes.android.protocol.model.ImageAttachBytesParams.serializer(),
+            params = com.hermes.android.protocol.model.ImageAttachBytesParams(
+                sessionId = sessionId,
+                contentBase64 = contentBase64,
+                filename = filename,
+                profile = profile,
+            ),
+            resultSerializer = kotlinx.serialization.json.JsonObject.serializer(),
+            timeoutMs = 120_000L,
+        )
+
+    suspend fun attachFileDataUrl(
+        sessionId: String,
+        dataUrl: String,
+        name: String,
+        path: String = "",
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.FileAttachResult =
+        request(
+            method = "file.attach",
+            paramsSerializer = com.hermes.android.protocol.model.FileAttachParams.serializer(),
+            params = com.hermes.android.protocol.model.FileAttachParams(
+                sessionId = sessionId,
+                dataUrl = dataUrl,
+                name = name,
+                path = path,
+                profile = profile,
+            ),
+            resultSerializer = com.hermes.android.protocol.model.FileAttachResult.serializer(),
+            timeoutMs = 120_000L,
+        )
+
     suspend fun appendVoiceTranscript(params: VoiceTranscriptAppendParams): VoiceTranscriptAppendResult =
         request(
             "voice.transcript.append",

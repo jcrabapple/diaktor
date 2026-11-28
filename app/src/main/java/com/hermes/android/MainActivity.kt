@@ -27,6 +27,9 @@ import com.hermes.android.audio.chained.VoiceInputMode
 import com.hermes.android.audio.dictation.DictationPhase
 import com.hermes.android.audio.service.HermesVoiceService
 import com.hermes.android.data.repository.SettingsRepository
+import com.hermes.android.os.DiaktorLaunchIntents
+import com.hermes.android.os.DiaktorShortcuts
+import com.hermes.android.os.ShortcutSessionCandidate
 import com.hermes.android.push.FlavorPushTransport
 import com.hermes.android.push.HermesPushProcessor
 import com.hermes.android.service.ApprovalWatchShortService
@@ -35,10 +38,12 @@ import com.hermes.android.ui.state.HermesShellViewModel
 import com.hermes.android.ui.state.HermesShellViewModelFactory
 import com.hermes.android.ui.state.LiveDockState
 import com.hermes.android.ui.theme.HermesTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var shellViewModel: HermesShellViewModel
+    private val pendingVoiceLaunchPermissionRequest = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,6 +164,39 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(uiState.activeProfileName, uiState.activeSessionId) {
                 app.activeVoiceProfile = uiState.activeProfileName
                 app.activeVoiceSessionId = uiState.activeSessionId ?: "live"
+            }
+
+            // Keep Direct Share targets, launcher long-press shortcuts, and Home-Screen Widget
+            // synchronized with the latest non-archived sessions for the active profile.
+            LaunchedEffect(uiState.sessions, uiState.activeProfileName, uiState.activeProfile?.displayName) {
+                val displayName = uiState.activeProfile?.displayName?.takeIf { it.isNotBlank() }
+                    ?: uiState.activeProfileName
+                val candidates = uiState.sessions.map { session ->
+                    ShortcutSessionCandidate(
+                        sessionId = session.sessionId,
+                        title = session.title,
+                        profileName = session.profileName,
+                        isArchived = session.isArchived,
+                        isHidden = session.isHidden,
+                        lastActiveAt = session.lastActiveAt,
+                    )
+                }
+                DiaktorShortcuts.publishRecentChats(
+                    context = appContext,
+                    profileDisplayName = displayName,
+                    profileName = uiState.activeProfileName,
+                    sessions = candidates,
+                )
+            }
+
+            // If launched directly into Voice from the Widget, Quick Settings Tile, or Shortcut
+            // before microphone permission was granted, request it immediately and auto-start on grant.
+            val needsLaunchVoicePerm by pendingVoiceLaunchPermissionRequest.collectAsState()
+            LaunchedEffect(needsLaunchVoicePerm) {
+                if (needsLaunchVoicePerm) {
+                    pendingVoiceLaunchPermissionRequest.value = false
+                    requestAndStartVoice()
+                }
             }
 
             LaunchedEffect(
@@ -437,13 +475,36 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
-        if (intent?.action == HermesApplication.ACTION_START_VOICE_STAGE) {
-            val micGranted = hasRecordAudioPermission()
-            shellViewModel.handleVoiceShortcutLaunch(micPermissionGranted = micGranted)
-            if (micGranted) {
-                startLiveVoiceForeground()
+        val app = application as HermesApplication
+        when (intent?.action) {
+            DiaktorLaunchIntents.ACTION_OPEN_SHARED_DRAFT -> {
+                app.consumeSharedDraft()?.let { shared ->
+                    shellViewModel.applySharedDraft(shared)
+                }
+                return
             }
-            return
+            DiaktorLaunchIntents.ACTION_LAUNCH_NEW_CHAT -> {
+                shellViewModel.createNewChat(carryDraft = null)
+                return
+            }
+            DiaktorLaunchIntents.ACTION_OPEN_SESSION -> {
+                val profile = intent.getStringExtra(DiaktorLaunchIntents.EXTRA_PROFILE_NAME)
+                val sessionId = intent.getStringExtra(DiaktorLaunchIntents.EXTRA_SESSION_ID)
+                if (!profile.isNullOrBlank() || !sessionId.isNullOrBlank()) {
+                    shellViewModel.openNotificationTarget(profile, sessionId)
+                }
+                return
+            }
+            DiaktorLaunchIntents.ACTION_START_VOICE_STAGE -> {
+                val micGranted = hasRecordAudioPermission()
+                shellViewModel.handleVoiceShortcutLaunch(micPermissionGranted = micGranted)
+                if (micGranted) {
+                    startLiveVoiceForeground()
+                } else {
+                    pendingVoiceLaunchPermissionRequest.value = true
+                }
+                return
+            }
         }
         val pushProfile = intent?.getStringExtra(HermesPushProcessor.EXTRA_PROFILE)
         val pushSession = intent?.getStringExtra(HermesPushProcessor.EXTRA_SESSION_ID)

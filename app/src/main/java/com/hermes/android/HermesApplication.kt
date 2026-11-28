@@ -5,9 +5,6 @@ import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Intent
 import android.util.Log
-import androidx.core.content.pm.ShortcutInfoCompat
-import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.core.graphics.drawable.IconCompat
 import com.hermes.android.audio.VoiceSessionController
 import com.hermes.android.audio.bridge.HermesVoiceBridge
 import com.hermes.android.audio.bridge.JsonRpcGatewayVoiceAdapter
@@ -192,6 +189,15 @@ class HermesApplication : Application() {
 
     @Volatile
     var activeVoiceSessionId: String = "live"
+
+    private val pendingSharedDraftRef = java.util.concurrent.atomic.AtomicReference<com.hermes.android.os.SharedDraft?>(null)
+
+    fun stageSharedDraft(draft: com.hermes.android.os.SharedDraft) {
+        pendingSharedDraftRef.set(draft)
+    }
+
+    fun consumeSharedDraft(): com.hermes.android.os.SharedDraft? =
+        pendingSharedDraftRef.getAndSet(null)
 
     val voiceSessionController: VoiceSessionController by lazy {
         val tokenProvider = GeminiLiveTokenProvider { resumptionHandle, voice ->
@@ -679,22 +685,6 @@ class HermesApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         runCatching { ensureVoiceRuntimeAttached() }
-        publishVoiceStageShortcut()
-    }
-
-    private fun publishVoiceStageShortcut() {
-        runCatching {
-            val voiceIntent = Intent(this, MainActivity::class.java).apply {
-                action = ACTION_START_VOICE_STAGE
-            }
-            val shortcut = ShortcutInfoCompat.Builder(this, SHORTCUT_ID_VOICE_STAGE)
-                .setShortLabel("Diaktor Voice")
-                .setLongLabel("Start Diaktor Live Voice")
-                .setIcon(IconCompat.createWithResource(this, android.R.drawable.ic_btn_speak_now))
-                .setIntent(voiceIntent)
-                .build()
-            ShortcutManagerCompat.pushDynamicShortcut(this, shortcut)
-        }
     }
 
     companion object {

@@ -33,9 +33,64 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="com.hermes.android.action.START_VOICE_STAGE" />
+                <action android:name="com.hermes.android.action.LAUNCH_NEW_CHAT" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Android Share Sheet & Direct Share receiver (*/* -> composer draft, never auto-sends) -->
+        <activity
+            android:name=".os.ShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Quick Settings Tile ("Diaktor" / "Voice call") -->
+        <service
+            android:name=".os.DiaktorQuickSettingsTile"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_diaktor"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".os.TileLaunchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.hermes.android.tile"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Home-Screen Launcher Widget -->
+        <receiver
+            android:name=".os.DiaktorLauncherWidget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/diaktor_widget_info" />
+        </receiver>
 
         <service
             android:name=".service.ApprovalWatchShortService"

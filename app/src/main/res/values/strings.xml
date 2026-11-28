@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Diaktor</string>
+    <string name="shortcut_new_chat">New chat</string>
+    <string name="shortcut_new_chat_long">Start a new Hermes chat</string>
+    <string name="shortcut_voice">Voice</string>
+    <string name="shortcut_voice_long">Start Diaktor live voice</string>
+    <string name="widget_description">Continue your last Hermes chat, start a new chat, or launch a live voice call.</string>
+    <string name="widget_default_eyebrow">DIAKTOR</string>
+    <string name="widget_default_subtitle">Open recent chats</string>
+    <string name="qs_tile_subtitle_voice">Voice call</string>
+    <string name="share_files_skipped">Skipped %1$s (max %2$d MB per file)</string>
 </resources>

@@ -502,5 +502,29 @@ data class SessionMutateParams(
     val profile: String? = null,
 )
 
+@Serializable
+data class ImageAttachBytesParams(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("content_base64") val contentBase64: String,
+    val filename: String,
+    val profile: String? = null,
+)
+
+@Serializable
+data class FileAttachParams(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("data_url") val dataUrl: String,
+    val name: String,
+    val path: String = "",
+    val profile: String? = null,
+)
+
+@Serializable
+data class FileAttachResult(
+    @SerialName("ref_text") val refText: String? = null,
+    val path: String? = null,
+    val name: String? = null,
+)
+
 // Helper alias to preserve explicit null values in Map<String, JsonElement> where needed.
 typealias JsonMap = Map<String, JsonElement>

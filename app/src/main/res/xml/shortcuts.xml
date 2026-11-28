@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static launcher long-press shortcuts (New chat, Voice) and Direct Share target declaration. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="diaktor_new_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutShortLabel="@string/shortcut_new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long">
+        <intent
+            android:action="com.hermes.android.action.LAUNCH_NEW_CHAT"
+            android:targetPackage="com.hermes.android"
+            android:targetClass="com.hermes.android.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="diaktor_voice_call"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_voice"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="com.hermes.android.action.START_VOICE_STAGE"
+            android:targetPackage="com.hermes.android"
+            android:targetClass="com.hermes.android.MainActivity" />
+    </shortcut>
+
+    <share-target android:targetClass="com.hermes.android.os.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="com.hermes.android.category.SHARE_CHAT" />
+    </share-target>
+</shortcuts>
