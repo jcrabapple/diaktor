@@ -18,6 +18,10 @@
             android:name="com.hermes.android.audio.service.HermesVoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <service
+            android:name="com.hermes.android.audio.readaloud.ReadAloudService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 
 </manifest>

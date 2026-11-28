@@ -301,6 +301,10 @@ fun InstrumentDeckTimeline(
     onCopyText: (String) -> Unit = {},
     onReadAloud: ((String) -> Unit)? = null,
     onBranchMessage: ((TimelineItemEntity) -> Unit)? = null,
+    outboundStatusBySubmissionId: Map<String, String> = emptyMap(),
+    onCheckUndelivered: ((TimelineItemEntity) -> Unit)? = null,
+    onResendUndelivered: ((TimelineItemEntity) -> Unit)? = null,
+    onEditUndelivered: ((TimelineItemEntity) -> Unit)? = null,
     thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
     toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
     toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
@@ -474,7 +478,11 @@ fun InstrumentDeckTimeline(
                             item.role == "user" -> {
                                 UserMessageBubble(
                                     item = item,
+                                    deliveryStatus = item.submissionId?.let { outboundStatusBySubmissionId[it] },
                                     onCopyText = onCopyText,
+                                    onCheckDelivery = if (onCheckUndelivered != null) { { onCheckUndelivered(item) } } else null,
+                                    onResend = if (onResendUndelivered != null) { { onResendUndelivered(item) } } else null,
+                                    onEditUndelivered = if (onEditUndelivered != null) { { onEditUndelivered(item) } } else null,
                                 )
                             }
                             else -> {
@@ -638,9 +646,14 @@ fun InstrumentDeckTimeline(
 @Composable
 private fun UserMessageBubble(
     item: TimelineItemEntity,
+    deliveryStatus: String? = null,
     onCopyText: (String) -> Unit,
+    onCheckDelivery: (() -> Unit)? = null,
+    onResend: (() -> Unit)? = null,
+    onEditUndelivered: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val hermesColors = LocalHermesColors.current
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -650,15 +663,25 @@ private fun UserMessageBubble(
         }
     }
 
+    val isFailed = deliveryStatus == "failed"
+    val isPending = deliveryStatus == "queued" || deliveryStatus == "in_flight"
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Surface(
-            color = cs.primaryContainer,
+            color = if (isFailed || isPending) cs.surfaceContainerHigh else cs.primaryContainer,
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.25f)),
+            border = BorderStroke(
+                1.dp,
+                when {
+                    isFailed -> cs.error.copy(alpha = 0.6f)
+                    isPending -> hermesColors.warn.copy(alpha = 0.6f)
+                    else -> cs.primary.copy(alpha = 0.25f)
+                },
+            ),
             shadowElevation = 0.dp,
             modifier = Modifier
                 .widthIn(max = 520.dp)
@@ -676,13 +699,80 @@ private fun UserMessageBubble(
                 MarkdownContent(
                     text = item.content,
                     onCopyCode = onCopyText,
-                    textColor = cs.onPrimaryContainer,
-                    secondaryTextColor = cs.onPrimaryContainer.copy(alpha = 0.82f),
+                    textColor = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
+                    secondaryTextColor = if (isFailed || isPending) cs.onSurfaceVariant else cs.onPrimaryContainer.copy(alpha = 0.82f),
                     inlineCodeBg = cs.primary.copy(alpha = 0.16f),
-                    inlineCodeFg = cs.onPrimaryContainer,
-                    linkColor = cs.onPrimaryContainer,
+                    inlineCodeFg = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
+                    linkColor = if (isFailed || isPending) cs.primary else cs.onPrimaryContainer,
                     selectable = true,
                 )
+            }
+        }
+        if (isFailed || isPending) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("user_delivery_actions"),
+            ) {
+                Text(
+                    text = if (isFailed) "Not delivered" else "May not have arrived",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isFailed) cs.error else hermesColors.warn,
+                )
+                if (isPending && onCheckDelivery != null) {
+                    Surface(
+                        color = cs.surfaceContainerHighest,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onCheckDelivery)
+                            .testTag("delivery_check_chip"),
+                    ) {
+                        Text(
+                            text = "Check",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                if (onResend != null) {
+                    Surface(
+                        color = cs.surfaceContainerHighest,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onResend)
+                            .testTag("delivery_resend_chip"),
+                    ) {
+                        Text(
+                            text = "Resend",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                if (isFailed && onEditUndelivered != null) {
+                    Surface(
+                        color = cs.surfaceContainerHighest,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onEditUndelivered)
+                            .testTag("delivery_edit_chip"),
+                    ) {
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
         }
         Row(

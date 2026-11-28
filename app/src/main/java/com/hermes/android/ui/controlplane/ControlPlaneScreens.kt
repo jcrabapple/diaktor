@@ -1400,6 +1400,8 @@ fun SearchableSettingsScreen(
     onSelectThinkingVerbosity: (ThinkingVerbosity) -> Unit = {},
     onSelectToolCallVerbosity: (ToolCallVerbosity) -> Unit = {},
     onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
+    connectionDiagnostics: ConnectionDiagnosticsState = ConnectionDiagnosticsState(),
+    onRunConnectionDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1413,7 +1415,7 @@ fun SearchableSettingsScreen(
     ).any { it.contains(q) || q.contains(it) }
     val showAppearance = q.isEmpty() || listOf("theme", "skin", "dark", "light", "wallpaper", "color", "appearance").any { it.contains(q) || q.contains(it) }
     val showPush = q.isEmpty() || listOf("push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee").any { it.contains(q) || q.contains(it) }
-    val showHost = q.isEmpty() || listOf("pair", "host", "server", "qr", "tailscale", "lan", "security").any { it.contains(q) || q.contains(it) }
+    val showHost = q.isEmpty() || listOf("pair", "host", "server", "qr", "tailscale", "lan", "security", "check", "connection", "diagnostics", "websocket").any { it.contains(q) || q.contains(it) }
 
     val matchingControlSurfaces = remember(q) {
         WorkspaceDestination.entries.filter { dest ->
@@ -1762,6 +1764,12 @@ fun SearchableSettingsScreen(
             }
 
             if (showHost) {
+                item(key = "connection_diagnostics") {
+                    ConnectionDiagnosticsCard(
+                        diagnostics = connectionDiagnostics,
+                        onRunCheck = onRunConnectionDiagnostics,
+                    )
+                }
                 item(key = "host_pairing") {
                     Surface(
                         color = cs.surfaceContainer,

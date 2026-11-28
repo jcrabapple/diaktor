@@ -134,6 +134,17 @@ class VoiceSessionController(
     @Volatile
     var preferChainedDirectly: Boolean = false
 
+    /**
+     * Optional hook allowing `:app` to intercept spoken transcripts during chained voice calls
+     * (e.g. lockscreen-gated hands-free Lane A Approval / Clarify answers). Return `true` if
+     * the transcript was consumed locally and should not be forwarded as a chat prompt.
+     */
+    @Volatile
+    var spokenTranscriptInterceptor: (suspend (transcript: String) -> Boolean)? = null
+
+    @Volatile
+    private var lastSpokenAssistantText: String = ""
+
     @Volatile
     private var sessionJob: Job? = null
 
@@ -992,6 +1003,13 @@ class VoiceSessionController(
             if (transcript.isEmpty() || !chainedModeActive.get()) {
                 return
             }
+            // Discard residual TTS self-echo picked up right after playback ends.
+            val recentSpoken = lastSpokenAssistantText
+            if (recentSpoken.isNotBlank() &&
+                com.hermes.android.audio.chained.isTtsSelfEcho(transcript, recentSpoken)
+            ) {
+                return
+            }
             // Hands-free stop phrase ("stop", "goodbye", "that's all", "hey hermes stop"):
             // end the voice session cleanly without wasting an LLM round-trip.
             if (com.hermes.android.audio.chained.isVoiceStopCommand(transcript)) {
@@ -999,6 +1017,12 @@ class VoiceSessionController(
                 scope.launch {
                     stopSession(reason = "voice_stop_command")
                 }
+                return
+            }
+            // Allow lockscreen-gated Lane A spoken approval/clarify handling to consume the utterance.
+            val interceptor = spokenTranscriptInterceptor
+            if (interceptor != null && runCatchingCancellable { interceptor(transcript) }.getOrDefault(false)) {
+                _state.update { it.copy(userCaption = transcript) }
                 return
             }
             _state.update { it.copy(userCaption = transcript, assistantCaption = "Thinking…") }
@@ -1042,6 +1066,7 @@ class VoiceSessionController(
                         }
                     }.trim()
                     if (streamedReply.isNotEmpty()) {
+                        lastSpokenAssistantText = streamedReply
                         _state.update { it.copy(assistantCaption = streamedReply) }
                     }
                     if (chainedModeActive.get()) {
@@ -1134,6 +1159,7 @@ class VoiceSessionController(
                     }.trim()
 
                     if (reply.isNotEmpty()) {
+                        lastSpokenAssistantText = reply
                         _state.update { it.copy(assistantCaption = reply) }
                     }
                     if (chainedModeActive.get()) {

@@ -1,6 +1,8 @@
 package com.hermes.android.ui.state
 
 import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.dictation.DictationState
+import com.hermes.android.audio.readaloud.ReadAloudState
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.database.entity.PendingServerRequestEntity
 import com.hermes.android.database.entity.ProfileEntity
@@ -10,6 +12,7 @@ import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.controlplane.ConnectionDiagnosticsState
 import com.hermes.android.ui.controlplane.ControlPlaneUiState
 import com.hermes.android.ui.controlplane.VoiceSetupUiState
 import com.hermes.android.ui.dock.ComposerAttachmentChip
@@ -139,6 +142,11 @@ data class HermesShellUiState(
     val dockState: LiveDockState = LiveDockState.TEXT_COMPOSER,
     val inlineVoiceKeyboardOpen: Boolean = false,
     val voiceState: VoiceSessionState = VoiceSessionState(),
+    val dictationState: DictationState = DictationState(),
+    val readAloudState: ReadAloudState = ReadAloudState(),
+    val connectionDiagnostics: ConnectionDiagnosticsState = ConnectionDiagnosticsState(),
+    val draftSessionIds: Set<String> = emptySet(),
+    val outboundStatusBySubmissionId: Map<String, String> = emptyMap(),
     val pendingLaneARequests: List<PendingServerRequestEntity> = emptyList(),
     val activeLaneBPrompt: GatewaySessionCoordinator.VolatileLaneBPrompt? = null,
     val activeWorkspaceDestination: WorkspaceDestination? = null,

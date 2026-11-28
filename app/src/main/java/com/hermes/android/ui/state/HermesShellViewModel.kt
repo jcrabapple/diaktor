@@ -5,7 +5,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.chained.SpokenApprovalDecision
+import com.hermes.android.audio.chained.parseSpokenApproval
+import com.hermes.android.audio.chained.parseSpokenClarifyChoice
+import com.hermes.android.audio.dictation.DictationDraftMerger
+import com.hermes.android.audio.dictation.DictationState
+import com.hermes.android.audio.readaloud.ReadAloudState
 import com.hermes.android.data.repository.CanonicalBotRosterResolver
+import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabaseStore
@@ -44,11 +51,15 @@ import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.protocol.ws.IncomingServerRequest
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
 import com.hermes.android.protocol.ws.ServerRequestHandler
+import com.hermes.android.ui.controlplane.ConnectionDiagnosticsState
+import com.hermes.android.ui.controlplane.DiagnosticStep
+import com.hermes.android.ui.controlplane.DiagnosticStepStatus
 import com.hermes.android.ui.controlplane.GeminiLiveValidationState
 import com.hermes.android.ui.controlplane.GeminiLiveValidationStatus
 import com.hermes.android.ui.controlplane.VoiceEngineOption
 import com.hermes.android.ui.controlplane.VoiceProfileWizardConfig
 import com.hermes.android.ui.controlplane.VoiceRecommendationItem
+import com.hermes.android.ui.controlplane.buildConnectionFixHint
 import com.hermes.android.ui.dock.ActiveComposerTrigger
 import com.hermes.android.ui.dock.ComposerAttachmentChip
 import com.hermes.android.ui.dock.ComposerTriggerDetector
@@ -86,6 +97,7 @@ class HermesShellViewModel(
     private val gatewayClient: JsonRpcGatewayClient,
     val settingsRepository: SettingsRepository,
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
+    private val draftStore: DraftStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -96,7 +108,10 @@ class HermesShellViewModel(
     private val openServerRequests = ConcurrentHashMap<String, IncomingServerRequest>()
     private val inFlightApprovals = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val outboxMutex = kotlinx.coroutines.sync.Mutex()
+    private val dictationDraftMerger = DictationDraftMerger()
     private var completionJob: Job? = null
+    private var outboundObserverJob: Job? = null
+    private var diagnosticsJob: Job? = null
     // Tracks (profileName -> Set<sessionId>) currently subscribed via session.create / session.resume
     // on the active WS connection; cleared whenever the WS disconnects so re-attach runs on reconnect.
     private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
@@ -598,10 +613,57 @@ class HermesShellViewModel(
                 _uiState.update { it.copy(timeline = items, isGenerating = streaming) }
             }
         }
+        outboundObserverJob?.cancel()
+        outboundObserverJob = viewModelScope.launch {
+            store.database.outboundActionDao()
+                .observePendingForSession(key.serverId, key.profileName, key.sessionId)
+                .collect { pending ->
+                    val statusMap = LinkedHashMap<String, String>()
+                    // Preserve any already-marked failed badges for this session while reflecting live pending rows.
+                    val existingFailed = _uiState.value.outboundStatusBySubmissionId.filterValues { it == "failed" }
+                    statusMap.putAll(existingFailed)
+                    for (row in pending) {
+                        statusMap[row.idempotencyKey] = row.status
+                    }
+                    _uiState.update {
+                        it.copy(
+                            queuedPromptCount = pending.count { p -> p.status == "queued" },
+                            outboundStatusBySubmissionId = statusMap,
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun refreshDraftSessionIds() {
+        val st = _uiState.value
+        val serverId = st.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+        val profile = st.activeProfileName
+        val fromDisk = draftStore?.sessionIdsWithDrafts(serverId, profile).orEmpty()
+        val fromMem = perSessionDrafts.entries.filter { it.value.isNotBlank() }.map { it.key }.toSet()
+        _uiState.update { it.copy(draftSessionIds = fromDisk + fromMem) }
+    }
+
+    private fun savePersistedDraft(serverId: String, profileName: String, sessionId: String?, text: String) {
+        if (sessionId != null) {
+            if (text.isNotBlank()) perSessionDrafts[sessionId] = text else perSessionDrafts.remove(sessionId)
+        }
+        draftStore?.put(serverId, profileName, sessionId, text)
+        refreshDraftSessionIds()
+    }
+
+    private fun loadPersistedDraft(serverId: String, profileName: String, sessionId: String?): String {
+        val disk = draftStore?.get(serverId, profileName, sessionId).orEmpty()
+        if (disk.isNotBlank()) return disk
+        return sessionId?.let { perSessionDrafts[it] }.orEmpty()
     }
 
     fun updateComposerDraft(draft: String) {
+        dictationDraftMerger.onUserDraftChanged(draft)
+        val cur = _uiState.value
         _uiState.update { it.copy(composerDraft = draft) }
+        val serverId = cur.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+        savePersistedDraft(serverId, cur.activeProfileName, cur.activeSessionId, draft)
         completionJob?.cancel()
         completionJob = null
         when (val trigger = ComposerTriggerDetector.detect(draft)) {
@@ -977,7 +1039,8 @@ class HermesShellViewModel(
                 queued = if (queued) true else null,
                 modelOverride = modelOverride,
             )
-            perSessionDrafts.remove(sessionId)
+            savePersistedDraft(serverId, profileName, sessionId, "")
+            draftStore?.clear(serverId, profileName, null)
             val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), params)
             store.enqueueOutboundAction(
                 PendingOutboundActionEntity(
@@ -1037,7 +1100,12 @@ class HermesShellViewModel(
                         } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
                             // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
                             store.markOutboundActionFailed(submissionId)
-                            _uiState.update { it.copy(composerDraft = text) }
+                            _uiState.update {
+                                it.copy(
+                                    composerDraft = text,
+                                    outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"),
+                                )
+                            }
                             handleGoneSession(sessionId, "session not found")
                         } else {
                             store.database.outboundActionDao().updateStatus(
@@ -1046,6 +1114,9 @@ class HermesShellViewModel(
                                 attemptIncrement = 0,
                                 attemptAt = System.currentTimeMillis(),
                             )
+                            _uiState.update {
+                                it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"))
+                            }
                         }
                     }
                 }
@@ -1528,14 +1599,8 @@ class HermesShellViewModel(
         val profileName = current.activeProfileName
         inEphemeralNewChat = false
         saveSessionUsageSnapshot(current)
-        current.activeSessionId?.let { prevId ->
-            if (current.composerDraft.isNotBlank()) {
-                perSessionDrafts[prevId] = current.composerDraft
-            } else {
-                perSessionDrafts.remove(prevId)
-            }
-        }
-        val restoredDraft = perSessionDrafts[sessionId].orEmpty()
+        savePersistedDraft(serverId, profileName, current.activeSessionId, current.composerDraft)
+        val restoredDraft = loadPersistedDraft(serverId, profileName, sessionId)
         _uiState.update { cur ->
             val restoredUsage = restoredUsageFor(sessionId, cur)
             cur.copy(
@@ -1543,6 +1608,7 @@ class HermesShellViewModel(
                 activeWorkspaceDestination = null,
                 goneSessionRescue = null,
                 composerDraft = restoredDraft,
+                outboundStatusBySubmissionId = emptyMap(),
                 contextUsedTokens = restoredUsage.contextUsedTokens,
                 contextMaxTokens = restoredUsage.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
                 sessionUsage = restoredUsage,
@@ -1579,13 +1645,8 @@ class HermesShellViewModel(
             val prevState = _uiState.value
             inEphemeralNewChat = false
             saveSessionUsageSnapshot(prevState)
-            prevState.activeSessionId?.let { prevId ->
-                if (prevState.composerDraft.isNotBlank()) {
-                    perSessionDrafts[prevId] = prevState.composerDraft
-                } else {
-                    perSessionDrafts.remove(prevId)
-                }
-            }
+            val prevServerId = prevState.activeServer?.serverId ?: profile.serverId
+            savePersistedDraft(prevServerId, prevState.activeProfileName, prevState.activeSessionId, prevState.composerDraft)
             val serverId = profile.serverId
             val allProfileSessions = store.database.sessionDao().listSessions(serverId, profile.name)
             val resolvedBotId = CanonicalBotRosterResolver.resolveFromEntities(
@@ -1593,7 +1654,7 @@ class HermesShellViewModel(
                 canonicalHint = profile.canonicalBotSessionId,
                 sessions = allProfileSessions,
             )
-            val restoredDraft = resolvedBotId?.let { perSessionDrafts[it] }.orEmpty()
+            val restoredDraft = loadPersistedDraft(serverId, profile.name, resolvedBotId)
             if (resolvedBotId == null) {
                 inEphemeralNewChat = true
             }
@@ -3250,6 +3311,341 @@ class HermesShellViewModel(
         _uiState.update { it.copy(inlineVoiceKeyboardOpen = !it.inlineVoiceKeyboardOpen) }
     }
 
+    fun updateDictationState(dictationState: DictationState) {
+        _uiState.update { it.copy(dictationState = dictationState) }
+        if (!dictationState.errorMessage.isNullOrBlank()) {
+            showTransientChatBanner(dictationState.errorMessage!!)
+        }
+    }
+
+    fun beginDictationDraftTracking() {
+        dictationDraftMerger.begin(_uiState.value.composerDraft)
+    }
+
+    fun applyDictationPartial(partial: String) {
+        val merged = dictationDraftMerger.applyPartial(partial) ?: return
+        _uiState.update { it.copy(composerDraft = merged) }
+    }
+
+    fun finishDictationTranscript(finalText: String) {
+        val merged = dictationDraftMerger.finish(finalText) ?: return
+        val cur = _uiState.value
+        _uiState.update { it.copy(composerDraft = merged) }
+        val serverId = cur.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+        savePersistedDraft(serverId, cur.activeProfileName, cur.activeSessionId, merged)
+    }
+
+    fun cancelDictationTranscript() {
+        val restored = dictationDraftMerger.cancel() ?: return
+        val cur = _uiState.value
+        _uiState.update { it.copy(composerDraft = restored) }
+        val serverId = cur.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+        savePersistedDraft(serverId, cur.activeProfileName, cur.activeSessionId, restored)
+    }
+
+    fun updateReadAloudState(readAloudState: ReadAloudState) {
+        _uiState.update { it.copy(readAloudState = readAloudState) }
+    }
+
+    /**
+     * Lockscreen-gated hands-free spoken approval & clarify handler during voice calls.
+     * Returns `true` if a pending foreground Lane A request consumed the spoken utterance.
+     */
+    fun handleSpokenVoiceTranscript(transcript: String, isDeviceLocked: Boolean): Boolean {
+        val pending = _uiState.value.foregroundLaneARequests.firstOrNull() ?: return false
+        if (isDeviceLocked) {
+            showTransientChatBanner("Unlock your phone to approve by voice")
+            return true
+        }
+        if (pending.kind == "clarify") {
+            val clarify = runCatching {
+                HermesJson.decodeFromString(
+                    com.hermes.android.protocol.model.ServerRequestPayload.Clarify.serializer(),
+                    pending.payloadJson,
+                )
+            }.getOrNull()
+            val choices = clarify?.questions?.firstOrNull()?.choices.orEmpty()
+            val matched = parseSpokenClarifyChoice(transcript, choices)
+            if (matched != null) {
+                respondToLaneAApproval(pending.requestId, matched)
+                showTransientChatBanner("Answered: $matched")
+                return true
+            }
+            return false
+        }
+        return when (parseSpokenApproval(transcript)) {
+            SpokenApprovalDecision.ALLOW_ONCE -> {
+                respondToLaneAApproval(pending.requestId, "once")
+                showTransientChatBanner("Approved once by voice")
+                true
+            }
+            SpokenApprovalDecision.DENY -> {
+                respondToLaneAApproval(pending.requestId, "deny")
+                showTransientChatBanner("Denied by voice")
+                true
+            }
+            SpokenApprovalDecision.AMBIGUOUS -> {
+                showTransientChatBanner("Approval waiting — say \"allow once\" or \"deny\"")
+                true
+            }
+        }
+    }
+
+    /**
+     * Runs the 3-stage Connection Diagnostics stepper (`Server → Sign-in → Live`) with address-aware FixHints.
+     */
+    fun runConnectionDiagnostics() {
+        diagnosticsJob?.cancel()
+        diagnosticsJob = viewModelScope.launch {
+            val ctx = activeEndpointContext()
+            if (ctx == null) {
+                _uiState.update {
+                    it.copy(
+                        connectionDiagnostics = ConnectionDiagnosticsState(
+                            isRunning = false,
+                            targetUrl = "",
+                            steps = listOf(
+                                DiagnosticStep(
+                                    id = "server",
+                                    title = "1. Server reachable",
+                                    status = DiagnosticStepStatus.FAILED,
+                                    detail = "No paired Hermes host configured",
+                                    fixHint = "Open Pair Hermes Host below to scan a QR code or sign in with your host address.",
+                                ),
+                                DiagnosticStep(id = "auth", title = "2. Sign-in & device token", status = DiagnosticStepStatus.SKIPPED),
+                                DiagnosticStep(id = "live", title = "3. Live gateway socket", status = DiagnosticStepStatus.SKIPPED),
+                            ),
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val url = ctx.endpoint.url
+            fun updateSteps(running: Boolean, steps: List<DiagnosticStep>) {
+                _uiState.update {
+                    it.copy(
+                        connectionDiagnostics = ConnectionDiagnosticsState(
+                            isRunning = running,
+                            targetUrl = url,
+                            steps = steps,
+                        )
+                    )
+                }
+            }
+
+            // Stage 1: Server reachability
+            updateSteps(
+                running = true,
+                steps = listOf(
+                    DiagnosticStep("server", "1. Server reachable", DiagnosticStepStatus.CHECKING, "Probing $url…"),
+                    DiagnosticStep("auth", "2. Sign-in & device token", DiagnosticStepStatus.PENDING),
+                    DiagnosticStep("live", "3. Live gateway socket", DiagnosticStepStatus.PENDING),
+                ),
+            )
+            val t0 = System.currentTimeMillis()
+            val healthResult = runCatching { restClient.probeServerHealth(ctx.endpoint, ctx.allowInsecureLan) }
+            val elapsed1 = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            val serverCode = healthResult.getOrNull()
+            if (healthResult.isFailure || serverCode == null || serverCode >= 500) {
+                val err = healthResult.exceptionOrNull()?.message ?: "HTTP $serverCode"
+                updateSteps(
+                    running = false,
+                    steps = listOf(
+                        DiagnosticStep(
+                            "server",
+                            "1. Server reachable",
+                            DiagnosticStepStatus.FAILED,
+                            err,
+                            fixHint = buildConnectionFixHint("server", url, err),
+                        ),
+                        DiagnosticStep("auth", "2. Sign-in & device token", DiagnosticStepStatus.SKIPPED),
+                        DiagnosticStep("live", "3. Live gateway socket", DiagnosticStepStatus.SKIPPED),
+                    ),
+                )
+                return@launch
+            }
+            val step1Passed = DiagnosticStep(
+                "server",
+                "1. Server reachable",
+                DiagnosticStepStatus.PASSED,
+                "Responded in ${elapsed1}ms (HTTP $serverCode)",
+            )
+
+            // Stage 2: Sign-in & device bearer token (mint WS ticket)
+            updateSteps(
+                running = true,
+                steps = listOf(
+                    step1Passed,
+                    DiagnosticStep("auth", "2. Sign-in & device token", DiagnosticStepStatus.CHECKING, "Verifying device token…"),
+                    DiagnosticStep("live", "3. Live gateway socket", DiagnosticStepStatus.PENDING),
+                ),
+            )
+            val authResult = runCatching { restClient.mintWsTicket(ctx.serverId, ctx.endpoint, ctx.allowInsecureLan) }
+            if (authResult.isFailure) {
+                val err = authResult.exceptionOrNull()?.message ?: "Authentication failed"
+                updateSteps(
+                    running = false,
+                    steps = listOf(
+                        step1Passed,
+                        DiagnosticStep(
+                            "auth",
+                            "2. Sign-in & device token",
+                            DiagnosticStepStatus.FAILED,
+                            err,
+                            fixHint = buildConnectionFixHint("auth", url, err),
+                        ),
+                        DiagnosticStep("live", "3. Live gateway socket", DiagnosticStepStatus.SKIPPED),
+                    ),
+                )
+                return@launch
+            }
+            val step2Passed = DiagnosticStep(
+                "auth",
+                "2. Sign-in & device token",
+                DiagnosticStepStatus.PASSED,
+                "Device credential verified",
+            )
+
+            // Stage 3: Live WebSocket gateway readiness
+            updateSteps(
+                running = true,
+                steps = listOf(
+                    step1Passed,
+                    step2Passed,
+                    DiagnosticStep("live", "3. Live gateway socket", DiagnosticStepStatus.CHECKING, "Checking WebSocket stream…"),
+                ),
+            )
+            val liveConnected = _uiState.value.connectionState is ConnectionState.Connected
+            if (!liveConnected) {
+                retryConnection()
+                delay(2_000L)
+            }
+            val finalState = _uiState.value.connectionState
+            val step3 = if (finalState is ConnectionState.Connected) {
+                DiagnosticStep(
+                    "live",
+                    "3. Live gateway socket",
+                    DiagnosticStepStatus.PASSED,
+                    "Connected via ${finalState.endpoint.kind.raw}",
+                )
+            } else {
+                val errDetail = when (finalState) {
+                    is ConnectionState.Reconnecting -> "Reconnecting (attempt ${finalState.attempt})"
+                    else -> "Socket state: ${finalState::class.simpleName ?: "Disconnected"}"
+                }
+                DiagnosticStep(
+                    "live",
+                    "3. Live gateway socket",
+                    DiagnosticStepStatus.FAILED,
+                    errDetail,
+                    fixHint = buildConnectionFixHint("live", url, errDetail),
+                )
+            }
+            updateSteps(running = false, steps = listOf(step1Passed, step2Passed, step3))
+        }
+    }
+
+    /**
+     * Delivery check for an unsettled user message: re-hydrates server history to check whether the
+     * prompt arrived without blindly double-sending.
+     */
+    fun checkUndeliveredPrompt(item: com.hermes.android.database.entity.TimelineItemEntity) {
+        val subId = item.submissionId ?: return
+        val cur = _uiState.value
+        val serverId = cur.activeServer?.serverId ?: return
+        val profile = cur.activeProfileName
+        val sid = cur.activeSessionId ?: return
+        viewModelScope.launch {
+            showTransientChatBanner("Checking server transcript…")
+            val resumed = runCatching {
+                gatewayClient.resumeSession(sid, profile = profile, omitMessages = false)
+            }.getOrNull()
+            if (resumed != null) {
+                coordinator.ingestSessionSnapshot(serverId, profile, resumed)
+                val rawRows = resumed.displayMessages.ifEmpty { resumed.messages }
+                val needle = item.content.trim()
+                val foundOnServer = rawRows.any { row ->
+                    val role = (row["role"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+                    val body = (row["content"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?: (row["text"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    role == "user" && body == needle
+                }
+                if (foundOnServer) {
+                    store.ackOutboundAction(subId)
+                    _uiState.update {
+                        it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId - subId)
+                    }
+                    showTransientChatBanner("Prompt arrived on server")
+                } else {
+                    _uiState.update {
+                        it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (subId to "failed"))
+                    }
+                    showTransientChatBanner("Not found on server yet — tap Resend or Edit")
+                }
+            } else {
+                showTransientChatBanner("Offline — cannot verify delivery yet")
+            }
+        }
+    }
+
+    /** Explicitly resends an unsettled user prompt using its original idempotency key. */
+    fun resendUndeliveredPrompt(item: com.hermes.android.database.entity.TimelineItemEntity) {
+        val subId = item.submissionId ?: return
+        val cur = _uiState.value
+        val serverId = cur.activeServer?.serverId ?: return
+        val profile = cur.activeProfileName
+        val sid = cur.activeSessionId ?: return
+        viewModelScope.launch {
+            outboxMutex.withLock {
+                val targetSid = if (sid.startsWith("local-")) {
+                    runCatching {
+                        ensureServerSessionAttached(serverId, profile, sid, item.content.take(48), forceCreateNew = true)
+                    }.getOrNull() ?: sid
+                } else {
+                    sid
+                }
+                val params = PromptSubmitParams(
+                    sessionId = targetSid,
+                    profile = profile,
+                    text = item.content,
+                    submissionId = subId,
+                )
+                runCatching { gatewayClient.submitPrompt(params) }
+                    .onSuccess {
+                        store.ackOutboundAction(subId)
+                        _uiState.update {
+                            it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId - subId)
+                        }
+                        showTransientChatBanner("Prompt resent")
+                    }
+                    .onFailure { err ->
+                        showTransientChatBanner("Resend failed: ${err.message ?: "offline"}")
+                    }
+            }
+        }
+    }
+
+    /** Pulls an undelivered prompt back into the composer for editing and retires its failed outbox row. */
+    fun editUndeliveredPrompt(item: com.hermes.android.database.entity.TimelineItemEntity) {
+        val subId = item.submissionId
+        viewModelScope.launch {
+            if (subId != null) {
+                store.markOutboundActionFailed(subId)
+            }
+            _uiState.update { cur ->
+                val merged = if (cur.composerDraft.isBlank()) item.content else "${item.content}\n${cur.composerDraft}"
+                cur.copy(
+                    composerDraft = merged,
+                    outboundStatusBySubmissionId = if (subId != null) cur.outboundStatusBySubmissionId - subId else cur.outboundStatusBySubmissionId,
+                )
+            }
+            val cur = _uiState.value
+            val serverId = cur.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+            savePersistedDraft(serverId, cur.activeProfileName, cur.activeSessionId, cur.composerDraft)
+        }
+    }
+
     fun updateVoiceState(voiceState: VoiceSessionState) {
         _uiState.update { current ->
             val justEndedOrErrored = (current.voiceState.isActive && !voiceState.isActive) ||
@@ -3583,6 +3979,7 @@ class HermesShellViewModelFactory(
     private val gatewayClient: JsonRpcGatewayClient,
     private val settingsRepository: SettingsRepository,
     private val onPrivacyCurtainChanged: ((active: Boolean) -> Unit)? = null,
+    private val draftStore: DraftStore? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3593,6 +3990,7 @@ class HermesShellViewModelFactory(
             gatewayClient = gatewayClient,
             settingsRepository = settingsRepository,
             onPrivacyCurtainChanged = onPrivacyCurtainChanged,
+            draftStore = draftStore,
         ) as T
     }
 }

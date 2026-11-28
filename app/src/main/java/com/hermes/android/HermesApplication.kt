@@ -22,12 +22,17 @@ import com.hermes.android.audio.chained.SynthesizedAudio
 import com.hermes.android.audio.chained.decodeDataUrlAudio
 import com.hermes.android.audio.chained.openHermesStreamingStt
 import com.hermes.android.audio.chained.openHermesStreamingTts
+import com.hermes.android.audio.dictation.ComposerDictationController
 import com.hermes.android.audio.pcm.AndroidAudioRecordCapture
 import com.hermes.android.audio.pcm.AndroidAudioTrackPlayback
+import com.hermes.android.audio.readaloud.ReadAloudController
+import com.hermes.android.audio.readaloud.ReadAloudService
+import com.hermes.android.audio.readaloud.ReadAloudServiceRegistry
 import com.hermes.android.audio.routing.AndroidAudioRouteController
 import com.hermes.android.audio.service.VoiceServiceRuntimeRegistry
 import com.hermes.android.audio.socket.GeminiLiveSocket
 import com.hermes.android.audio.socket.GeminiLiveTokenProvider
+import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.database.HermesDatabase
@@ -91,42 +96,95 @@ class HermesApplication : Application() {
         GatewaySessionCoordinator(databaseStore)
     }
     val settingsRepository by lazy { SettingsRepository(this) }
+    val draftStore by lazy { DraftStore(this) }
 
     val clipboardManager: ClipboardManager by lazy {
         getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-    }
-
-    private val readAloudPlayer: AndroidMediaPlayerVoicePlayer by lazy {
-        AndroidMediaPlayerVoicePlayer(this)
     }
 
     private val streamingPcmPlayer: AndroidStreamingMediaPcmPlayer by lazy {
         AndroidStreamingMediaPcmPlayer()
     }
 
-    fun speakMessageAloud(text: String) {
-        val clean = com.hermes.android.audio.chained.stripMarkdownForSpeech(text).take(1_600)
-        if (clean.isBlank()) return
-        appScope.launch {
-            runCatching {
+    val composerDictationController: ComposerDictationController by lazy {
+        ComposerDictationController(
+            context = this,
+            scope = appScope,
+            transcribeViaGateway = { wavBytes ->
                 val server = database.serverDao().getActiveServer()
                     ?: database.serverDao().listServers().firstOrNull()
-                    ?: return@launch
+                    ?: throw IllegalStateException("No paired Hermes host.")
                 val epEntity = database.serverDao().getEndpoints(server.serverId).firstOrNull()
-                    ?: return@launch
+                    ?: throw IllegalStateException("No endpoint configured.")
+                restClient.transcribeAudio(
+                    serverId = server.serverId,
+                    endpoint = EndpointDescriptor(epEntity.url, EndpointKind(epEntity.kind), epEntity.spkiSha256),
+                    wavBytes = wavBytes,
+                    profile = activeVoiceProfile,
+                    allowInsecureLan = epEntity.allowInsecureLan,
+                ).transcript.trim()
+            },
+        )
+    }
+
+    val readAloudController: ReadAloudController by lazy {
+        ReadAloudController(
+            context = this,
+            scope = appScope,
+            synthesizeChunk = { chunkText ->
+                val server = database.serverDao().getActiveServer()
+                    ?: database.serverDao().listServers().firstOrNull()
+                    ?: return@ReadAloudController null
+                val epEntity = database.serverDao().getEndpoints(server.serverId).firstOrNull()
+                    ?: return@ReadAloudController null
                 val resp = restClient.speakText(
                     serverId = server.serverId,
                     endpoint = EndpointDescriptor(epEntity.url, EndpointKind(epEntity.kind), epEntity.spkiSha256),
-                    text = clean,
+                    text = chunkText,
                     profile = activeVoiceProfile,
                     allowInsecureLan = epEntity.allowInsecureLan,
                 )
-                val audio = decodeDataUrlAudio(resp.dataUrl, resp.mimeType) ?: return@launch
-                readAloudPlayer.play(audio)
-            }.onFailure { err ->
-                Log.w("HermesVoice", "Read aloud failed: ${err.message}")
-            }
-        }
+                decodeDataUrlAudio(resp.dataUrl, resp.mimeType)
+            },
+            onBeforeStart = {
+                // Single audio owner: stop inline dictation if active before Read Aloud starts.
+                composerDictationController.cancel()
+            },
+            onServiceStartRequested = { title ->
+                ReadAloudServiceRegistry.controller = readAloudController
+                ReadAloudServiceRegistry.contentIntentFactory = { ctx ->
+                    PendingIntent.getActivity(
+                        ctx,
+                        1002,
+                        Intent(ctx, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        },
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                }
+                runCatching {
+                    val intent = Intent(this, ReadAloudService::class.java).apply {
+                        action = ReadAloudService.ACTION_START
+                        putExtra(ReadAloudService.EXTRA_TITLE, title)
+                    }
+                    androidx.core.content.ContextCompat.startForegroundService(this, intent)
+                }
+            },
+            onServiceStopRequested = {
+                runCatching {
+                    startService(Intent(this, ReadAloudService::class.java).setAction(ReadAloudService.ACTION_STOP))
+                }
+            },
+        )
+    }
+
+    fun speakMessageAloud(text: String, title: String = "Hermes Reply") {
+        val serverId = database.serverDao().let { "active" }
+        readAloudController.speak(
+            rawText = text,
+            title = title,
+            cacheScopeKey = "$serverId|$activeVoiceProfile",
+        )
     }
 
     @Volatile
@@ -566,6 +624,9 @@ class HermesApplication : Application() {
     }
 
     fun ensureVoiceRuntimeAttached() {
+        // Single audio owner: stop Read Aloud and composer dictation before starting a live voice call.
+        readAloudController.stop()
+        composerDictationController.cancel()
         VoiceServiceRuntimeRegistry.controller = voiceSessionController
         VoiceServiceRuntimeRegistry.contentIntentFactory = { ctx ->
             PendingIntent.getActivity(

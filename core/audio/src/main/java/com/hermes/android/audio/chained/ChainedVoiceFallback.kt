@@ -236,6 +236,8 @@ data class SynthesizedAudio(
 
 interface ChainedVoiceAudioPlayer {
     suspend fun play(audio: SynthesizedAudio)
+    fun pause() {}
+    fun resume() {}
     fun stop()
 }
 
@@ -292,6 +294,24 @@ class AndroidMediaPlayerVoicePlayer(
         } finally {
             stop()
             runCatching { tmp.delete() }
+        }
+    }
+
+    override fun pause() {
+        synchronized(lock) {
+            runCatching {
+                val p = activePlayer
+                if (p != null && p.isPlaying) p.pause()
+            }
+        }
+    }
+
+    override fun resume() {
+        synchronized(lock) {
+            runCatching {
+                val p = activePlayer
+                if (p != null && !p.isPlaying) p.start()
+            }
         }
     }
 

@@ -124,6 +124,7 @@ fun SessionAndBotRosterContent(
     onOpenWorkspaceHub: (() -> Unit)? = null,
     onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)? = null,
     onDeleteSession: ((sessionId: String) -> Unit)? = null,
+    draftSessionIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -324,6 +325,7 @@ fun SessionAndBotRosterContent(
                     onArchiveSession = onArchiveSession,
                     onRequestDeleteSession = if (onDeleteSession != null) { s -> pendingDeleteSession = s } else null,
                     onNavigateWorkspace = onNavigateWorkspace,
+                    draftSessionIds = draftSessionIds,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -435,6 +437,7 @@ private fun ChatsTabBody(
     onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)?,
     onRequestDeleteSession: ((SessionEntity) -> Unit)?,
     onNavigateWorkspace: ((WorkspaceDestination) -> Unit)?,
+    draftSessionIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -626,6 +629,7 @@ private fun ChatsTabBody(
                         SessionDrawerRow(
                             session = session,
                             selected = session.sessionId == activeSessionId,
+                            hasDraft = session.sessionId in draftSessionIds,
                             onSelectSession = onSelectSession,
                             onArchiveSession = onArchiveSession,
                             onRequestDeleteSession = onRequestDeleteSession,
@@ -636,6 +640,7 @@ private fun ChatsTabBody(
                     SessionDrawerRow(
                         session = session,
                         selected = session.sessionId == activeSessionId,
+                        hasDraft = session.sessionId in draftSessionIds,
                         onSelectSession = onSelectSession,
                         onArchiveSession = onArchiveSession,
                         onRequestDeleteSession = onRequestDeleteSession,
@@ -651,6 +656,7 @@ private fun ChatsTabBody(
 private fun SessionDrawerRow(
     session: SessionEntity,
     selected: Boolean,
+    hasDraft: Boolean = false,
     onSelectSession: (String) -> Unit,
     onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)?,
     onRequestDeleteSession: ((SessionEntity) -> Unit)?,
@@ -728,6 +734,7 @@ private fun SessionDrawerRow(
                 val subtitle = when {
                     session.isRunning -> "Running"
                     session.unread -> "New reply"
+                    hasDraft -> "Draft"
                     session.preview.isNotBlank() -> session.preview
                     else -> null
                 }
@@ -738,6 +745,7 @@ private fun SessionDrawerRow(
                         color = when {
                             session.isRunning -> cs.primary
                             session.unread -> hermesColors.warn
+                            hasDraft -> cs.tertiary
                             else -> cs.onSurfaceVariant
                         },
                         maxLines = 1,

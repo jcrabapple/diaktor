@@ -391,6 +391,18 @@ class HermesRestClient(
         )
     }
 
+    suspend fun probeServerHealth(
+        endpoint: EndpointDescriptor,
+        allowInsecureLan: Boolean = false,
+    ): Int {
+        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
+        return withScopedHttpClient(endpoint, allowInsecureLan, timeoutMs = 8_000L) { client ->
+            val origin = cleanOrigin(endpoint.url)
+            val response = client.get("$origin/api/status")
+            response.status.value
+        }
+    }
+
     suspend fun mintWsTicket(
         serverId: String,
         endpoint: EndpointDescriptor,

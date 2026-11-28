@@ -21,8 +21,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
+import com.hermes.android.audio.chained.DeviceLockGate
 import com.hermes.android.audio.chained.VadSpeedPreset
 import com.hermes.android.audio.chained.VoiceInputMode
+import com.hermes.android.audio.dictation.DictationPhase
 import com.hermes.android.audio.service.HermesVoiceService
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.push.FlavorPushTransport
@@ -62,8 +64,17 @@ class MainActivity : ComponentActivity() {
                         appContext.startService(Intent(appContext, HermesVoiceService::class.java).setAction(action))
                     }
                 },
+                draftStore = app.draftStore,
             ),
         )[HermesShellViewModel::class.java]
+
+        val deviceLockGate = DeviceLockGate(appContext)
+        app.voiceSessionController.spokenTranscriptInterceptor = { transcript ->
+            shellViewModel.handleSpokenVoiceTranscript(
+                transcript = transcript,
+                isDeviceLocked = deviceLockGate.isDeviceLocked(),
+            )
+        }
 
         handleLaunchIntent(intent)
 
@@ -76,17 +87,52 @@ class MainActivity : ComponentActivity() {
             var pendingVoiceCallProfile by androidx.compose.runtime.remember {
                 androidx.compose.runtime.mutableStateOf<Pair<String, String>?>(null)
             }
+            var pendingDictationPermission by androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf(false)
+            }
+
+            fun startComposerDictation() {
+                app.readAloudController.stop()
+                shellViewModel.beginDictationDraftTracking()
+                app.composerDictationController.start(
+                    onPartial = { partial -> shellViewModel.applyDictationPartial(partial) },
+                    onFinal = { finalText -> shellViewModel.finishDictationTranscript(finalText) },
+                    onCancelled = { shellViewModel.cancelDictationTranscript() },
+                )
+            }
 
             val micPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) { granted ->
                 val target = pendingVoiceCallProfile
+                val wantsDictation = pendingDictationPermission
                 pendingVoiceCallProfile = null
+                pendingDictationPermission = false
                 if (granted) {
-                    startLiveVoiceForeground(
-                        overrideProfileName = target?.first,
-                        overrideDisplayName = target?.second,
-                    )
+                    if (wantsDictation) {
+                        startComposerDictation()
+                    } else {
+                        startLiveVoiceForeground(
+                            overrideProfileName = target?.first,
+                            overrideDisplayName = target?.second,
+                        )
+                    }
+                }
+            }
+
+            fun toggleComposerDictation() {
+                val phase = app.composerDictationController.state.value.phase
+                when (phase) {
+                    DictationPhase.LISTENING -> app.composerDictationController.finishAndTranscribe()
+                    DictationPhase.TRANSCRIBING -> app.composerDictationController.cancel()
+                    else -> {
+                        if (hasRecordAudioPermission()) {
+                            startComposerDictation()
+                        } else {
+                            pendingDictationPermission = true
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
                 }
             }
 
@@ -140,6 +186,18 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 app.voiceSessionController.state.collect { voiceState ->
                     shellViewModel.updateVoiceState(voiceState)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                app.composerDictationController.state.collect { dictState ->
+                    shellViewModel.updateDictationState(dictState)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                app.readAloudController.state.collect { raState ->
+                    shellViewModel.updateReadAloudState(raState)
                 }
             }
 
@@ -222,6 +280,13 @@ class MainActivity : ComponentActivity() {
                     onSelectToolCallLayout = { layout ->
                         scope.launch { app.settingsRepository.setToolCallLayout(layout) }
                     },
+                    onToggleDictation = { toggleComposerDictation() },
+                    onToggleReadAloudPause = { app.readAloudController.togglePauseResume() },
+                    onStopReadAloud = { app.readAloudController.stop() },
+                    onRunConnectionDiagnostics = shellViewModel::runConnectionDiagnostics,
+                    onCheckUndelivered = shellViewModel::checkUndeliveredPrompt,
+                    onResendUndelivered = shellViewModel::resendUndeliveredPrompt,
+                    onEditUndelivered = shellViewModel::editUndeliveredPrompt,
                     onExpandVoiceStage = { shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE) },
                     onCollapseVoiceStage = { shellViewModel.setDockState(LiveDockState.ACTIVE_MINI_BAR) },
                     onToggleMute = {
@@ -310,7 +375,10 @@ class MainActivity : ComponentActivity() {
                     onSelectModel = shellViewModel::selectModelForChat,
                     onSelectReasoning = shellViewModel::selectReasoningForChat,
                     onToggleStarModel = shellViewModel::toggleStarModel,
-                    onReadAloud = app::speakMessageAloud,
+                    onReadAloud = { body ->
+                        val title = uiState.activeSession?.title?.ifBlank { "Hermes Reply" } ?: "Hermes Reply"
+                        app.speakMessageAloud(body, title = title)
+                    },
                     onBranchMessage = shellViewModel::branchFromMessage,
                     onArchiveSession = shellViewModel::archiveSession,
                     onDeleteSession = { sid -> shellViewModel.deleteSession(sid, openNewChatIfActive = true) },

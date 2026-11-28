@@ -54,9 +54,12 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -96,6 +99,10 @@ import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.chained.VadSpeedPreset
 import com.hermes.android.audio.chained.VoiceInputMode
+import com.hermes.android.audio.dictation.DictationPhase
+import com.hermes.android.audio.dictation.DictationState
+import com.hermes.android.audio.readaloud.ReadAloudPhase
+import com.hermes.android.audio.readaloud.ReadAloudState
 import com.hermes.android.audio.routing.AudioRouteType
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.ui.state.LiveDockState
@@ -127,6 +134,8 @@ fun BottomLiveDockBar(
     slashCompletions: List<CompletionItem> = ComposerTriggerDetector.defaultBuiltinSlashItems,
     pathCompletions: List<CompletionItem> = emptyList(),
     voiceState: VoiceSessionState,
+    dictationState: DictationState = DictationState(),
+    readAloudState: ReadAloudState = ReadAloudState(),
     inlineKeyboardOpen: Boolean,
     onDraftChange: (String) -> Unit,
     onSelectCompletion: (CompletionItem) -> Unit = {},
@@ -138,6 +147,9 @@ fun BottomLiveDockBar(
     onStopGenerating: () -> Unit,
     onInsertSlash: () -> Unit,
     onInsertAtRef: () -> Unit = {},
+    onToggleDictation: (() -> Unit)? = null,
+    onToggleReadAloudPause: (() -> Unit)? = null,
+    onStopReadAloud: (() -> Unit)? = null,
     onStartVoice: () -> Unit,
     onExpandVoiceStage: () -> Unit,
     onToggleMute: () -> Unit,
@@ -147,6 +159,14 @@ fun BottomLiveDockBar(
     when (dockState) {
         LiveDockState.TEXT_COMPOSER -> {
             Column(modifier = modifier.fillMaxWidth()) {
+                if (readAloudState.isActive && onToggleReadAloudPause != null && onStopReadAloud != null) {
+                    ReadAloudMiniBar(
+                        state = readAloudState,
+                        onTogglePause = onToggleReadAloudPause,
+                        onStop = onStopReadAloud,
+                    )
+                }
+
                 val trigger = ComposerTriggerDetector.detect(draft)
                 if (trigger != null) {
                     val items = when (trigger) {
@@ -176,6 +196,7 @@ fun BottomLiveDockBar(
                     reasoningEffort = reasoningEffort,
                     reasoningEffortWire = reasoningEffortWire,
                     attachments = attachments,
+                    dictationState = dictationState,
                     onDraftChange = onDraftChange,
                     onRemoveAttachment = onRemoveAttachment,
                     onOpenModelPicker = onOpenModelPicker,
@@ -184,6 +205,7 @@ fun BottomLiveDockBar(
                     onStopGenerating = onStopGenerating,
                     onInsertSlash = onInsertSlash,
                     onInsertAtRef = onInsertAtRef,
+                    onToggleDictation = onToggleDictation,
                     onStartVoice = onStartVoice,
                 )
             }
@@ -210,6 +232,95 @@ fun BottomLiveDockBar(
 }
 
 @Composable
+fun ReadAloudMiniBar(
+    state: ReadAloudState,
+    onTogglePause: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    KeepScreenAwake(state.phase == ReadAloudPhase.PLAYING)
+    Surface(
+        color = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("read_aloud_mini_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.phase == ReadAloudPhase.LOADING) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = cs.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                    contentDescription = null,
+                    tint = cs.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.title.ifBlank { "Reading aloud" },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when (state.phase) {
+                        ReadAloudPhase.LOADING -> "Preparing audio…"
+                        ReadAloudPhase.PAUSED -> "Paused"
+                        ReadAloudPhase.PLAYING -> if (state.chunkCount > 1) "Part ${state.chunkIndex} of ${state.chunkCount}" else "Playing"
+                        else -> ""
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            IconButton(
+                onClick = onTogglePause,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("read_aloud_pause_resume_button"),
+            ) {
+                Icon(
+                    imageVector = if (state.phase == ReadAloudPhase.PAUSED) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                    contentDescription = if (state.phase == ReadAloudPhase.PAUSED) "Resume reading aloud" else "Pause reading aloud",
+                    tint = cs.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = onStop,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("read_aloud_stop_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Stop reading aloud",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TextReadyComposerDock(
     draft: String,
     isGenerating: Boolean,
@@ -218,6 +329,7 @@ private fun TextReadyComposerDock(
     reasoningEffort: String?,
     reasoningEffortWire: String?,
     attachments: List<ComposerAttachmentChip>,
+    dictationState: DictationState = DictationState(),
     onDraftChange: (String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onOpenModelPicker: (() -> Unit)? = null,
@@ -226,6 +338,7 @@ private fun TextReadyComposerDock(
     onStopGenerating: () -> Unit,
     onInsertSlash: () -> Unit,
     onInsertAtRef: () -> Unit,
+    onToggleDictation: (() -> Unit)? = null,
     onStartVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -451,6 +564,53 @@ private fun TextReadyComposerDock(
                                             modifier = Modifier.size(15.dp),
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Inline composer dictation button (separate from full-duplex Live Voice calls)
+                if (onToggleDictation != null && !(isGenerating && draft.isNotBlank())) {
+                    val isListening = dictationState.phase == DictationPhase.LISTENING
+                    val isTranscribing = dictationState.phase == DictationPhase.TRANSCRIBING
+                    IconButton(
+                        onClick = onToggleDictation,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics {
+                                contentDescription = when {
+                                    isListening -> "Stop dictating"
+                                    isTranscribing -> "Transcribing dictation"
+                                    else -> "Dictate message"
+                                }
+                            }
+                            .testTag("composer_dictation_button"),
+                    ) {
+                        Surface(
+                            color = when {
+                                isListening -> cs.primary
+                                isTranscribing -> cs.primaryContainer
+                                else -> cs.surfaceContainerHighest
+                            },
+                            shape = CircleShape,
+                            border = if (isListening) BorderStroke((1.5f + dictationState.audioLevel * 2.5f).dp, cs.tertiary) else null,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isTranscribing) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = cs.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                        contentDescription = null,
+                                        tint = if (isListening) cs.onPrimary else cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                         }

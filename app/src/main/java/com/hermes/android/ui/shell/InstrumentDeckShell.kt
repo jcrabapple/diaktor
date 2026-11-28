@@ -249,6 +249,13 @@ fun InstrumentDeckShell(
     onSelectThinkingVerbosity: (ThinkingVerbosity) -> Unit = {},
     onSelectToolCallVerbosity: (ToolCallVerbosity) -> Unit = {},
     onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
+    onToggleDictation: (() -> Unit)? = null,
+    onToggleReadAloudPause: (() -> Unit)? = null,
+    onStopReadAloud: (() -> Unit)? = null,
+    onRunConnectionDiagnostics: () -> Unit = {},
+    onCheckUndelivered: ((com.hermes.android.database.entity.TimelineItemEntity) -> Unit)? = null,
+    onResendUndelivered: ((com.hermes.android.database.entity.TimelineItemEntity) -> Unit)? = null,
+    onEditUndelivered: ((com.hermes.android.database.entity.TimelineItemEntity) -> Unit)? = null,
     onRefreshKanban: () -> Unit = {},
     onSelectKanbanBoard: (String) -> Unit = {},
     onToggleKanbanArchived: () -> Unit = {},
@@ -374,6 +381,7 @@ fun InstrumentDeckShell(
                 },
                 onArchiveSession = onArchiveSession,
                 onDeleteSession = onDeleteSession,
+                draftSessionIds = state.draftSessionIds,
             )
         }
 
@@ -591,6 +599,8 @@ fun InstrumentDeckShell(
                                 onSelectThinkingVerbosity = onSelectThinkingVerbosity,
                                 onSelectToolCallVerbosity = onSelectToolCallVerbosity,
                                 onSelectToolCallLayout = onSelectToolCallLayout,
+                                connectionDiagnostics = state.connectionDiagnostics,
+                                onRunConnectionDiagnostics = onRunConnectionDiagnostics,
                                 modifier = contentModifier,
                             )
                         }
@@ -740,6 +750,10 @@ fun InstrumentDeckShell(
                                 onCopyText = onCopyText,
                                 onReadAloud = onReadAloud,
                                 onBranchMessage = onBranchMessage,
+                                outboundStatusBySubmissionId = state.outboundStatusBySubmissionId,
+                                onCheckUndelivered = onCheckUndelivered,
+                                onResendUndelivered = onResendUndelivered,
+                                onEditUndelivered = onEditUndelivered,
                                 thinkingVerbosity = thinkingVerbosity,
                                 toolCallVerbosity = toolCallVerbosity,
                                 toolCallLayout = toolCallLayout,
@@ -841,6 +855,8 @@ fun InstrumentDeckShell(
                         slashCompletions = state.slashCompletions,
                         pathCompletions = state.pathCompletions,
                         voiceState = state.voiceState,
+                        dictationState = state.dictationState,
+                        readAloudState = state.readAloudState,
                         inlineKeyboardOpen = state.inlineVoiceKeyboardOpen,
                         onDraftChange = onDraftChange,
                         onSelectCompletion = onSelectCompletion,
@@ -859,6 +875,9 @@ fun InstrumentDeckShell(
                             val sep = if (state.composerDraft.isEmpty() || state.composerDraft.endsWith(" ")) "" else " "
                             onDraftChange(state.composerDraft + sep + "@")
                         },
+                        onToggleDictation = onToggleDictation,
+                        onToggleReadAloudPause = onToggleReadAloudPause,
+                        onStopReadAloud = onStopReadAloud,
                         onStartVoice = onStartVoice,
                         onExpandVoiceStage = onExpandVoiceStage,
                         onToggleMute = onToggleMute,
