@@ -144,7 +144,9 @@ fun SessionAndBotRosterContent(
 
     val visibleSessions = remember(sessions) {
         sessions.filterNot { s ->
-            s.sessionId.startsWith("local-") && s.messageCount == 0 && s.preview.isBlank()
+            com.hermes.android.database.LocalSessionIds.isOfflinePlaceholder(s.sessionId) &&
+                s.messageCount == 0 &&
+                s.preview.isBlank()
         }
     }
     val totalNeedsYou = profiles.sumOf { it.openRequestCount }

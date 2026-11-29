@@ -22,6 +22,7 @@ import com.hermes.android.data.repository.SlashUsageStore
 import com.hermes.android.os.SharedAttachment
 import com.hermes.android.protocol.client.DownloadedHostFile
 import com.hermes.android.database.HermesDatabaseStore
+import com.hermes.android.database.LocalSessionIds
 import com.hermes.android.database.SessionKey
 import com.hermes.android.database.entity.PendingOutboundActionEntity
 import com.hermes.android.database.entity.ProfileEntity
@@ -161,6 +162,50 @@ class HermesShellViewModel(
     @Volatile
     private var pendingHydratingSessionId: String? = null
     private var profileSwitchJob: Job? = null
+    private var sessionsRefreshJob: Job? = null
+    private var sessionsChangedDebounceJob: Job? = null
+    // Tombstones for sessions currently being deleted (value = Long.MAX_VALUE) or recently deleted
+    // (value = grace expiry epoch ms) so in-flight list/profile refreshes cannot resurrect them.
+    private val pendingDeletedSessions = ConcurrentHashMap<String, Long>()
+    // Bidirectional mapping between durable stored session IDs (Room / REST `/api/sessions`) and
+    // ephemeral WS runtime `session_id`s minted by `session.resume` / `session.create`.
+    private val runtimeToStoredSessionId = ConcurrentHashMap<String, String>()
+    private val storedToRuntimeSessionId = ConcurrentHashMap<String, String>()
+
+    private fun recordSessionIdAlias(storedId: String, runtimeId: String) {
+        if (storedId.isBlank() || runtimeId.isBlank()) return
+        storedToRuntimeSessionId[storedId] = runtimeId
+        if (runtimeId != storedId) {
+            runtimeToStoredSessionId[runtimeId] = storedId
+        }
+    }
+
+    private fun resolveStoredSessionId(rawId: String): String =
+        runtimeToStoredSessionId[rawId] ?: rawId
+
+    private fun resolveRuntimeSessionId(storedId: String): String =
+        storedToRuntimeSessionId[storedId] ?: storedId
+
+    private fun isSessionTombstoned(sessionId: String?): Boolean {
+        val id = sessionId?.takeIf { it.isNotBlank() } ?: return false
+        val expiry = pendingDeletedSessions[id] ?: return false
+        if (expiry == Long.MAX_VALUE) return true
+        if (System.currentTimeMillis() < expiry) return true
+        pendingDeletedSessions.remove(id, expiry)
+        return false
+    }
+
+    private fun normalizeEpochMs(raw: Double?): Long {
+        if (raw == null || !raw.isFinite() || raw <= 0.0) return 0L
+        return if (raw > 1e12) raw.toLong() else (raw * 1000.0).toLong()
+    }
+
+    private fun isMissingMutationSnapshotRoute(err: Throwable): Boolean {
+        if (err !is RestApiException || err.statusCode != 404) return false
+        val msg = err.message.orEmpty()
+        return msg.contains("Not Found", ignoreCase = true) ||
+            msg.contains("No such API endpoint", ignoreCase = true)
+    }
 
     private val coordinator = GatewaySessionCoordinator(
         store = store,
@@ -170,6 +215,8 @@ class HermesShellViewModel(
         onSkinUpdatedCallback = { _ ->
             // App theme defaults to Tokyo Night and respects the user's selected theme in Settings.
         },
+        isSessionPendingDelete = ::isSessionTombstoned,
+        resolveCanonicalSessionId = ::resolveStoredSessionId,
     )
 
     private var timelineJob: Job? = null
@@ -325,6 +372,8 @@ class HermesShellViewModel(
                     }
                 } else {
                     subscribedServerSessions.clear()
+                    runtimeToStoredSessionId.clear()
+                    storedToRuntimeSessionId.clear()
                     // P0-A: drop stale channel request handles on disconnect so both in-app and
                     // notification shade replies fall back to `approval.respond` RPC instead of
                     // writing to a dead queue!
@@ -334,6 +383,11 @@ class HermesShellViewModel(
                     coordinator.clearVolatileLaneBPrompt()
                     smartReplyPollJob?.cancel()
                     smartReplyPollJob = null
+                    _uiState.value.activeServer?.serverId?.let { activeServerId ->
+                        viewModelScope.launch {
+                            runCatching { store.clearRunningSessions(activeServerId) }
+                        }
+                    }
                 }
             }
         }
@@ -341,9 +395,12 @@ class HermesShellViewModel(
         viewModelScope.launch {
             gatewayClient.events.collect { event ->
                 val serverId = _uiState.value.activeServer?.serverId ?: return@collect
+                val canonicalEventSessionId = event.meta.sessionId
+                    .takeIf { it.isNotBlank() }
+                    ?.let(::resolveStoredSessionId)
                 val profileName = resolveProfileForSession(
                     serverId = serverId,
-                    sessionId = event.meta.sessionId,
+                    sessionId = canonicalEventSessionId,
                     fallbackProfile = _uiState.value.activeProfileName,
                 )
                 coordinator.onGatewayEvent(
@@ -404,21 +461,34 @@ class HermesShellViewModel(
             is GatewayEvent.SubagentEvent -> {
                 refreshCommandCenter()
             }
+            is GatewayEvent.SessionsChanged -> {
+                sessionsChangedDebounceJob?.cancel()
+                sessionsChangedDebounceJob = viewModelScope.launch {
+                    delay(450L)
+                    refreshRecentSessionsForActiveProfile()
+                }
+            }
             is GatewayEvent.SessionUsage -> {
+                val canonicalSid = event.meta.sessionId
+                    .takeIf { it.isNotBlank() }
+                    ?.let(::resolveStoredSessionId)
                 applyUsageObject(
                     usage = event.payload,
-                    targetSessionId = event.meta.sessionId?.takeIf { it.isNotBlank() },
+                    targetSessionId = canonicalSid,
                 )
             }
             is GatewayEvent.MessageComplete -> {
+                val canonicalSid = event.meta.sessionId
+                    .takeIf { it.isNotBlank() }
+                    ?.let(::resolveStoredSessionId)
                 event.payload.usage?.let {
                     applyUsageObject(
                         usage = it,
-                        targetSessionId = event.meta.sessionId?.takeIf { s -> s.isNotBlank() },
+                        targetSessionId = canonicalSid,
                     )
                 }
                 if (!NotificationActionRegistry.isAppInForeground) {
-                    val sid = event.meta.sessionId.takeIf { it.isNotBlank() } ?: _uiState.value.activeSessionId
+                    val sid = canonicalSid ?: _uiState.value.activeSessionId
                     val preview = event.payload.rendered?.trim()?.takeIf { it.isNotBlank() }
                         ?: (event.payload.text as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                     if (!sid.isNullOrBlank() && preview != null) {
@@ -430,7 +500,7 @@ class HermesShellViewModel(
                         onBackgroundReplyArrived?.invoke(profile, sid, title, preview.take(280))
                     }
                 }
-                val completedSid = event.meta.sessionId.takeIf { it.isNotBlank() } ?: _uiState.value.activeSessionId
+                val completedSid = canonicalSid ?: _uiState.value.activeSessionId
                 if (!completedSid.isNullOrBlank()) {
                     dismissedSmartReplies.remove(completedSid)
                 }
@@ -1331,18 +1401,24 @@ class HermesShellViewModel(
             java.util.Collections.newSetFromMap(ConcurrentHashMap())
         }
         if (!forceCreateNew &&
-            !localOrServerSessionId.startsWith("local-") &&
+            !LocalSessionIds.isOfflinePlaceholder(localOrServerSessionId) &&
             profileSet.contains(localOrServerSessionId)
         ) {
             return localOrServerSessionId
         }
-        if (!forceCreateNew && !localOrServerSessionId.startsWith("local-")) {
+        if (!forceCreateNew && !LocalSessionIds.isOfflinePlaceholder(localOrServerSessionId)) {
             val resumed = runCatching {
                 gatewayClient.resumeSession(localOrServerSessionId, profile = profileName)
             }.getOrNull()
             if (resumed != null) {
-                profileSet.add(resumed.sessionId)
-                return resumed.sessionId
+                val canonicalStoredId = localOrServerSessionId
+                recordSessionIdAlias(canonicalStoredId, resumed.sessionId)
+                if (resumed.canonicalStoredSessionId != canonicalStoredId) {
+                    recordSessionIdAlias(resumed.canonicalStoredSessionId, resumed.sessionId)
+                }
+                profileSet.add(canonicalStoredId)
+                sessionProfileIndex[canonicalStoredId] = profileName
+                return canonicalStoredId
             }
         }
         val seedMessages = com.hermes.android.protocol.model.SmartStartSeedBuilder.buildSeedMessages(
@@ -1354,21 +1430,23 @@ class HermesShellViewModel(
             title = titleHint.take(48),
             seedMessages = seedMessages,
         )
-        profileSet.add(created.sessionId)
-        sessionProfileIndex[created.sessionId] = profileName
+        val canonicalStoredId = created.canonicalStoredSessionId
+        recordSessionIdAlias(canonicalStoredId, created.sessionId)
+        profileSet.add(canonicalStoredId)
+        sessionProfileIndex[canonicalStoredId] = profileName
         val now = System.currentTimeMillis()
         store.upsertSession(
             SessionEntity(
                 serverId = serverId,
                 profileName = profileName,
-                sessionId = created.sessionId,
-                storedSessionId = created.sessionId,
+                sessionId = canonicalStoredId,
+                storedSessionId = canonicalStoredId,
                 title = DatabaseSecretGuard.redactSecrets(titleHint.take(48)).ifBlank { "New Chat" },
                 startedAt = now,
                 lastActiveAt = now,
             )
         )
-        return created.sessionId
+        return canonicalStoredId
     }
 
     fun sendCurrentDraft(queued: Boolean = false) {
@@ -1410,7 +1488,7 @@ class HermesShellViewModel(
                         ensureServerSessionAttached(
                             serverId = serverId,
                             profileName = profileName,
-                            localOrServerSessionId = existingSid ?: "local-new",
+                            localOrServerSessionId = existingSid ?: "${LocalSessionIds.OFFLINE_PREFIX}new",
                             titleHint = titleHint,
                             forceCreateNew = existingSid == null,
                         )
@@ -1449,9 +1527,10 @@ class HermesShellViewModel(
                             val encoded = withContext(Dispatchers.Default) {
                                 Base64.getEncoder().encodeToString(bytes)
                             }
+                            val wireSessionId = resolveRuntimeSessionId(sessionId)
                             if (chip.kind == "image") {
                                 gatewayClient.attachImageBytes(
-                                    sessionId = sessionId,
+                                    sessionId = wireSessionId,
                                     contentBase64 = encoded,
                                     filename = chip.label,
                                     profile = profileName,
@@ -1461,7 +1540,7 @@ class HermesShellViewModel(
                             } else {
                                 val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
                                 val res = gatewayClient.attachFileDataUrl(
-                                    sessionId = sessionId,
+                                    sessionId = wireSessionId,
                                     dataUrl = "data:$mime;base64,$encoded",
                                     name = chip.label,
                                     path = "",
@@ -1579,7 +1658,7 @@ class HermesShellViewModel(
                         if (currentStatus == "acked" || currentStatus == "failed") return@withLock
                         store.markOutboundActionInFlight(submissionId)
                         runCatching {
-                            gatewayClient.submitPrompt(params)
+                            gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(sessionId)))
                         }.onSuccess {
                             store.ackOutboundAction(submissionId)
                         }.onFailure { err ->
@@ -1606,7 +1685,7 @@ class HermesShellViewModel(
                                         _uiState.update { it.copy(activeSessionId = freshSid) }
                                         observeTimelineFor(SessionKey(serverId, profileName, freshSid))
                                     }
-                                    gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
+                                    gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(freshSid)))
                                 }.onSuccess {
                                     store.ackOutboundAction(submissionId)
                                 }.onFailure {
@@ -1712,9 +1791,9 @@ class HermesShellViewModel(
                         profileName = entry.profileName,
                         localOrServerSessionId = params.sessionId,
                         titleHint = entry.text.take(48),
-                        forceCreateNew = params.sessionId.startsWith("local-"),
+                        forceCreateNew = LocalSessionIds.isOfflinePlaceholder(params.sessionId),
                     )
-                    gatewayClient.submitPrompt(params.copy(sessionId = targetSid))
+                    gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(targetSid)))
                 }.onSuccess {
                     store.ackOutboundAction(idempotencyKey)
                     failedPendingBySession[entry.sessionId]?.remove(idempotencyKey)
@@ -1798,25 +1877,47 @@ class HermesShellViewModel(
     }
 
     /**
-     * Pulls up to the 25 most recent conversations from the Hermes server for the active profile
-     * and merges them into Room so the sidebar reflects real server history.
+     * Pulls up to the most recent conversations from the Hermes server for the active profile,
+     * reconciles live running status via `session.active_list` (never `/api/sessions`'s `is_active`
+     * which only means "loaded/recent"), prunes stale or server-deleted rows, and respects
+     * in-flight local delete tombstones.
      */
-    fun refreshRecentSessionsForActiveProfile(limit: Int = 25) {
-        viewModelScope.launch {
+    fun refreshRecentSessionsForActiveProfile(limit: Int = 100) {
+        sessionsRefreshJob?.cancel()
+        sessionsRefreshJob = viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
             val profileName = ctx.profile
-            runCatching {
-                restClient.listSessions(
-                    serverId = ctx.serverId,
-                    endpoint = ctx.endpoint,
-                    limit = limit,
-                    profile = profileName,
-                    archived = "include",
-                    excludeSources = "cron",
-                    allowInsecureLan = ctx.allowInsecureLan,
-                )
-            }.onSuccess { resp ->
+            val isConnected = _uiState.value.connectionState is ConnectionState.Connected
+            val currentSid = _uiState.value.activeSessionId
+            val fetchResult = runCatching {
+                coroutineScope {
+                    val listDeferred = async {
+                        restClient.listSessions(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            limit = limit,
+                            profile = profileName,
+                            archived = "include",
+                            excludeSources = "cron",
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
+                    }
+                    val activeDeferred = if (isConnected) {
+                        async {
+                            runCatching {
+                                gatewayClient.listActiveSessions(currentSessionId = currentSid)
+                            }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                    listDeferred.await() to activeDeferred?.await()
+                }
+            }
+            fetchResult.onSuccess { (resp, activeList) ->
                 val sessionDao = store.database.sessionDao()
+                val timelineDao = store.database.timelineDao()
+                val outboundDao = store.database.outboundActionDao()
                 // Ensure profile exists so foreign key constraint on sessions is satisfied.
                 if (store.database.profileDao().getProfile(ctx.serverId, profileName) == null) {
                     store.upsertProfile(
@@ -1829,19 +1930,66 @@ class HermesShellViewModel(
                         )
                     )
                 }
+
+                // Build true live turn-running set from `session.active_list` (never `row.isActive`).
+                val liveRunningIds: Set<String>? = activeList?.let { list ->
+                    buildSet {
+                        for (item in list.sessions) {
+                            if (!item.isTurnRunning) continue
+                            if (item.sessionKey.isNotBlank()) add(item.sessionKey)
+                            if (item.id.isNotBlank()) add(item.id)
+                        }
+                    }
+                }
+
+                val returnedIds = HashSet<String>(resp.items.size)
+                val returnedLineageIds = HashSet<String>()
+                var oldestReturnedNonPinnedMs: Long? = null
+
                 for (row in resp.items) {
                     if (row.id.isBlank()) continue
+                    if (isSessionTombstoned(row.id) ||
+                        isSessionTombstoned(row.lineageRootId) ||
+                        row.lineageIds.any(::isSessionTombstoned)
+                    ) {
+                        continue
+                    }
+                    returnedIds.add(row.id)
+                    row.lineageRootId?.takeIf { it.isNotBlank() }?.let { returnedLineageIds.add(it) }
+                    row.lineageIds.forEach { lid -> if (lid.isNotBlank()) returnedLineageIds.add(lid) }
+
                     val existing = sessionDao.getSession(ctx.serverId, profileName, row.id)
-                    val startedMs = row.startedAt?.let { if (it > 1e12) it.toLong() else (it * 1000.0).toLong() }
+                    val startedMs = normalizeEpochMs(row.startedAt).takeIf { it > 0L }
                         ?: existing?.startedAt ?: 0L
-                    val lastActiveMs = row.lastActive?.let { if (it > 1e12) it.toLong() else (it * 1000.0).toLong() }
-                        ?: startedMs.takeIf { it > 0L } ?: existing?.lastActiveAt ?: System.currentTimeMillis()
+                    val lastActiveMs = normalizeEpochMs(row.lastActive).takeIf { it > 0L }
+                        ?: startedMs.takeIf { it > 0L }
+                        ?: existing?.lastActiveAt
+                        ?: 0L
+                    if (!row.pinned && lastActiveMs > 0L) {
+                        val curOldest = oldestReturnedNonPinnedMs
+                        if (curOldest == null || lastActiveMs < curOldest) {
+                            oldestReturnedNonPinnedMs = lastActiveMs
+                        }
+                    }
+
                     val resolvedTitle = row.title?.trim()?.takeIf { it.isNotBlank() }
                         ?: existing?.title?.takeIf { it.isNotBlank() }
                         ?: row.preview?.trim()?.take(48)?.takeIf { it.isNotBlank() }
                         ?: "Untitled Chat"
                     val safeTitle = DatabaseSecretGuard.redactSecrets(resolvedTitle).ifBlank { "Untitled Chat" }
                     val safePreview = DatabaseSecretGuard.redactSecrets(row.preview?.trim() ?: existing?.preview.orEmpty())
+
+                    val sessionKey = SessionKey(ctx.serverId, profileName, row.id)
+                    val hasLocalStream = store.overlay.snapshotSession(sessionKey)?.hasDraftContent == true
+                    val isRowRunning = when {
+                        hasLocalStream -> true
+                        liveRunningIds != null -> row.id in liveRunningIds ||
+                            (row.lineageRootId != null && row.lineageRootId in liveRunningIds) ||
+                            row.lineageIds.any { it in liveRunningIds }
+                        else -> false
+                    }
+
+                    sessionProfileIndex[row.id] = profileName
                     store.upsertSession(
                         SessionEntity(
                             serverId = ctx.serverId,
@@ -1855,7 +2003,7 @@ class HermesShellViewModel(
                             source = row.source ?: existing?.source,
                             isCanonicalBotChat = existing?.isCanonicalBotChat == true ||
                                 resolvedTitle.equals(CanonicalBotRosterResolver.CANONICAL_BOT_CHAT_TITLE, ignoreCase = true),
-                            isRunning = row.isActive,
+                            isRunning = isRowRunning,
                             isArchived = row.archived,
                             isHidden = row.hidden,
                             isPinned = row.pinned,
@@ -1871,7 +2019,31 @@ class HermesShellViewModel(
                         )
                     )
                 }
+
+                // Prune cached server sessions that were deleted remotely or superseded by compression.
+                val fetchedCompleteProfile = (resp.total > 0 && resp.items.size >= resp.total) ||
+                    (resp.offset == 0 && resp.items.size < limit)
+                val cachedRows = sessionDao.listSessions(ctx.serverId, profileName)
+                for (cached in cachedRows) {
+                    val sid = cached.sessionId
+                    if (sid in returnedIds) continue
+                    if (LocalSessionIds.isOfflinePlaceholder(sid)) continue
+                    if (sid == pendingHydratingSessionId) continue
+                    if (outboundDao.countPendingForSession(ctx.serverId, profileName, sid) > 0) continue
+
+                    val isSupersededLineage = sid in returnedLineageIds ||
+                        (cached.lineageRootId != null && cached.lineageRootId in returnedLineageIds)
+                    val missingFromRecencyWindow = oldestReturnedNonPinnedMs != null &&
+                        !cached.isPinned &&
+                        cached.lastActiveAt >= oldestReturnedNonPinnedMs
+                    if (isSessionTombstoned(sid) || fetchedCompleteProfile || isSupersededLineage || missingFromRecencyWindow) {
+                        subscribedServerSessions[profileName]?.remove(sid)
+                        timelineDao.deleteSessionItems(ctx.serverId, profileName, sid)
+                        sessionDao.deleteSession(ctx.serverId, profileName, sid)
+                    }
+                }
             }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 android.util.Log.w("DiaktorSessions", "listSessions($profileName) failed: ${err.message}")
             }
         }
@@ -1895,38 +2067,42 @@ class HermesShellViewModel(
         viewModelScope.launch {
             val state = _uiState.value
             val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
-            val profileName = state.activeProfileName
-            val nowMs = System.currentTimeMillis()
+            val profileName = store.database.sessionDao().findProfileForSession(serverId, sessionId)
+                ?: state.activeProfileName
             store.database.sessionDao().setArchived(
                 serverId = serverId,
                 profileName = profileName,
                 sessionId = sessionId,
                 archived = archived,
-                nowMs = nowMs,
             )
             if (archived && state.activeSessionId == sessionId) {
                 createNewChat(carryDraft = "")
             }
             var serverOk = true
-            if (!sessionId.startsWith("local-")) {
+            if (!LocalSessionIds.isOfflinePlaceholder(sessionId)) {
                 val ctx = activeEndpointContext()
                 if (ctx != null) {
                     suspend fun attemptPatch(): Result<Unit> = runCatching {
-                        val snap = restClient.getSessionMutationSnapshot(
-                            serverId = ctx.serverId,
-                            endpoint = ctx.endpoint,
-                            sessionId = sessionId,
-                            profile = profileName,
-                            allowInsecureLan = ctx.allowInsecureLan,
-                        )
+                        val snapResult = runCatching {
+                            restClient.getSessionMutationSnapshot(
+                                serverId = ctx.serverId,
+                                endpoint = ctx.endpoint,
+                                sessionId = sessionId,
+                                profile = profileName,
+                                allowInsecureLan = ctx.allowInsecureLan,
+                            )
+                        }
+                        val snap = snapResult.getOrElse { err ->
+                            if (isMissingMutationSnapshotRoute(err)) null else throw err
+                        }
                         restClient.patchSession(
                             serverId = ctx.serverId,
                             endpoint = ctx.endpoint,
                             sessionId = sessionId,
                             patch = SessionPatchRequest(
-                                requestId = UUID.randomUUID().toString().replace("-", ""),
-                                expectedRevision = snap.runtimeRevision,
-                                expectedGeneration = snap.runtimeGeneration,
+                                requestId = snap?.let { UUID.randomUUID().toString().replace("-", "") },
+                                expectedRevision = snap?.runtimeRevision,
+                                expectedGeneration = snap?.runtimeGeneration,
                                 archived = archived,
                                 profile = profileName,
                             ),
@@ -1937,13 +2113,14 @@ class HermesShellViewModel(
                     }
                     var result = attemptPatch()
                     val firstErr = result.exceptionOrNull()
-                    if (firstErr != null && firstErr.message.orEmpty().contains("409")) {
+                    if (firstErr is RestApiException && firstErr.statusCode == 409) {
                         delay(200L)
                         result = attemptPatch()
                     }
                     result.onFailure { err ->
                         serverOk = false
                         android.util.Log.w("DiaktorSessions", "archiveSession($sessionId) failed: ${err.message}")
+                        refreshRecentSessionsForActiveProfile()
                     }
                 }
             }
@@ -1961,8 +2138,24 @@ class HermesShellViewModel(
         viewModelScope.launch {
             val state = _uiState.value
             val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
-            val profileName = state.activeProfileName
+            val sessionDao = store.database.sessionDao()
+            val timelineDao = store.database.timelineDao()
+            val profileName = sessionDao.findProfileForSession(serverId, sessionId)
+                ?: state.activeProfileName
+            val existingRow = sessionDao.getSession(serverId, profileName, sessionId)
+            val lineageRootId = existingRow?.lineageRootId?.takeIf { it.isNotBlank() }
+            val storedSid = existingRow?.storedSessionId?.takeIf { it.isNotBlank() && it != sessionId }
             val wasActive = state.activeSessionId == sessionId
+
+            // Tombstone immediately and cancel any stale list refresh so an in-flight GET /api/sessions
+            // cannot resurrect this session while DELETE is still running on the server.
+            val tombstonedIds = buildSet {
+                add(sessionId)
+                if (storedSid != null) add(storedSid)
+                if (lineageRootId != null) add(lineageRootId)
+            }
+            tombstonedIds.forEach { pendingDeletedSessions[it] = Long.MAX_VALUE }
+            sessionsRefreshJob?.cancel()
 
             perSessionDrafts.remove(sessionId)
             perSessionAttachments.remove(sessionId)?.forEach { deleteSharedTempFile(it.localPath) }
@@ -1972,60 +2165,117 @@ class HermesShellViewModel(
             }
             perSessionUsage.remove(sessionId)
             subscribedServerSessions[profileName]?.remove(sessionId)
-            store.database.timelineDao().deleteSessionItems(serverId, profileName, sessionId)
-            store.database.sessionDao().deleteSession(serverId, profileName, sessionId)
+            store.overlay.clearSession(SessionKey(serverId, profileName, sessionId))
+            timelineDao.deleteSessionItems(serverId, profileName, sessionId)
+            sessionDao.deleteSession(serverId, profileName, sessionId)
+            if (lineageRootId != null) {
+                sessionDao.deleteSessionsByLineageRoot(serverId, profileName, lineageRootId)
+            }
 
             if (wasActive && openNewChatIfActive) {
                 createNewChat(carryDraft = "")
             }
 
             var serverDeleted = true
-            if (!sessionId.startsWith("local-")) {
+            var busyRefusal = false
+            val serverDeletedIds = mutableListOf<String>()
+            if (!LocalSessionIds.isOfflinePlaceholder(sessionId)) {
                 val ctx = activeEndpointContext()
                 if (ctx != null) {
-                    suspend fun attemptFencedDelete(): Result<Unit> = runCatching {
-                        val snap = restClient.getSessionMutationSnapshot(
-                            serverId = ctx.serverId,
-                            endpoint = ctx.endpoint,
-                            sessionId = sessionId,
-                            profile = profileName,
-                            allowInsecureLan = ctx.allowInsecureLan,
-                        )
-                        if (!snap.exists) return@runCatching
-                        restClient.deleteSession(
-                            serverId = ctx.serverId,
-                            endpoint = ctx.endpoint,
-                            sessionId = sessionId,
-                            profile = profileName,
-                            requestId = UUID.randomUUID().toString().replace("-", ""),
-                            expectedRevision = snap.runtimeRevision,
-                            expectedGeneration = snap.runtimeGeneration,
-                            allowInsecureLan = ctx.allowInsecureLan,
-                        )
-                        Unit
+                    suspend fun attemptFencedDelete(): Result<List<String>> = runCatching {
+                        val snapResult = runCatching {
+                            restClient.getSessionMutationSnapshot(
+                                serverId = ctx.serverId,
+                                endpoint = ctx.endpoint,
+                                sessionId = sessionId,
+                                profile = profileName,
+                                allowInsecureLan = ctx.allowInsecureLan,
+                            )
+                        }
+                        val snap = snapResult.getOrElse { err ->
+                            if (isMissingMutationSnapshotRoute(err)) null else throw err
+                        }
+                        if (snap != null && !snap.exists) {
+                            return@runCatching listOf(sessionId)
+                        }
+                        val deleteResp = try {
+                            restClient.deleteSession(
+                                serverId = ctx.serverId,
+                                endpoint = ctx.endpoint,
+                                sessionId = sessionId,
+                                profile = profileName,
+                                requestId = snap?.let { UUID.randomUUID().toString().replace("-", "") },
+                                expectedRevision = snap?.runtimeRevision,
+                                expectedGeneration = snap?.runtimeGeneration,
+                                allowInsecureLan = ctx.allowInsecureLan,
+                            )
+                        } catch (err: RestApiException) {
+                            // 404 means the session is already absent on the server (idempotent success).
+                            if (err.statusCode == 404) {
+                                return@runCatching listOf(sessionId)
+                            }
+                            throw err
+                        }
+                        deleteResp.deletedIds.ifEmpty { listOf(sessionId) }
                     }
 
                     var result = attemptFencedDelete()
-                    val firstErr = result.exceptionOrNull()
-                    if (firstErr != null && firstErr.message.orEmpty().contains("409")) {
-                        // If the session has an active turn or its revision drifted, interrupt & re-fetch snapshot once.
-                        if (firstErr.message.orEmpty().contains("busy", ignoreCase = true)) {
+                    var retryAttempt = 0
+                    while (result.isFailure && retryAttempt < 2) {
+                        val err = result.exceptionOrNull()
+                        if (err !is RestApiException || err.statusCode != 409) break
+                        retryAttempt++
+                        val body = err.message.orEmpty()
+                        val isBusy = body.contains("busy", ignoreCase = true) ||
+                            body.contains("active_turn", ignoreCase = true)
+                        if (isBusy) {
                             runCatching {
-                                gatewayClient.interruptSession(sessionId = sessionId, profile = profileName)
+                                gatewayClient.interruptSession(
+                                    sessionId = resolveRuntimeSessionId(sessionId),
+                                    profile = profileName,
+                                )
                             }
+                            delay(400L * retryAttempt)
+                        } else {
+                            // revision_conflict / stale_generation — re-fetch snapshot and retry.
+                            delay(150L * retryAttempt)
                         }
-                        delay(350L)
                         result = attemptFencedDelete()
                     }
-                    result.onFailure { err ->
+                    result.onSuccess { ids ->
+                        serverDeletedIds.addAll(ids)
+                    }.onFailure { err ->
                         serverDeleted = false
+                        busyRefusal = err is RestApiException &&
+                            err.statusCode == 409 &&
+                            (err.message.orEmpty().contains("busy", ignoreCase = true) ||
+                                err.message.orEmpty().contains("active_turn", ignoreCase = true))
                         android.util.Log.w("DiaktorSessions", "deleteSession($sessionId) failed: ${err.message}")
-                        refreshRecentSessionsForActiveProfile()
                     }
                 }
             }
+
+            if (serverDeleted) {
+                val graceUntil = System.currentTimeMillis() + 6_000L
+                val allRemoved = (tombstonedIds + serverDeletedIds).filter { it.isNotBlank() }
+                for (removedId in allRemoved) {
+                    pendingDeletedSessions[removedId] = graceUntil
+                    subscribedServerSessions[profileName]?.remove(removedId)
+                    timelineDao.deleteSessionItems(serverId, profileName, removedId)
+                    sessionDao.deleteSession(serverId, profileName, removedId)
+                }
+            } else {
+                // Server refused or failed — lift tombstones immediately and restore real server list.
+                tombstonedIds.forEach { pendingDeletedSessions.remove(it) }
+                refreshRecentSessionsForActiveProfile()
+            }
+
             showTransientChatBanner(
-                if (serverDeleted) "Chat deleted" else "Could not delete chat on server"
+                when {
+                    serverDeleted -> "Chat deleted"
+                    busyRefusal -> "Chat is busy right now — try again in a moment"
+                    else -> "Could not delete chat on server"
+                }
             )
         }
     }
@@ -2034,7 +2284,7 @@ class HermesShellViewModel(
         val state = _uiState.value
         val sid = state.activeSessionId ?: return
         if (state.isCompressing) return
-        if (sid.startsWith("local-") || state.connectionState !is ConnectionState.Connected) {
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || state.connectionState !is ConnectionState.Connected) {
             showTransientChatBanner("Send a message first to compress context")
             return
         }
@@ -2048,6 +2298,7 @@ class HermesShellViewModel(
                     profile = profileName,
                     omitMessages = true,
                 )
+                recordSessionIdAlias(sid, snapshot.sessionId)
                 val payload = buildJsonObject {
                     if (!focusTopic.isNullOrBlank()) put("focus", focusTopic.trim())
                 }
@@ -2069,7 +2320,7 @@ class HermesShellViewModel(
                     if (status.equals("noop", ignoreCase = true)) {
                         showTransientChatBanner("Context is already compact")
                     } else {
-                        hydrateServerSessionHistoryIfConnected(serverId, profileName, snapshot.sessionId)
+                        hydrateServerSessionHistoryIfConnected(serverId, profileName, sid)
                         refreshSessionUsage()
                         showTransientChatBanner("Context compressed")
                     }
@@ -2135,7 +2386,7 @@ class HermesShellViewModel(
             }
             val ctx = activeEndpointContext()
             var detailRecord: com.hermes.android.protocol.model.SessionDetailRecord? = null
-            if (ctx != null && !sid.isNullOrBlank() && !sid.startsWith("local-")) {
+            if (ctx != null && !sid.isNullOrBlank() && !LocalSessionIds.isOfflinePlaceholder(sid)) {
                 detailRecord = runCatching {
                     restClient.getSessionDetail(
                         serverId = ctx.serverId,
@@ -2163,7 +2414,7 @@ class HermesShellViewModel(
                     }
                 }
             }
-            if (!sid.isNullOrBlank() && !sid.startsWith("local-") && _uiState.value.connectionState is ConnectionState.Connected) {
+            if (!sid.isNullOrBlank() && !LocalSessionIds.isOfflinePlaceholder(sid) && _uiState.value.connectionState is ConnectionState.Connected) {
                 fetchServerSessionContextUsage(sessionId = sid, profileName = profileName)
             }
             _uiState.update { cur ->
@@ -2387,17 +2638,18 @@ class HermesShellViewModel(
         sessionId: String,
         profileName: String,
     ) {
-        if (sessionId.startsWith("local-")) return
+        if (LocalSessionIds.isOfflinePlaceholder(sessionId)) return
         if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        val wireSessionId = resolveRuntimeSessionId(sessionId)
         runCatching {
-            gatewayClient.sessionUsage(sessionId = sessionId, profile = profileName)
+            gatewayClient.sessionUsage(sessionId = wireSessionId, profile = profileName)
         }.onSuccess { usageObj ->
             applyUsageObject(usageObj, targetSessionId = sessionId)
         }
         val afterUsage = perSessionUsage[sessionId]?.contextUsedTokens ?: 0L
         if (afterUsage <= 0L) {
             runCatching {
-                gatewayClient.sessionContextBreakdown(sessionId = sessionId, profile = profileName)
+                gatewayClient.sessionContextBreakdown(sessionId = wireSessionId, profile = profileName)
             }.onSuccess { breakdownObj ->
                 applyUsageObject(breakdownObj, targetSessionId = sessionId)
             }
@@ -2405,7 +2657,7 @@ class HermesShellViewModel(
         val afterBreakdown = perSessionUsage[sessionId]?.contextUsedTokens ?: 0L
         if (afterBreakdown <= 0L) {
             runCatching {
-                gatewayClient.sessionStats(sessionId = sessionId, profile = profileName)
+                gatewayClient.sessionStats(sessionId = wireSessionId, profile = profileName)
             }.onSuccess { statsObj ->
                 applyUsageObject(statsObj, targetSessionId = sessionId)
             }
@@ -2417,35 +2669,83 @@ class HermesShellViewModel(
         profileName: String,
         sessionId: String,
     ) {
-        if (sessionId.startsWith("local-")) return
-        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        if (LocalSessionIds.isOfflinePlaceholder(sessionId)) return
         viewModelScope.launch {
+            // 1. Read-only bounded REST transcript (`GET /api/sessions/{id}/messages`) loads older,
+            //    compressed, archived, and large chats immediately without minting a runtime session.
+            var restIngestedCount = 0
+            val ctx = activeEndpointContext()
+            if (ctx != null && ctx.serverId == serverId) {
+                val restResp = runCatching {
+                    restClient.getSessionMessages(
+                        serverId = ctx.serverId,
+                        endpoint = ctx.endpoint,
+                        sessionId = sessionId,
+                        limit = 200,
+                        profile = profileName,
+                        order = "latest",
+                        includeCompacted = true,
+                        inlineImages = true,
+                        allowInsecureLan = ctx.allowInsecureLan,
+                    )
+                }.getOrNull()
+                if (restResp != null && restResp.messages.isNotEmpty()) {
+                    restIngestedCount = coordinator.ingestRestSessionMessages(
+                        serverId = serverId,
+                        profileName = profileName,
+                        sessionId = sessionId,
+                        rawRows = restResp.messages,
+                    )
+                }
+            }
+
+            // 2. When the WS gateway is connected, attach via `session.resume` to capture the
+            //    runtime<->stored session ID mapping, live `running` state, model/usage metadata,
+            //    and (only if REST returned nothing) fallback transcript rows.
+            if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
             val snapshot = runCatching {
                 gatewayClient.resumeSession(
                     sessionId = sessionId,
                     profile = profileName,
-                    omitMessages = false,
+                    omitMessages = restIngestedCount > 0,
                 )
             }.getOrNull() ?: return@launch
+
+            recordSessionIdAlias(sessionId, snapshot.sessionId)
+            if (snapshot.canonicalStoredSessionId != sessionId) {
+                recordSessionIdAlias(snapshot.canonicalStoredSessionId, snapshot.sessionId)
+            }
             subscribedServerSessions
                 .computeIfAbsent(profileName) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
-                .add(snapshot.sessionId)
+                .add(sessionId)
+            sessionProfileIndex[sessionId] = profileName
+
             snapshot.info?.let { info ->
                 val model = (info["model"] as? JsonPrimitive)?.contentOrNull
-                if (!model.isNullOrBlank() && _uiState.value.activeSessionId == snapshot.sessionId) {
+                if (!model.isNullOrBlank() && _uiState.value.activeSessionId == sessionId) {
                     _uiState.update { cur ->
                         cur.copy(activeModelLabel = model)
                     }
                 }
-                applyUsageObject(info, targetSessionId = snapshot.sessionId)
+                applyUsageObject(info, targetSessionId = sessionId)
             }
-            coordinator.ingestSessionSnapshot(
-                serverId = serverId,
-                profileName = profileName,
-                snapshot = snapshot,
-            )
+
+            if (restIngestedCount == 0) {
+                coordinator.ingestSessionSnapshot(
+                    serverId = serverId,
+                    profileName = profileName,
+                    snapshot = snapshot,
+                    targetSessionId = sessionId,
+                )
+            } else {
+                store.setSessionRunning(
+                    SessionKey(serverId, profileName, sessionId),
+                    isRunning = snapshot.running,
+                )
+            }
+
             fetchServerSessionContextUsage(
-                sessionId = snapshot.sessionId,
+                sessionId = sessionId,
                 profileName = profileName,
             )
         }
@@ -2454,10 +2754,13 @@ class HermesShellViewModel(
     fun stopCurrentGeneration() {
         val state = _uiState.value
         val sid = state.activeSessionId ?: return
-        if (sid.startsWith("local-") || state.connectionState !is ConnectionState.Connected) return
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || state.connectionState !is ConnectionState.Connected) return
         viewModelScope.launch {
             runCatching {
-                gatewayClient.interruptSession(sessionId = sid, profile = state.activeProfileName)
+                gatewayClient.interruptSession(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    profile = state.activeProfileName,
+                )
             }
         }
     }
@@ -4597,7 +4900,7 @@ class HermesShellViewModel(
         val sid = cur.activeSessionId ?: return
         viewModelScope.launch {
             outboxMutex.withLock {
-                val targetSid = if (sid.startsWith("local-")) {
+                val targetSid = if (LocalSessionIds.isOfflinePlaceholder(sid)) {
                     runCatching {
                         ensureServerSessionAttached(serverId, profile, sid, item.content.take(48), forceCreateNew = true)
                     }.getOrNull() ?: sid
@@ -4605,7 +4908,7 @@ class HermesShellViewModel(
                     sid
                 }
                 val params = PromptSubmitParams(
-                    sessionId = targetSid,
+                    sessionId = resolveRuntimeSessionId(targetSid),
                     profile = profile,
                     text = item.content,
                     submissionId = subId,
@@ -4790,7 +5093,7 @@ class HermesShellViewModel(
             smartReplyPollJob = null
         } else {
             refreshSmartRepliesPluginStatus()
-            _uiState.value.activeSessionId?.takeIf { !it.startsWith("local-") }?.let { sid ->
+            _uiState.value.activeSessionId?.takeIf { !LocalSessionIds.isOfflinePlaceholder(it) }?.let { sid ->
                 scheduleSmartReplyPoll(sid, afterTurnEnded = false)
             }
         }
@@ -4820,7 +5123,7 @@ class HermesShellViewModel(
     }
 
     private fun dismissSmartReplyOnGateway(sessionId: String) {
-        if (sessionId.startsWith("local-")) return
+        if (LocalSessionIds.isOfflinePlaceholder(sessionId)) return
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
             runCatching {
@@ -4845,7 +5148,7 @@ class HermesShellViewModel(
             }
         }
         val state = _uiState.value
-        if (!state.smartRepliesEnabled || sessionId.startsWith("local-")) return
+        if (!state.smartRepliesEnabled || LocalSessionIds.isOfflinePlaceholder(sessionId)) return
         if (state.connectionState !is ConnectionState.Connected) return
 
         smartReplyPollJob = viewModelScope.launch {
@@ -5156,7 +5459,7 @@ class HermesShellViewModel(
                     continue
                 }
                 store.markOutboundActionInFlight(action.idempotencyKey)
-                val targetSid = if (params.sessionId.startsWith("local-")) {
+                val targetSid = if (LocalSessionIds.isOfflinePlaceholder(params.sessionId)) {
                     val mapKey = action.profileName to params.sessionId
                     resolvedLocalSessions[mapKey] ?: runCatching {
                         ensureServerSessionAttached(
@@ -5206,7 +5509,7 @@ class HermesShellViewModel(
                     )
                 }
 
-                runCatching { gatewayClient.submitPrompt(params.copy(sessionId = targetSid)) }
+                runCatching { gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(targetSid))) }
                     .onSuccess { store.ackOutboundAction(action.idempotencyKey) }
                     .onFailure { err ->
                         val msg = err.message.orEmpty()
@@ -5284,7 +5587,7 @@ class HermesShellViewModel(
                 )
             )
         }
-        val sessionId = "local-${UUID.randomUUID().toString().take(12)}"
+        val sessionId = LocalSessionIds.newOfflineSessionId()
         store.upsertSession(
             SessionEntity(
                 serverId = serverId,

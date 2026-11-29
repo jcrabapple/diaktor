@@ -64,6 +64,7 @@ import com.hermes.android.protocol.model.KanbanTaskMutationResponse
 import com.hermes.android.protocol.model.SessionDeleteResponse
 import com.hermes.android.protocol.model.SessionDetailResponse
 import com.hermes.android.protocol.model.SessionListResponse
+import com.hermes.android.protocol.model.SessionMessagesResponse
 import com.hermes.android.protocol.model.SessionMutationSnapshotResponse
 import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkillContentResponse
@@ -1647,6 +1648,35 @@ class HermesRestClient(
             query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
             allowInsecureLan = allowInsecureLan,
         ) { HermesJson.decodeFromString(SessionDetailResponse.serializer(), it) }
+    }
+
+    suspend fun getSessionMessages(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        sessionId: String,
+        limit: Int = 200,
+        offset: Int = 0,
+        profile: String? = null,
+        order: String = "latest",
+        includeCompacted: Boolean = true,
+        inlineImages: Boolean = true,
+        allowInsecureLan: Boolean = false,
+    ): SessionMessagesResponse {
+        val encoded = encodePathSegment(sessionId, "sessionId")
+        return authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/sessions/$encoded/messages",
+            query = buildList {
+                profile?.takeIf { it.isNotBlank() }?.let { add("profile" to it) }
+                add("limit" to limit.coerceIn(1, 500).toString())
+                if (offset > 0) add("offset" to offset.toString())
+                add("order" to order)
+                if (includeCompacted) add("include_compacted" to "true")
+                if (!inlineImages) add("inline_images" to "false")
+            },
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(SessionMessagesResponse.serializer(), it) }
     }
 
     suspend fun getSessionMutationSnapshot(

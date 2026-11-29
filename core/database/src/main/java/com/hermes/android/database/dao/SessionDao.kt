@@ -33,7 +33,7 @@ interface SessionDao {
         """
         SELECT * FROM sessions
         WHERE serverId = :serverId AND profileName = :profileName AND isHidden = 0
-        ORDER BY isPinned DESC, lastActiveAt DESC
+        ORDER BY isPinned DESC, lastActiveAt DESC, startedAt DESC, sessionId DESC
         """
     )
     fun observeSessions(serverId: String, profileName: String): Flow<List<SessionEntity>>
@@ -42,7 +42,7 @@ interface SessionDao {
         """
         SELECT * FROM sessions
         WHERE serverId = :serverId AND isHidden = 0
-        ORDER BY isPinned DESC, lastActiveAt DESC
+        ORDER BY isPinned DESC, lastActiveAt DESC, startedAt DESC, sessionId DESC
         """
     )
     fun observeAllSessionsForServer(serverId: String): Flow<List<SessionEntity>>
@@ -51,7 +51,7 @@ interface SessionDao {
         """
         SELECT * FROM sessions
         WHERE serverId = :serverId AND profileName = :profileName
-        ORDER BY isPinned DESC, lastActiveAt DESC
+        ORDER BY isPinned DESC, lastActiveAt DESC, startedAt DESC, sessionId DESC
         """
     )
     suspend fun listSessions(serverId: String, profileName: String): List<SessionEntity>
@@ -107,6 +107,7 @@ interface SessionDao {
     /**
      * Monotonically advances `(replayEpoch, lastSeq)` within the same epoch, or switches cleanly
      * onto a new non-null server epoch (`WAVE2_ANDROID_SPEC.md` §4.4).
+     * Does not mutate `lastActiveAt` so cursor bookkeeping never scrambles conversation order.
      */
     @Query(
         """
@@ -116,8 +117,7 @@ interface SessionDao {
                 WHEN replayEpoch IS NULL THEN MAX(lastSeq, :seq)
                 ELSE :seq
             END,
-            replayEpoch = COALESCE(:epoch, replayEpoch),
-            lastActiveAt = MAX(lastActiveAt, :nowMs)
+            replayEpoch = COALESCE(:epoch, replayEpoch)
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
     )
@@ -127,15 +127,13 @@ interface SessionDao {
         sessionId: String,
         epoch: String?,
         seq: Long,
-        nowMs: Long,
     ): Int
 
     @Query(
         """
         UPDATE sessions
         SET lastSeq = 0,
-            replayEpoch = :newEpoch,
-            lastActiveAt = MAX(lastActiveAt, :nowMs)
+            replayEpoch = :newEpoch
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
     )
@@ -144,14 +142,12 @@ interface SessionDao {
         profileName: String,
         sessionId: String,
         newEpoch: String?,
-        nowMs: Long,
     ): Int
 
     @Query(
         """
         UPDATE sessions
-        SET title = :title,
-            lastActiveAt = MAX(lastActiveAt, :nowMs)
+        SET title = :title
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
     )
@@ -160,7 +156,6 @@ interface SessionDao {
         profileName: String,
         sessionId: String,
         title: String,
-        nowMs: Long,
     ): Int
 
     @Query(
@@ -169,7 +164,10 @@ interface SessionDao {
         SET preview = :preview,
             isRunning = COALESCE(:isRunning, isRunning),
             messageCount = :messageCount,
-            lastActiveAt = MAX(lastActiveAt, :nowMs)
+            lastActiveAt = CASE
+                WHEN :nowMs IS NULL THEN lastActiveAt
+                ELSE MAX(lastActiveAt, :nowMs)
+            END
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
     )
@@ -180,14 +178,36 @@ interface SessionDao {
         preview: String,
         isRunning: Boolean?,
         messageCount: Int,
-        nowMs: Long,
+        nowMs: Long?,
     ): Int
 
     @Query(
         """
         UPDATE sessions
-        SET isArchived = :archived,
-            lastActiveAt = MAX(lastActiveAt, :nowMs)
+        SET isRunning = :isRunning
+        WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
+        """
+    )
+    suspend fun updateRunning(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+        isRunning: Boolean,
+    ): Int
+
+    @Query(
+        """
+        UPDATE sessions
+        SET isRunning = 0
+        WHERE serverId = :serverId AND isRunning = 1
+        """
+    )
+    suspend fun clearRunningForServer(serverId: String): Int
+
+    @Query(
+        """
+        UPDATE sessions
+        SET isArchived = :archived
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         """
     )
@@ -196,7 +216,6 @@ interface SessionDao {
         profileName: String,
         sessionId: String,
         archived: Boolean,
-        nowMs: Long,
     ): Int
 
     @Query(
@@ -204,7 +223,21 @@ interface SessionDao {
         DELETE FROM sessions
         WHERE serverId = :serverId
           AND profileName = :profileName
-          AND sessionId LIKE 'local-%'
+          AND lineageRootId = :lineageRootId
+        """
+    )
+    suspend fun deleteSessionsByLineageRoot(
+        serverId: String,
+        profileName: String,
+        lineageRootId: String,
+    ): Int
+
+    @Query(
+        """
+        DELETE FROM sessions
+        WHERE serverId = :serverId
+          AND profileName = :profileName
+          AND (sessionId LIKE 'offline-%' OR (sessionId LIKE 'local-%' AND LENGTH(sessionId) < 22))
           AND messageCount = 0
           AND TRIM(preview) = ''
         """

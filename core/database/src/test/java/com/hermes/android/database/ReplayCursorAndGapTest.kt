@@ -68,12 +68,12 @@ class ReplayCursorAndGapTest {
             assertEquals("epoch-alpha", after15.replayEpoch)
             assertEquals(15L, after15.lastSeq)
 
-            // Out-of-order seq 12 in same epoch is ignored
+            // Out-of-order seq 12 in same epoch is ignored and must not scramble lastActiveAt
             store1.advanceReplayCursor(key, replayEpoch = "epoch-alpha", seq = 12L, nowMs = 400L)
             val afterOutOfOrder = db1.sessionDao().getSession(key.serverId, key.profileName, key.sessionId)!!
             assertEquals("epoch-alpha", afterOutOfOrder.replayEpoch)
             assertEquals(15L, afterOutOfOrder.lastSeq)
-            assertEquals(400L, afterOutOfOrder.lastActiveAt)
+            assertEquals(100L, afterOutOfOrder.lastActiveAt)
 
             // Null-epoch frame with older seq 11 keeps epoch-alpha and stays at 15
             store1.advanceReplayCursor(key, replayEpoch = null, seq = 11L, nowMs = 450L)

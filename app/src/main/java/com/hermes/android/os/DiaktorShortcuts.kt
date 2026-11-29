@@ -30,7 +30,10 @@ object DiaktorShortcuts {
         sessions
             .asSequence()
             .filter { !it.isArchived && !it.isHidden }
-            .filter { it.sessionId.isNotBlank() && !it.sessionId.startsWith("local-") }
+            .filter {
+                it.sessionId.isNotBlank() &&
+                    !com.hermes.android.database.LocalSessionIds.isOfflinePlaceholder(it.sessionId)
+            }
             .sortedByDescending { it.lastActiveAt }
             .distinctBy { it.sessionId }
             .take(maxCount)

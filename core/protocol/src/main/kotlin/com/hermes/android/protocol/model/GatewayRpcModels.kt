@@ -374,6 +374,8 @@ data class SessionResumeParams(
 data class SessionSnapshotResult(
     @SerialName("session_id") val sessionId: String,
     @SerialName("stored_session_id") val storedSessionId: String? = null,
+    @SerialName("session_key") val sessionKey: String? = null,
+    val resumed: String? = null,
     val messages: List<JsonObject> = emptyList(),
     @SerialName("display_messages") val displayMessages: List<JsonObject> = emptyList(),
     val running: Boolean = false,
@@ -382,7 +384,14 @@ data class SessionSnapshotResult(
     val revision: Int? = null,
     @SerialName("execution_generation") val executionGeneration: Int? = null,
     val info: JsonObject? = null,
-)
+) {
+    /** Durable stored conversation ID (distinct from the ephemeral WS runtime `session_id`). */
+    val canonicalStoredSessionId: String
+        get() = sessionKey?.takeIf { it.isNotBlank() }
+            ?: storedSessionId?.takeIf { it.isNotBlank() }
+            ?: resumed?.takeIf { it.isNotBlank() }
+            ?: sessionId
+}
 
 @Serializable
 data class SessionEventsSinceParams(
@@ -451,6 +460,35 @@ data class SessionStatusParams(
 @Serializable
 data class SessionStatusResult(
     val output: String = "",
+)
+
+@Serializable
+data class SessionActiveListParams(
+    @SerialName("current_session_id") val currentSessionId: String? = null,
+)
+
+@Serializable
+data class ActiveLiveSessionItem(
+    val id: String = "",
+    @SerialName("session_key") val sessionKey: String = "",
+    val status: String = "",
+    val title: String = "",
+    val profile: String? = null,
+) {
+    /**
+     * Only active turn execution states mean a turn is actually running; `"idle"` and `"starting"`
+     * (agent loaded/warmed without a turn) must not display as "Running".
+     */
+    val isTurnRunning: Boolean
+        get() = when (status.lowercase()) {
+            "working", "waiting", "streaming", "resuming" -> true
+            else -> false
+        }
+}
+
+@Serializable
+data class SessionActiveListResult(
+    val sessions: List<ActiveLiveSessionItem> = emptyList(),
 )
 
 @Serializable

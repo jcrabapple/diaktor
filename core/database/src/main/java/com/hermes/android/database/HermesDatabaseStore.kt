@@ -180,7 +180,6 @@ class HermesDatabaseStore(
                 sessionId = key.sessionId,
                 epoch = replayEpoch,
                 seq = seq,
-                nowMs = nowMs,
             )
         }
     }
@@ -203,7 +202,6 @@ class HermesDatabaseStore(
                 profileName = key.profileName,
                 sessionId = key.sessionId,
                 newEpoch = newEpoch,
-                nowMs = nowMs,
             )
             if (replacementItems != null) {
                 timelineDao.deleteSessionItems(key.serverId, key.profileName, key.sessionId)
@@ -218,12 +216,17 @@ class HermesDatabaseStore(
      * Non-destructive reconnect hydration (P1-4): reconciles a server transcript snapshot into Room
      * without clearing an active [LiveTimelineOverlay] stream or dropping unacknowledged local
      * `user:sub-*` messages not yet reflected in [replacementItems].
+     *
+     * By default [touchLastActive] is `false` so opening/hydrating an older conversation never
+     * scrambles sidebar recency ordering.
      */
     suspend fun reconcileSessionSnapshot(
         key: SessionKey,
         newEpoch: String?,
         replacementItems: List<TimelineItemEntity>,
         nowMs: Long = System.currentTimeMillis(),
+        isRunning: Boolean? = null,
+        touchLastActive: Boolean = false,
     ) {
         replacementItems.forEach(DatabaseSecretGuard::validateTimelineItem)
         val hasActiveOverlay = overlay.snapshotSession(key)?.hasDraftContent == true
@@ -255,7 +258,6 @@ class HermesDatabaseStore(
                         profileName = key.profileName,
                         sessionId = key.sessionId,
                         newEpoch = newEpoch,
-                        nowMs = nowMs,
                     )
                 }
             }
@@ -267,8 +269,25 @@ class HermesDatabaseStore(
             unackedLocalUsers.forEach { localUser ->
                 timelineDao.upsertDeduped(localUser)
             }
-            refreshSessionSummaryLocked(key, isRunning = null, nowMs = nowMs)
+            refreshSessionSummaryLocked(
+                key = key,
+                isRunning = isRunning,
+                nowMs = if (touchLastActive) nowMs else null,
+            )
         }
+    }
+
+    suspend fun setSessionRunning(key: SessionKey, isRunning: Boolean) {
+        sessionDao.updateRunning(
+            serverId = key.serverId,
+            profileName = key.profileName,
+            sessionId = key.sessionId,
+            isRunning = isRunning,
+        )
+    }
+
+    suspend fun clearRunningSessions(serverId: String) {
+        sessionDao.clearRunningForServer(serverId)
     }
 
     suspend fun commitUserMessage(
@@ -308,7 +327,6 @@ class HermesDatabaseStore(
                     sessionId = key.sessionId,
                     epoch = replayEpoch,
                     seq = seq,
-                    nowMs = nowMs,
                 )
             }
             refreshSessionSummaryLocked(key, isRunning = null, nowMs = nowMs)
@@ -353,7 +371,6 @@ class HermesDatabaseStore(
                     sessionId = key.sessionId,
                     epoch = replayEpoch ?: priorOverlay?.replayEpoch,
                     seq = seq,
-                    nowMs = nowMs,
                 )
             }
             refreshSessionSummaryLocked(key, isRunning = true, nowMs = nowMs)
@@ -463,7 +480,6 @@ class HermesDatabaseStore(
                     sessionId = key.sessionId,
                     epoch = resolvedEpoch,
                     seq = resolvedSeq,
-                    nowMs = nowMs,
                 )
             }
             refreshSessionSummaryLocked(key, isRunning = false, nowMs = nowMs)
@@ -518,7 +534,6 @@ class HermesDatabaseStore(
                     sessionId = key.sessionId,
                     epoch = replayEpoch,
                     seq = seq,
-                    nowMs = nowMs,
                 )
             }
             refreshSessionSummaryLocked(key, isRunning = true, nowMs = nowMs)
@@ -568,7 +583,6 @@ class HermesDatabaseStore(
                     sessionId = key.sessionId,
                     epoch = replayEpoch,
                     seq = seq,
-                    nowMs = nowMs,
                 )
             }
             refreshSessionSummaryLocked(key, isRunning = false, nowMs = nowMs)
@@ -615,7 +629,6 @@ class HermesDatabaseStore(
                         sessionId = key.sessionId,
                         epoch = live.replayEpoch,
                         seq = live.lastSeq,
-                        nowMs = nowMs,
                     )
                 }
                 written += 1
@@ -758,7 +771,7 @@ class HermesDatabaseStore(
     private suspend fun refreshSessionSummaryLocked(
         key: SessionKey,
         isRunning: Boolean?,
-        nowMs: Long,
+        nowMs: Long?,
     ) {
         val items = timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
         val preview = items.lastOrNull { it.role == "assistant" || it.role == "user" }

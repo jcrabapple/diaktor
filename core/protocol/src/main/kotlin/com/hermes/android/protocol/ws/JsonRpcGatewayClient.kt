@@ -32,6 +32,8 @@ import com.hermes.android.protocol.model.PromptResponseResult
 import com.hermes.android.protocol.model.PromptSubmitParams
 import com.hermes.android.protocol.model.PromptSubmitResult
 import com.hermes.android.protocol.model.RawEventEnvelope
+import com.hermes.android.protocol.model.SessionActiveListParams
+import com.hermes.android.protocol.model.SessionActiveListResult
 import com.hermes.android.protocol.model.SessionCreateParams
 import com.hermes.android.protocol.model.SessionEventsSinceParams
 import com.hermes.android.protocol.model.SessionEventsSinceResult
@@ -569,6 +571,14 @@ class JsonRpcGatewayClient(
             SessionStatusParams.serializer(),
             SessionStatusParams(sessionId = sessionId, profile = profile),
             SessionStatusResult.serializer(),
+        )
+
+    suspend fun listActiveSessions(currentSessionId: String? = null): SessionActiveListResult =
+        request(
+            "session.active_list",
+            SessionActiveListParams.serializer(),
+            SessionActiveListParams(currentSessionId = currentSessionId),
+            SessionActiveListResult.serializer(),
         )
 
     suspend fun sessionStats(sessionId: String, profile: String? = null): kotlinx.serialization.json.JsonObject =

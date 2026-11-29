@@ -285,7 +285,8 @@ class HermesApplication : Application() {
             private suspend fun ensureAttachedSession(profile: String, forceCreateNew: Boolean = false): String {
                 if (!forceCreateNew) {
                     val current = activeVoiceSessionId.takeIf {
-                        it.isNotBlank() && it != "live" && !it.startsWith("local-")
+                        it.isNotBlank() && it != "live" &&
+                            !com.hermes.android.database.LocalSessionIds.isOfflinePlaceholder(it)
                     }
                     val cachedForProfile = attachedServerSessions[profile]
                     if (current != null && cachedForProfile == current) {
@@ -553,7 +554,8 @@ class HermesApplication : Application() {
 
             override suspend fun interruptAgentTurn() {
                 val sid = activeVoiceSessionId.takeIf {
-                    it.isNotBlank() && it != "live" && !it.startsWith("local-")
+                    it.isNotBlank() && it != "live" &&
+                        !com.hermes.android.database.LocalSessionIds.isOfflinePlaceholder(it)
                 } ?: return
                 try {
                     gatewayClient.interruptSession(sessionId = sid, profile = activeVoiceProfile)

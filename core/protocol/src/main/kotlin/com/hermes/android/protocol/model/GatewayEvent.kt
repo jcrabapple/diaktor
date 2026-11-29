@@ -237,6 +237,7 @@ sealed interface GatewayEvent {
     data class SessionTitle(override val meta: EventMeta, val payload: SessionTitlePayload) : GatewayEvent
     data class SessionInfo(override val meta: EventMeta, val payload: JsonObject) : GatewayEvent
     data class SessionReclaimed(override val meta: EventMeta, val payload: SessionReclaimedPayload) : GatewayEvent
+    data class SessionsChanged(override val meta: EventMeta, val payload: JsonObject) : GatewayEvent
 
     /**
      * Synthetic client event emitted when `session.events.since` reports `snapshot_required`,
@@ -359,6 +360,7 @@ object GatewayEventDecoder {
                     meta,
                     HermesJson.decodeFromJsonElement(SessionReclaimedPayload.serializer(), p),
                 )
+                "sessions.changed" -> GatewayEvent.SessionsChanged(meta, p)
                 "approval.request" -> GatewayEvent.ApprovalRequest(
                     meta,
                     HermesJson.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), p),

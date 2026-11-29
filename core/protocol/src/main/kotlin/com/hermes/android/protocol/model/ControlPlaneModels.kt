@@ -641,6 +641,14 @@ data class SessionListItem(
     @Serializable(with = LenientBooleanSerializer::class) val hidden: Boolean = false,
     @Serializable(with = LenientBooleanSerializer::class) val unread: Boolean = false,
     @SerialName("_lineage_root_id") val lineageRootId: String? = null,
+    @SerialName("_lineage_ids") val lineageIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class SessionMessagesResponse(
+    @SerialName("session_id") val sessionId: String = "",
+    val profile: String? = null,
+    val messages: List<JsonObject> = emptyList(),
 )
 
 @Serializable

@@ -510,7 +510,10 @@ fun ConsoleHomeScreen(
                         }
 
                         val featuredSession = runningSessions.firstOrNull()
-                            ?: sessions.firstOrNull { !it.isArchived && !it.sessionId.startsWith("local-") }
+                            ?: sessions.firstOrNull {
+                                !it.isArchived &&
+                                    !com.hermes.android.database.LocalSessionIds.isOfflinePlaceholder(it.sessionId)
+                            }
                         val featuredTask = kanban.allTasks.firstOrNull {
                             it.status == "blocked" || it.status == "review" || it.status == "running"
                         }
