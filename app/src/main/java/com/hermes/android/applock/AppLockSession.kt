@@ -75,6 +75,7 @@ class AppLockSession(
 
     fun screenOff() {
         pendingAuth = null
+        errorMessage = null
         policy = policy.screenOff()
     }
 
@@ -97,13 +98,14 @@ class AppLockSession(
         success: Boolean,
         secure: Boolean,
         nowMs: Long,
+        failureMessage: String? = null,
     ) {
         if (pendingAuth != request || request.generation != policy.generation) return
         pendingAuth = null
         deviceSecure = secure
         if (!success || !secure) {
             errorMessage = if (secure) {
-                "Authentication cancelled."
+                failureMessage?.takeIf { it.isNotBlank() } ?: "Authentication cancelled."
             } else {
                 "Device screen lock is not set."
             }

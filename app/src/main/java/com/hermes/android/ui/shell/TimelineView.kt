@@ -472,7 +472,24 @@ fun InstrumentDeckTimeline(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(grouped, key = { it.key }) { row ->
+            items(
+                items = grouped,
+                key = { it.key },
+                contentType = { row ->
+                    when (row) {
+                        is GroupedTimelineRow.ToolBurst -> "tool_burst"
+                        is GroupedTimelineRow.SingleItem -> {
+                            val item = row.item
+                            when {
+                                item.itemKind == "tool_call" || item.role == "tool" -> "tool_call"
+                                item.itemKind == "reasoning" -> "reasoning"
+                                item.role == "user" -> "user"
+                                else -> "assistant"
+                            }
+                        }
+                    }
+                },
+            ) { row ->
                 when (row) {
                     is GroupedTimelineRow.ToolBurst -> {
                         GroupedToolBurstPill(

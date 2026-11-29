@@ -95,6 +95,7 @@ fun ConsoleHomeScreen(
     onNewChat: () -> Unit,
     onBack: () -> Unit,
     selectedVoiceProfileName: String = activeProfileName,
+    lockedProfileName: String? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStartVoice: () -> Unit = {},
     onExpandVoiceStage: () -> Unit = {},
@@ -291,8 +292,13 @@ fun ConsoleHomeScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
+                                val voiceHeroTitle = if (selectedVoiceProfileName.equals("default", ignoreCase = true)) {
+                                    if (isLiveCall) "In Call with Hermes" else "Call Hermes"
+                                } else {
+                                    if (isLiveCall) "In Call with $voiceProfileLabel" else "Call $voiceProfileLabel"
+                                }
                                 Text(
-                                    text = if (isLiveCall) "In Call with Hermes" else "Call Hermes",
+                                    text = voiceHeroTitle,
                                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                     color = cs.onSurface,
                                 )
@@ -313,6 +319,11 @@ fun ConsoleHomeScreen(
 
                             // Wrapping voice profile selector pills (independent of text-chat profile)
                             if (profiles.size > 1 && !isLiveCall) {
+                                Text(
+                                    text = "Voice call profile",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
                                 FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -398,7 +409,11 @@ fun ConsoleHomeScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = "Text chat",
+                                            text = if (selectedVoiceProfileName != activeProfileName) {
+                                                "Text ($activeProfileLabel)"
+                                            } else {
+                                                "Text chat"
+                                            },
                                             style = MaterialTheme.typography.labelLarge,
                                             color = cs.onSurface,
                                             maxLines = 1,
@@ -665,6 +680,10 @@ fun ConsoleHomeScreen(
                                 val avatarColor = HOME_AVATAR_PALETTE[abs(profile.name.hashCode()) % HOME_AVATAR_PALETTE.size]
                                 val working = isProfileWorking(profile)
                                 val needsYou = profile.openRequestCount > 0
+                                val isLockedOut = !lockedProfileName.isNullOrBlank() &&
+                                    !lockedProfileName.equals(profile.name, ignoreCase = true)
+                                val isPinnedLock = !lockedProfileName.isNullOrBlank() &&
+                                    lockedProfileName.equals(profile.name, ignoreCase = true)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -678,7 +697,7 @@ fun ConsoleHomeScreen(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
-                                            .background(avatarColor),
+                                            .background(if (isLockedOut) avatarColor.copy(alpha = 0.4f) else avatarColor),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
@@ -689,14 +708,19 @@ fun ConsoleHomeScreen(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = profile.displayName.ifBlank { profile.name },
+                                            text = if (isPinnedLock) {
+                                                "${profile.displayName.ifBlank { profile.name }} · Locked"
+                                            } else {
+                                                profile.displayName.ifBlank { profile.name }
+                                            },
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = cs.onSurface,
+                                            color = if (isLockedOut) cs.onSurfaceVariant else cs.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = when {
+                                                isLockedOut -> "Profile locked to $lockedProfileName"
                                                 needsYou -> "● ${profile.openRequestCount} needs approval"
                                                 working -> "● Working"
                                                 !profile.model.isNullOrBlank() -> profile.model!!.substringAfterLast('/')
@@ -704,6 +728,7 @@ fun ConsoleHomeScreen(
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = when {
+                                                isLockedOut -> cs.onSurfaceVariant
                                                 needsYou -> hermesColors.warn
                                                 working -> cs.primary
                                                 else -> cs.onSurfaceVariant

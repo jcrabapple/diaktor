@@ -286,9 +286,17 @@ class ComposerDictationController(
                 heardSpeechOnRecognizer = true
             }
 
+            private var lastRmsUpdateMs = 0L
+            private var lastRmsLevel = -1f
+
             override fun onRmsChanged(rmsdB: Float) {
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                _state.update { it.copy(audioLevel = normalized) }
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastRmsUpdateMs >= 50L && kotlin.math.abs(normalized - lastRmsLevel) >= 0.03f) {
+                    lastRmsUpdateMs = nowMs
+                    lastRmsLevel = normalized
+                    _state.update { it.copy(audioLevel = normalized) }
+                }
             }
 
             override fun onBufferReceived(buffer: ByteArray?) = Unit

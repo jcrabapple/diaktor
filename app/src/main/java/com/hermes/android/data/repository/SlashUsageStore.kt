@@ -5,6 +5,7 @@ import com.hermes.android.protocol.model.CompletionItem
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,8 +16,9 @@ import kotlinx.serialization.json.Json
  */
 class SlashUsageStore private constructor(
     private val storeFile: File,
+    private val asyncPersist: Boolean = false,
 ) {
-    constructor(context: Context) : this(File(context.filesDir, FILE_NAME))
+    constructor(context: Context) : this(File(context.filesDir, FILE_NAME), asyncPersist = true)
 
     private val lock = Any()
     private val counts = ConcurrentHashMap<String, Int>()
@@ -33,9 +35,14 @@ class SlashUsageStore private constructor(
 
     fun recordUse(rawCommand: String) {
         val key = normalizeCommand(rawCommand) ?: return
-        synchronized(lock) {
+        val snapshot = synchronized(lock) {
             counts[key] = (counts[key] ?: 0) + 1
-            persistLocked()
+            HashMap(counts)
+        }
+        if (asyncPersist) {
+            runCatching { ioExecutor.execute { persistSnapshot(snapshot) } }
+        } else {
+            persistSnapshot(snapshot)
         }
     }
 
@@ -60,23 +67,28 @@ class SlashUsageStore private constructor(
         }
     }
 
-    private fun persistLocked() {
-        runCatching {
-            storeFile.parentFile?.mkdirs()
-            val encoded = json.encodeToString(Payload(counts = HashMap(counts)))
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            tmp.writeText(encoded)
-            if (!tmp.renameTo(storeFile)) {
-                tmp.copyTo(storeFile, overwrite = true)
-                tmp.delete()
+    private fun persistSnapshot(snapshot: Map<String, Int>) {
+        synchronized(lock) {
+            runCatching {
+                storeFile.parentFile?.mkdirs()
+                val encoded = json.encodeToString(Payload(counts = snapshot))
+                val tmp = File(storeFile.parentFile, "${storeFile.name}.${System.nanoTime()}.tmp")
+                tmp.writeText(encoded)
+                if (!tmp.renameTo(storeFile)) {
+                    tmp.copyTo(storeFile, overwrite = true)
+                    tmp.delete()
+                }
             }
         }
     }
 
     companion object {
         private const val FILE_NAME = "diaktor_slash_usage.json"
+        private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "diaktor-slash-io").apply { isDaemon = true }
+        }
 
-        internal fun forFile(file: File): SlashUsageStore = SlashUsageStore(file)
+        internal fun forFile(file: File): SlashUsageStore = SlashUsageStore(file, asyncPersist = false)
 
         fun normalizeCommand(raw: String): String? {
             val token = raw.trim().substringBefore(' ').lowercase(Locale.ROOT)

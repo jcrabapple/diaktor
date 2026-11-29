@@ -169,7 +169,14 @@ class AppLockController(
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    complete(request, false)
+                    val userCancelled = errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                    val msg = if (userCancelled) {
+                        "Authentication cancelled."
+                    } else {
+                        errString.toString().trim().ifBlank { "Authentication failed." }
+                    }
+                    complete(request, false, msg)
                 }
             },
         )
@@ -178,12 +185,14 @@ class AppLockController(
     private fun complete(
         request: AppLockAuthRequest,
         success: Boolean,
+        failureMessage: String? = null,
     ) {
         session.completeAuthentication(
             request = request,
             success = success,
             secure = isDeviceSecure(),
             nowMs = SystemClock.elapsedRealtime(),
+            failureMessage = failureMessage,
         )
         if (biometricRequest == request) {
             biometricRequest = null

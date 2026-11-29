@@ -269,9 +269,13 @@ fun MarkdownContent(
     val matchBg = if (isActiveSearchMatch) cs.primary else cs.primary.copy(alpha = 0.28f)
     val matchFg = if (isActiveSearchMatch) cs.onPrimary else textColor
 
-    fun styledInline(raw: String): AnnotatedString {
+    val inlineCache = remember(text, inlineCodeBg, inlineCodeFg, linkColor, searchHighlightQuery, isActiveSearchMatch) {
+        HashMap<String, AnnotatedString>()
+    }
+
+    fun styledInline(raw: String): AnnotatedString = inlineCache.getOrPut(raw) {
         val base = buildInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
-        return if (searchHighlightQuery.isBlank()) {
+        if (searchHighlightQuery.isBlank()) {
             base
         } else {
             ChatSearchEngine.applyHighlight(base, searchHighlightQuery, matchBg, matchFg)
@@ -578,22 +582,32 @@ private fun MarkdownTableCard(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
         ) {
+            val styledHeaders = remember(headers, inlineCodeBg, inlineCodeFg, linkColor) {
+                headers.map { buildInlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor) }
+            }
+            val styledRows = remember(rows, headers.size, inlineCodeBg, inlineCodeFg, linkColor) {
+                rows.map { row ->
+                    List(headers.size) { colIdx ->
+                        buildInlineMarkdown(row.getOrElse(colIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor)
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .background(cs.surfaceContainer)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                headers.forEachIndexed { colIdx, h ->
+                styledHeaders.forEachIndexed { colIdx, h ->
                     Text(
-                        text = buildInlineMarkdown(h, inlineCodeBg, inlineCodeFg, linkColor),
+                        text = h,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = cs.onSurface,
                         modifier = Modifier.width(colWidths[colIdx]),
                     )
                 }
             }
-            rows.forEachIndexed { rowIdx, row ->
+            styledRows.forEachIndexed { rowIdx, row ->
                 HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                 Row(
                     modifier = Modifier
@@ -605,9 +619,8 @@ private fun MarkdownTableCard(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     for (colIdx in headers.indices) {
-                        val cell = row.getOrElse(colIdx) { "" }
                         Text(
-                            text = buildInlineMarkdown(cell, inlineCodeBg, inlineCodeFg, linkColor),
+                            text = row[colIdx],
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurface,
                             modifier = Modifier.width(colWidths[colIdx]),

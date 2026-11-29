@@ -33,7 +33,10 @@ import okhttp3.OkHttpClient
  */
 object HermesOkHttpFactory {
 
-    internal val defaultHostnameVerifier: HostnameVerifier = OkHttpClient().hostnameVerifier
+    private val sharedBaseClient: OkHttpClient by lazy { OkHttpClient() }
+
+    internal val defaultHostnameVerifier: HostnameVerifier
+        get() = sharedBaseClient.hostnameVerifier
 
     fun create(
         endpoint: EndpointDescriptor? = null,
@@ -61,7 +64,7 @@ object HermesOkHttpFactory {
         writeTimeoutMs: Long = 30_000L,
         systemTrustManager: X509TrustManager? = null,
     ): OkHttpClient {
-        val builder = OkHttpClient.Builder()
+        val builder = sharedBaseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)

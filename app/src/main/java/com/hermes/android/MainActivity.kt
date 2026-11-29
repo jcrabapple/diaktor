@@ -379,7 +379,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectProfileOnHome = shellViewModel::selectProfileOnHome,
                     onCallBot = { profile ->
-                        shellViewModel.selectProfileOnHome(profile)
                         requestAndStartVoice(
                             profileName = profile.name,
                             displayName = profile.displayName.ifBlank { profile.name },
@@ -620,6 +619,7 @@ class MainActivity : ComponentActivity() {
             runCatching { app.databaseStore.onLifecyclePause() }
         }
         if (::shellViewModel.isInitialized) {
+            shellViewModel.onAppBackgrounded()
             val st = shellViewModel.uiState.value
             if (!st.voiceState.isActive && (st.isGenerating || st.pendingLaneARequests.isNotEmpty())) {
                 val summary = if (st.pendingLaneARequests.isNotEmpty()) {

@@ -80,8 +80,18 @@ import kotlinx.coroutines.withContext
 object HostMediaCache {
     private const val DISK_CACHE_DIR = "host_media"
     private const val DISK_TTL_MS = 24L * 60L * 60L * 1000L
+    private const val PRUNE_INTERVAL_MS = 10L * 60L * 1000L
 
-    private val bitmapCache = object : LruCache<String, ImageBitmap>(24) {}
+    @Volatile
+    private var lastPruneMs: Long = 0L
+
+    private val maxCacheKb: Int =
+        ((Runtime.getRuntime().maxMemory() / 1024L) / 8L).toInt().coerceIn(4 * 1024, 32 * 1024)
+
+    private val bitmapCache = object : LruCache<String, ImageBitmap>(maxCacheKb) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+    }
 
     fun getBitmap(path: String): ImageBitmap? = bitmapCache.get(path)
 
@@ -89,15 +99,19 @@ object HostMediaCache {
         bitmapCache.put(path, bmp)
     }
 
+    fun evictBitmaps() {
+        bitmapCache.evictAll()
+    }
+
     fun cacheFileFor(context: Context, path: String, displayName: String): File {
         val dir = File(context.cacheDir, DISK_CACHE_DIR).apply { mkdirs() }
-        pruneStale(dir)
+        pruneStaleIfDue(dir)
         val hash = sha256Prefix(path)
         val safeName = SharePayloadExtractor.sanitizeFileName(displayName, "attachment")
         return File(dir, "$hash-$safeName")
     }
 
-    fun decodeDownsampled(bytes: ByteArray, maxDimPx: Int = 1440): ImageBitmap? = runCatching {
+    fun decodeDownsampled(bytes: ByteArray, maxDimPx: Int = 768): ImageBitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val w = bounds.outWidth
@@ -112,6 +126,25 @@ object HostMediaCache {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    }.getOrNull()
+
+    fun decodeDownsampledFile(file: File, maxDimPx: Int = 768): ImageBitmap? = runCatching {
+        if (!file.isFile || file.length() <= 0L) return null
+        val path = file.absolutePath
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        var sample = 1
+        while ((w / sample) > maxDimPx || (h / sample) > maxDimPx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
     }.getOrNull()
 
     fun shareCachedFile(context: Context, file: File, mimeType: String, chooserTitle: String) {
@@ -141,8 +174,10 @@ object HostMediaCache {
         }
     }
 
-    private fun pruneStale(dir: File) {
+    private fun pruneStaleIfDue(dir: File) {
         val now = System.currentTimeMillis()
+        if (now - lastPruneMs < PRUNE_INTERVAL_MS) return
+        lastPruneMs = now
         dir.listFiles()?.forEach { f ->
             if (f.isFile && (now - f.lastModified()) > DISK_TTL_MS) {
                 runCatching { f.delete() }
@@ -213,20 +248,20 @@ private fun InlineHostImageCard(
 
     LaunchedEffect(directive.path, retryNonce, onDownloadHostMedia) {
         if (onDownloadHostMedia == null) return@LaunchedEffect
-        val targetFile = HostMediaCache.cacheFileFor(context, directive.path, directive.displayName)
-        if (bitmap != null && targetFile.isFile) {
+        val (targetFile, existsOnDisk) = withContext(Dispatchers.IO) {
+            val f = HostMediaCache.cacheFileFor(context, directive.path, directive.displayName)
+            f to (f.isFile && f.length() > 0L)
+        }
+        if (bitmap != null && existsOnDisk) {
             cachedFile = targetFile
             loading = false
             return@LaunchedEffect
         }
         loading = true
         errorMsg = null
-        // Check local disk cache first before hitting the gateway.
-        val diskBytes = withContext(Dispatchers.IO) {
-            if (targetFile.isFile && targetFile.length() > 0L) runCatching { targetFile.readBytes() }.getOrNull() else null
-        }
-        if (diskBytes != null) {
-            val decoded = withContext(Dispatchers.Default) { HostMediaCache.decodeDownsampled(diskBytes) }
+        // Check local disk cache directly via decodeFile (avoids full encoded byte-array copy in RAM).
+        if (existsOnDisk) {
+            val decoded = withContext(Dispatchers.IO) { HostMediaCache.decodeDownsampledFile(targetFile) }
             if (decoded != null) {
                 HostMediaCache.putBitmap(directive.path, decoded)
                 bitmap = decoded

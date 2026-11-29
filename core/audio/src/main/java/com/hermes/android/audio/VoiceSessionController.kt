@@ -206,13 +206,22 @@ class VoiceSessionController(
     }
 
     private fun startCaptureLoop(runScope: CoroutineScope) {
+        var lastInputRmsPushMs = 0L
+        var lastInputRmsValue = -1f
         capture.start(runScope) { pcmBytes, rms ->
             val busyChained = chainedModeActive.get() && chainedTurnBusy.get()
             val pttSilent = chainedModeActive.get() &&
                 preferredInputMode == VoiceInputMode.PUSH_TO_TALK &&
                 !pushToTalkActive.get()
-            _state.update {
-                it.copy(inputRms = if (it.isMuted || busyChained || pttSilent) 0f else rms)
+            val effectiveRms = if (_state.value.isMuted || busyChained || pttSilent) 0f else rms
+            val nowMs = System.currentTimeMillis()
+            val zeroTransition = (effectiveRms == 0f) != (lastInputRmsValue == 0f)
+            if (zeroTransition || (nowMs - lastInputRmsPushMs >= 50L && kotlin.math.abs(effectiveRms - lastInputRmsValue) >= 0.02f)) {
+                lastInputRmsPushMs = nowMs
+                lastInputRmsValue = effectiveRms
+                _state.update {
+                    it.copy(inputRms = if (it.isMuted || busyChained || pttSilent) 0f else rms)
+                }
             }
             if (pcmBytes.isEmpty() || capture.isMuted) return@start
             if (chainedModeActive.get()) {

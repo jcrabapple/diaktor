@@ -60,14 +60,31 @@ class LiveTimelineOverlay {
         val utf16Offset: Int,
     )
 
-    private data class InternalSessionBuffer(
-        val overlay: LiveStreamOverlay,
-        val rawAccumulatedText: String = "",
-        val rawReasoningText: String = "",
-        val rawThinkingText: String = "",
-        val seenChunks: Set<DeltaChunkKey> = emptySet(),
-        val segmentLengths: Map<Int, Int> = emptyMap(),
-    )
+    private class InternalSessionBuffer(
+        var overlay: LiveStreamOverlay,
+        val rawAccumulated: StringBuilder = StringBuilder(),
+        val redactedAccumulated: StringBuilder = StringBuilder(),
+        val rawReasoning: StringBuilder = StringBuilder(),
+        val rawThinking: StringBuilder = StringBuilder(),
+        val seenChunks: HashSet<DeltaChunkKey> = HashSet(),
+        val segmentLengths: HashMap<Int, Int> = HashMap(),
+    ) {
+        val rawAccumulatedText: String get() = rawAccumulated.toString()
+        val rawReasoningText: String get() = rawReasoning.toString()
+        val rawThinkingText: String get() = rawThinking.toString()
+    }
+
+    private fun appendRedactedWindow(
+        redactedBuf: StringBuilder,
+        toAppend: String,
+    ): String {
+        if (toAppend.isEmpty()) return redactedBuf.toString()
+        val windowStart = (redactedBuf.length - REDACT_OVERLAP_WINDOW).coerceAtLeast(0)
+        val tail = redactedBuf.substring(windowStart) + toAppend
+        val redactedTail = DatabaseSecretGuard.redactSecrets(tail)
+        redactedBuf.replace(windowStart, redactedBuf.length, redactedTail)
+        return redactedBuf.toString()
+    }
 
     private val lock = Any()
     private val buffers = LinkedHashMap<SessionKey, InternalSessionBuffer>()
@@ -96,56 +113,46 @@ class LiveTimelineOverlay {
         val existing = buffers[key]
         val isNewTurn = existing == null || (turnId != null && existing.overlay.turnId != null && existing.overlay.turnId != turnId)
         val rawInitial = initialText.orEmpty()
-        val nextRawAcc = if (isNewTurn) {
-            rawInitial
+        val redactedAcc = DatabaseSecretGuard.redactSecrets(rawInitial)
+        val buf = if (isNewTurn) {
+            InternalSessionBuffer(
+                overlay = LiveStreamOverlay(
+                    turnId = turnId,
+                    segment = 0,
+                    utf16Offset = rawInitial.length,
+                    accumulatedText = redactedAcc,
+                    displayKind = displayKind,
+                    inFlightTools = existing?.overlay?.inFlightTools.orEmpty(),
+                    lastSeq = maxNullableSeq(existing?.overlay?.lastSeq, seq),
+                    replayEpoch = replayEpoch ?: existing?.overlay?.replayEpoch,
+                    startedAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                ),
+            ).apply {
+                rawAccumulated.append(rawInitial)
+                redactedAccumulated.append(redactedAcc)
+                if (rawInitial.isNotEmpty()) segmentLengths[0] = rawInitial.length
+            }
         } else {
-            if (existing!!.rawAccumulatedText.isEmpty()) rawInitial else existing.rawAccumulatedText
-        }
-        val nextRawReason = if (isNewTurn) "" else existing!!.rawReasoningText
-        val nextRawThink = if (isNewTurn) "" else existing!!.rawThinkingText
-        val redactedAcc = DatabaseSecretGuard.redactSecrets(nextRawAcc)
-        val nextOverlay = if (isNewTurn) {
-            LiveStreamOverlay(
-                turnId = turnId,
-                segment = 0,
-                utf16Offset = rawInitial.length,
-                accumulatedText = redactedAcc,
-                displayKind = displayKind,
-                inFlightTools = existing?.overlay?.inFlightTools.orEmpty(),
-                lastSeq = maxNullableSeq(existing?.overlay?.lastSeq, seq),
-                replayEpoch = replayEpoch ?: existing?.overlay?.replayEpoch,
-                startedAtMs = nowMs,
-                updatedAtMs = nowMs,
-            )
-        } else {
-            val prev = existing!!.overlay
-            prev.copy(
+            val existingBuf = existing!!
+            if (existingBuf.rawAccumulated.isEmpty() && rawInitial.isNotEmpty()) {
+                existingBuf.rawAccumulated.append(rawInitial)
+                existingBuf.redactedAccumulated.append(redactedAcc)
+                existingBuf.segmentLengths[0] = rawInitial.length
+            }
+            val prev = existingBuf.overlay
+            existingBuf.overlay = prev.copy(
                 turnId = turnId ?: prev.turnId,
                 displayKind = displayKind ?: prev.displayKind,
-                accumulatedText = redactedAcc,
-                utf16Offset = if (existing.rawAccumulatedText.isEmpty()) rawInitial.length else prev.utf16Offset,
+                accumulatedText = existingBuf.redactedAccumulated.toString(),
+                utf16Offset = if (prev.utf16Offset == 0) rawInitial.length else prev.utf16Offset,
                 lastSeq = maxNullableSeq(prev.lastSeq, seq),
                 replayEpoch = replayEpoch ?: prev.replayEpoch,
                 updatedAtMs = nowMs,
             )
+            existingBuf
         }
-        val nextLengths = if (isNewTurn && rawInitial.isNotEmpty()) {
-            mapOf(0 to rawInitial.length)
-        } else if (isNewTurn) {
-            emptyMap()
-        } else if (existing!!.rawAccumulatedText.isEmpty() && rawInitial.isNotEmpty()) {
-            existing.segmentLengths + (0 to rawInitial.length)
-        } else {
-            existing.segmentLengths
-        }
-        buffers[key] = InternalSessionBuffer(
-            overlay = nextOverlay,
-            rawAccumulatedText = nextRawAcc,
-            rawReasoningText = nextRawReason,
-            rawThinkingText = nextRawThink,
-            seenChunks = if (isNewTurn) emptySet() else existing!!.seenChunks,
-            segmentLengths = nextLengths,
-        )
+        buffers[key] = buf
         publishLocked()
     }
 
@@ -168,77 +175,63 @@ class LiveTimelineOverlay {
             currentEntry.overlay.turnId != null &&
             currentEntry.overlay.turnId != turnId
 
-        val baseOverlay = if (currentEntry == null || resetForNewTurn) {
-            LiveStreamOverlay(
-                turnId = turnId,
-                inFlightTools = currentEntry?.overlay?.inFlightTools.orEmpty(),
-                startedAtMs = nowMs,
-                updatedAtMs = nowMs,
-            )
+        val buf = if (currentEntry == null || resetForNewTurn) {
+            InternalSessionBuffer(
+                overlay = LiveStreamOverlay(
+                    turnId = turnId,
+                    inFlightTools = currentEntry?.overlay?.inFlightTools.orEmpty(),
+                    startedAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                )
+            ).also { buffers[key] = it }
         } else {
-            currentEntry.overlay
+            currentEntry
         }
-        val baseRawAcc = if (currentEntry == null || resetForNewTurn) "" else currentEntry.rawAccumulatedText
-        val baseRawReason = if (currentEntry == null || resetForNewTurn) "" else currentEntry.rawReasoningText
-        val baseRawThink = if (currentEntry == null || resetForNewTurn) "" else currentEntry.rawThinkingText
-        val baseSeen = if (currentEntry == null || resetForNewTurn) emptySet() else currentEntry.seenChunks
-        val baseLengths = if (currentEntry == null || resetForNewTurn) emptyMap() else currentEntry.segmentLengths
-
+        val baseOverlay = buf.overlay
         val resolvedTurnId = turnId ?: baseOverlay.turnId
         val resolvedSegment = segment ?: baseOverlay.segment
 
-        // Compute UTF-16 dedup/overlap strictly on raw (unredacted) text so redaction length changes
-        // never shift offsets, then redact the full accumulated buffer so secrets split across
-        // adjacent deltas are always caught before exposure or persistence (P1-9).
+        // Compute UTF-16 dedup/overlap strictly on raw (unredacted) lengths so redaction length
+        // changes never shift offsets, then redact using a trailing overlap window (`PERF-H1`) so
+        // secrets split across adjacent deltas are caught in O(1) amortized time per delta.
         var toAppend = deltaText
-        var nextSeen = baseSeen
-        var nextLengths = baseLengths
-        var nextOffset = baseOverlay.utf16Offset
-
+        val nextOffset: Int
         if (utf16Offset != null) {
             val chunkKey = DeltaChunkKey(
                 turnId = resolvedTurnId,
                 segment = resolvedSegment,
                 utf16Offset = utf16Offset,
             )
-            if (chunkKey in baseSeen) {
+            if (!buf.seenChunks.add(chunkKey)) {
                 return@synchronized
             }
-            val currentSegLen = baseLengths[resolvedSegment] ?: 0
+            val currentSegLen = buf.segmentLengths[resolvedSegment] ?: 0
             toAppend = when {
                 utf16Offset + deltaText.length <= currentSegLen -> ""
                 utf16Offset < currentSegLen -> deltaText.substring(currentSegLen - utf16Offset)
                 else -> deltaText
             }
             val updatedSegLen = maxOf(currentSegLen, utf16Offset + deltaText.length)
-            nextSeen = baseSeen + chunkKey
-            nextLengths = baseLengths + (resolvedSegment to updatedSegLen)
+            buf.segmentLengths[resolvedSegment] = updatedSegLen
             nextOffset = updatedSegLen
         } else {
-            val updatedSegLen = (baseLengths[resolvedSegment] ?: baseRawAcc.length) + toAppend.length
-            nextLengths = baseLengths + (resolvedSegment to updatedSegLen)
+            val updatedSegLen = (buf.segmentLengths[resolvedSegment] ?: buf.rawAccumulated.length) + toAppend.length
+            buf.segmentLengths[resolvedSegment] = updatedSegLen
             nextOffset = updatedSegLen
         }
 
-        val nextRawAcc = baseRawAcc + toAppend
-        val updatedOverlay = baseOverlay.copy(
+        buf.rawAccumulated.append(toAppend)
+        val redactedAcc = appendRedactedWindow(buf.redactedAccumulated, toAppend)
+        buf.overlay = baseOverlay.copy(
             turnId = resolvedTurnId,
             segment = resolvedSegment,
             utf16Offset = nextOffset,
-            accumulatedText = DatabaseSecretGuard.redactSecrets(nextRawAcc),
+            accumulatedText = redactedAcc,
             renderedText = sanitizedRendered ?: baseOverlay.renderedText,
             lastSeq = maxNullableSeq(baseOverlay.lastSeq, seq),
             replayEpoch = replayEpoch ?: baseOverlay.replayEpoch,
             startedAtMs = if (baseOverlay.startedAtMs == 0L) nowMs else baseOverlay.startedAtMs,
             updatedAtMs = nowMs,
-        )
-        buffers[key] = InternalSessionBuffer(
-            overlay = updatedOverlay,
-            rawAccumulatedText = nextRawAcc,
-            rawReasoningText = baseRawReason,
-            rawThinkingText = baseRawThink,
-            seenChunks = nextSeen,
-            segmentLengths = nextLengths,
         )
         publishLocked()
     }
@@ -250,23 +243,17 @@ class LiveTimelineOverlay {
         replayEpoch: String? = null,
         nowMs: Long = System.currentTimeMillis(),
     ) = synchronized(lock) {
-        val entry = buffers[key]
-        val base = entry?.overlay ?: LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs)
-        val nextRawReason = (entry?.rawReasoningText.orEmpty()) + deltaText
-        val updated = base.copy(
-            reasoningText = DatabaseSecretGuard.redactSecrets(nextRawReason),
+        val buf = buffers.getOrPut(key) {
+            InternalSessionBuffer(overlay = LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs))
+        }
+        buf.rawReasoning.append(deltaText)
+        val base = buf.overlay
+        buf.overlay = base.copy(
+            reasoningText = DatabaseSecretGuard.redactSecrets(buf.rawReasoning.toString()),
             lastSeq = maxNullableSeq(base.lastSeq, seq),
             replayEpoch = replayEpoch ?: base.replayEpoch,
             startedAtMs = if (base.startedAtMs == 0L) nowMs else base.startedAtMs,
             updatedAtMs = nowMs,
-        )
-        buffers[key] = InternalSessionBuffer(
-            overlay = updated,
-            rawAccumulatedText = entry?.rawAccumulatedText.orEmpty(),
-            rawReasoningText = nextRawReason,
-            rawThinkingText = entry?.rawThinkingText.orEmpty(),
-            seenChunks = entry?.seenChunks.orEmpty(),
-            segmentLengths = entry?.segmentLengths.orEmpty(),
         )
         publishLocked()
     }
@@ -278,23 +265,17 @@ class LiveTimelineOverlay {
         replayEpoch: String? = null,
         nowMs: Long = System.currentTimeMillis(),
     ) = synchronized(lock) {
-        val entry = buffers[key]
-        val base = entry?.overlay ?: LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs)
-        val nextRawThink = (entry?.rawThinkingText.orEmpty()) + deltaText
-        val updated = base.copy(
-            thinkingText = DatabaseSecretGuard.redactSecrets(nextRawThink),
+        val buf = buffers.getOrPut(key) {
+            InternalSessionBuffer(overlay = LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs))
+        }
+        buf.rawThinking.append(deltaText)
+        val base = buf.overlay
+        buf.overlay = base.copy(
+            thinkingText = DatabaseSecretGuard.redactSecrets(buf.rawThinking.toString()),
             lastSeq = maxNullableSeq(base.lastSeq, seq),
             replayEpoch = replayEpoch ?: base.replayEpoch,
             startedAtMs = if (base.startedAtMs == 0L) nowMs else base.startedAtMs,
             updatedAtMs = nowMs,
-        )
-        buffers[key] = InternalSessionBuffer(
-            overlay = updated,
-            rawAccumulatedText = entry?.rawAccumulatedText.orEmpty(),
-            rawReasoningText = entry?.rawReasoningText.orEmpty(),
-            rawThinkingText = nextRawThink,
-            seenChunks = entry?.seenChunks.orEmpty(),
-            segmentLengths = entry?.segmentLengths.orEmpty(),
         )
         publishLocked()
     }
@@ -309,8 +290,10 @@ class LiveTimelineOverlay {
         replayEpoch: String? = null,
         nowMs: Long = System.currentTimeMillis(),
     ) = synchronized(lock) {
-        val entry = buffers[key]
-        val base = entry?.overlay ?: LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs)
+        val buf = buffers.getOrPut(key) {
+            InternalSessionBuffer(overlay = LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs))
+        }
+        val base = buf.overlay
         val toolState = InFlightToolState(
             toolId = toolId,
             name = name,
@@ -319,20 +302,12 @@ class LiveTimelineOverlay {
             startedAtMs = nowMs,
             updatedAtMs = nowMs,
         )
-        val updated = base.copy(
+        buf.overlay = base.copy(
             inFlightTools = base.inFlightTools + (toolId to toolState),
             lastSeq = maxNullableSeq(base.lastSeq, seq),
             replayEpoch = replayEpoch ?: base.replayEpoch,
             startedAtMs = if (base.startedAtMs == 0L) nowMs else base.startedAtMs,
             updatedAtMs = nowMs,
-        )
-        buffers[key] = InternalSessionBuffer(
-            overlay = updated,
-            rawAccumulatedText = entry?.rawAccumulatedText.orEmpty(),
-            rawReasoningText = entry?.rawReasoningText.orEmpty(),
-            rawThinkingText = entry?.rawThinkingText.orEmpty(),
-            seenChunks = entry?.seenChunks.orEmpty(),
-            segmentLengths = entry?.segmentLengths.orEmpty(),
         )
         publishLocked()
     }
@@ -349,8 +324,10 @@ class LiveTimelineOverlay {
         replayEpoch: String? = null,
         nowMs: Long = System.currentTimeMillis(),
     ) = synchronized(lock) {
-        val entry = buffers[key]
-        val base = entry?.overlay ?: LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs)
+        val buf = buffers.getOrPut(key) {
+            InternalSessionBuffer(overlay = LiveStreamOverlay(startedAtMs = nowMs, updatedAtMs = nowMs))
+        }
+        val base = buf.overlay
         val existingTool = base.inFlightTools[toolId]
         val updatedTool = InFlightToolState(
             toolId = toolId,
@@ -364,20 +341,12 @@ class LiveTimelineOverlay {
             startedAtMs = existingTool?.startedAtMs ?: nowMs,
             updatedAtMs = nowMs,
         )
-        val updated = base.copy(
+        buf.overlay = base.copy(
             inFlightTools = base.inFlightTools + (toolId to updatedTool),
             lastSeq = maxNullableSeq(base.lastSeq, seq),
             replayEpoch = replayEpoch ?: base.replayEpoch,
             startedAtMs = if (base.startedAtMs == 0L) nowMs else base.startedAtMs,
             updatedAtMs = nowMs,
-        )
-        buffers[key] = InternalSessionBuffer(
-            overlay = updated,
-            rawAccumulatedText = entry?.rawAccumulatedText.orEmpty(),
-            rawReasoningText = entry?.rawReasoningText.orEmpty(),
-            rawThinkingText = entry?.rawThinkingText.orEmpty(),
-            seenChunks = entry?.seenChunks.orEmpty(),
-            segmentLengths = entry?.segmentLengths.orEmpty(),
         )
         publishLocked()
     }
@@ -390,7 +359,7 @@ class LiveTimelineOverlay {
         if (!nextOverlay.hasDraftContent) {
             buffers.remove(key)
         } else {
-            buffers[key] = entry.copy(overlay = nextOverlay)
+            entry.overlay = nextOverlay
         }
         publishLocked()
         tool
@@ -407,10 +376,9 @@ class LiveTimelineOverlay {
         if (!nextOverlay.hasDraftContent) {
             buffers.remove(key)
         } else {
-            buffers[key] = entry.copy(
-                overlay = nextOverlay,
-                rawAccumulatedText = "",
-            )
+            entry.overlay = nextOverlay
+            entry.rawAccumulated.setLength(0)
+            entry.redactedAccumulated.setLength(0)
         }
         publishLocked()
         prior
@@ -461,5 +429,9 @@ class LiveTimelineOverlay {
         a == null -> b
         b == null -> a
         else -> maxOf(a, b)
+    }
+
+    companion object {
+        private const val REDACT_OVERLAP_WINDOW = 256
     }
 }

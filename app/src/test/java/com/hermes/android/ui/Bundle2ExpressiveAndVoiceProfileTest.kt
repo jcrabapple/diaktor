@@ -283,6 +283,7 @@ class Bundle2ExpressiveAndVoiceProfileTest {
         assertEquals("key-queued", retriedKey)
 
         composeRule.onNodeWithTag("pending_discard_key-queued").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("pending_discard_confirm").assertIsDisplayed().performClick()
         assertEquals("key-queued", discardedKey)
 
         // Verify ViewModel discard deletes the queued OutboundActionEntity from Room.

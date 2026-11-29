@@ -1612,28 +1612,35 @@ private fun SpatialVoiceRing(
         label = "voice_ring_amplitude",
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_ring_motion")
-    val breathPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "voice_ring_breath",
-    )
-    val orbitAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "voice_ring_orbit",
-    )
-
-    val effectiveBreath = if (reducedMotion || !isActive) 0f else breathPhase
-    val effectiveOrbit = if (reducedMotion || !isActive) 0f else orbitAngle
+    val animateMotion = !reducedMotion && isActive
+    val effectiveBreath: Float
+    val effectiveOrbit: Float
+    if (animateMotion) {
+        val infiniteTransition = rememberInfiniteTransition(label = "voice_ring_motion")
+        val breathPhase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "voice_ring_breath",
+        )
+        val orbitAngle by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "voice_ring_orbit",
+        )
+        effectiveBreath = breathPhase
+        effectiveOrbit = orbitAngle
+    } else {
+        effectiveBreath = 0f
+        effectiveOrbit = 0f
+    }
 
     Canvas(modifier = modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)

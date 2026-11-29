@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +30,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +127,7 @@ fun PendingMessagesModalSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    var pendingDiscardEntry by remember { mutableStateOf<PendingMessageEntry?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -130,8 +137,9 @@ fun PendingMessagesModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -225,9 +233,9 @@ fun PendingMessagesModalSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 TextButton(
-                                    onClick = { onDiscard(entry.idempotencyKey) },
+                                    onClick = { pendingDiscardEntry = entry },
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("pending_discard_${entry.idempotencyKey}"),
                                 ) {
                                     Text("Discard", color = cs.error)
@@ -267,5 +275,34 @@ fun PendingMessagesModalSheet(
                 }
             }
         }
+    }
+
+    pendingDiscardEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingDiscardEntry = null },
+            title = { Text("Discard pending message?") },
+            text = {
+                Text(
+                    "\"${entry.text.take(120)}\" will be permanently removed from this device and will not be sent."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val key = entry.idempotencyKey
+                        pendingDiscardEntry = null
+                        onDiscard(key)
+                    },
+                    modifier = Modifier.testTag("pending_discard_confirm"),
+                ) {
+                    Text("Discard", color = cs.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDiscardEntry = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

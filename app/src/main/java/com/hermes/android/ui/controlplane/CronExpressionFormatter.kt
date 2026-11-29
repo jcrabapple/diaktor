@@ -47,8 +47,10 @@ object CronExpressionFormatter {
         CronSchedulePreset("Mon 9am", "0 9 * * 1"),
     )
 
+    private val WHITESPACE_RE = Regex("\\s+")
+
     fun format(schedule: String): String {
-        val clean = schedule.trim().replace(Regex("\\s+"), " ")
+        val clean = schedule.trim().replace(WHITESPACE_RE, " ")
         val parts = clean.split(" ")
         if (parts.size != 5) return schedule.trim()
 

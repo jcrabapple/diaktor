@@ -81,6 +81,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -808,7 +810,16 @@ class HermesShellViewModel(
         val profile = st.activeProfileName
         val fromDisk = draftStore?.sessionIdsWithDrafts(serverId, profile).orEmpty()
         val fromMem = perSessionDrafts.entries.filter { it.value.isNotBlank() }.map { it.key }.toSet()
-        _uiState.update { it.copy(draftSessionIds = fromDisk + fromMem) }
+        val nextIds = fromDisk + fromMem
+        if (nextIds != st.draftSessionIds) {
+            _uiState.update { it.copy(draftSessionIds = nextIds) }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        smartReplyPollJob?.cancel()
+        smartReplyPollJob = null
+        draftStore?.flush()
     }
 
     private fun savePersistedDraft(serverId: String, profileName: String, sessionId: String?, text: String) {
@@ -877,13 +888,15 @@ class HermesShellViewModel(
                 }
             }
             null -> {
-                val rankedDefault = slashUsageStore?.rankCompletions(ComposerTriggerDetector.defaultBuiltinSlashItems)
-                    ?: ComposerTriggerDetector.defaultBuiltinSlashItems
-                _uiState.update {
-                    it.copy(
-                        pathCompletions = emptyList(),
-                        slashCompletions = rankedDefault,
-                    )
+                if (cur.pathCompletions.isNotEmpty() || cur.slashCompletions.size != ComposerTriggerDetector.defaultBuiltinSlashItems.size) {
+                    val rankedDefault = slashUsageStore?.rankCompletions(ComposerTriggerDetector.defaultBuiltinSlashItems)
+                        ?: ComposerTriggerDetector.defaultBuiltinSlashItems
+                    _uiState.update {
+                        it.copy(
+                            pathCompletions = emptyList(),
+                            slashCompletions = rankedDefault,
+                        )
+                    }
                 }
             }
         }
@@ -3778,25 +3791,34 @@ class HermesShellViewModel(
                     )
                 )
             }
-            val errors = mutableListOf<String>()
-            val skills = runCatching {
-                restClient.getSkills(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-            }.onFailure { err ->
-                android.util.Log.w("DiaktorControlPlane", "getSkills failed: ${err.message}", err)
-                errors += "Skills: ${err.message.orEmpty().take(50)}"
-            }.getOrNull()
-            val mcp = runCatching {
-                restClient.getMcpServers(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-            }.onFailure { err ->
-                android.util.Log.w("DiaktorControlPlane", "getMcpServers failed: ${err.message}", err)
-                errors += "MCP: ${err.message.orEmpty().take(50)}"
-            }.getOrNull()
-            val hub = runCatching {
-                restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-            }.onFailure { err ->
-                android.util.Log.w("DiaktorControlPlane", "getPluginsHub failed: ${err.message}", err)
-                errors += "Plugins: ${err.message.orEmpty().take(50)}"
-            }.getOrNull()
+            val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val (skills, mcp, hub) = coroutineScope {
+                val skillsDeferred = async {
+                    runCatching {
+                        restClient.getSkills(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                    }.onFailure { err ->
+                        android.util.Log.w("DiaktorControlPlane", "getSkills failed: ${err.message}", err)
+                        errors += "Skills: ${err.message.orEmpty().take(50)}"
+                    }.getOrNull()
+                }
+                val mcpDeferred = async {
+                    runCatching {
+                        restClient.getMcpServers(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                    }.onFailure { err ->
+                        android.util.Log.w("DiaktorControlPlane", "getMcpServers failed: ${err.message}", err)
+                        errors += "MCP: ${err.message.orEmpty().take(50)}"
+                    }.getOrNull()
+                }
+                val hubDeferred = async {
+                    runCatching {
+                        restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                    }.onFailure { err ->
+                        android.util.Log.w("DiaktorControlPlane", "getPluginsHub failed: ${err.message}", err)
+                        errors += "Plugins: ${err.message.orEmpty().take(50)}"
+                    }.getOrNull()
+                }
+                Triple(skillsDeferred.await(), mcpDeferred.await(), hubDeferred.await())
+            }
             _uiState.update { st ->
                 val mergedPlugins = hub?.let {
                     (it.plugins + it.agentPlugins + it.orphanDashboardPlugins)
@@ -4011,6 +4033,9 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             runCatching { restClient.toggleSkill(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
                 .onSuccess { refreshSkillsMcpPlugins() }
+                .onFailure { err ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Skill update failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
@@ -4019,6 +4044,9 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             runCatching { restClient.lockSkill(ctx.serverId, ctx.endpoint, name, locked, ctx.profile, ctx.allowInsecureLan) }
                 .onSuccess { refreshSkillsMcpPlugins() }
+                .onFailure { err ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Skill lock failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
@@ -4027,6 +4055,9 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             runCatching { restClient.toggleMcpServer(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
                 .onSuccess { refreshSkillsMcpPlugins() }
+                .onFailure { err ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "MCP update failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
@@ -4055,6 +4086,9 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             runCatching { restClient.setPluginEnabled(ctx.serverId, ctx.endpoint, name, enabled, ctx.profile, ctx.allowInsecureLan) }
                 .onSuccess { refreshSkillsMcpPlugins() }
+                .onFailure { err ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Plugin update failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
@@ -4093,6 +4127,9 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             runCatching { restClient.setMemoryProvider(ctx.serverId, ctx.endpoint, provider, ctx.profile, ctx.allowInsecureLan) }
                 .onSuccess { refreshMemoryStatus() }
+                .onFailure { err ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Memory provider update failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
@@ -4101,6 +4138,9 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             runCatching { restClient.resetMemory(ctx.serverId, ctx.endpoint, target, ctx.profile, ctx.allowInsecureLan) }
                 .onSuccess { refreshMemoryStatus() }
+                .onFailure { err ->
+                    _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Memory reset failed: ${err.message.orEmpty().take(80)}")) }
+                }
         }
     }
 
@@ -4834,7 +4874,8 @@ class HermesShellViewModel(
             }
 
             val waits = if (afterTurnEnded) {
-                List(12) { 1_000L } + List(12) { 4_000L }
+                if (!NotificationActionRegistry.isAppInForeground) return@launch
+                listOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L)
             } else {
                 listOf(0L)
             }

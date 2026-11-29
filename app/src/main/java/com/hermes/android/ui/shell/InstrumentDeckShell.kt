@@ -611,18 +611,21 @@ fun InstrumentDeckShell(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.weight(1f),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (!state.isCompressing && onDismissChatActionBanner != null) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable(onClick = onDismissChatActionBanner),
-                                )
+                                IconButton(
+                                    onClick = onDismissChatActionBanner,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -676,6 +679,7 @@ fun InstrumentDeckShell(
                                 isOnline = state.connectionState is ConnectionState.Connected,
                                 activeProfileName = state.activeProfileName,
                                 selectedVoiceProfileName = state.effectiveVoiceProfileName,
+                                lockedProfileName = state.lockedProfileName,
                                 profiles = state.profiles,
                                 sessions = state.sessions,
                                 kanban = state.controlPlane.kanban,
@@ -688,7 +692,6 @@ fun InstrumentDeckShell(
                                 },
                                 onOpenBotChat = { profile ->
                                     onOpenBotChat(profile)
-                                    onNavigateWorkspace(null)
                                 },
                                 onOpenDestination = { dest -> onNavigateWorkspace(dest) },
                                 onNewChat = {
@@ -993,17 +996,20 @@ fun InstrumentDeckShell(
                     }
                 }
 
-                // Gone-Session Draft Rescue card directly above composer (preserves composer draft!)
-                state.goneSessionRescue?.let { rescue ->
-                    GoneSessionDraftRescueCard(
-                        rescue = rescue,
-                        onContinueInNewSession = onContinueGoneSession,
-                        onDismiss = onDismissGoneSession,
-                    )
+                // Gone-Session Draft Rescue card directly above composer (chat timeline only, `UX-H5`)
+                if (isInChatTimeline) {
+                    state.goneSessionRescue?.let { rescue ->
+                        GoneSessionDraftRescueCard(
+                            rescue = rescue,
+                            onContinueInNewSession = onContinueGoneSession,
+                            onDismiss = onDismissGoneSession,
+                        )
+                    }
                 }
 
                 // Lane A Pinned CardStack (foreground session approvals / clarify, imePadding()-aware)
-                if (state.foregroundLaneARequests.isNotEmpty() && !state.showPairingScreen) {
+                val hasBlockingLaneA = state.foregroundLaneARequests.isNotEmpty() && !state.showPairingScreen
+                if (hasBlockingLaneA) {
                     LaneACardStack(
                         requests = state.foregroundLaneARequests,
                         onRespondApproval = onRespondLaneAApproval,
@@ -1017,7 +1023,7 @@ fun InstrumentDeckShell(
                 val runningTool = state.timeline.lastOrNull {
                     (it.itemKind == "tool_call" || it.role == "tool") && it.status == "streaming"
                 }
-                if ((state.isGenerating || runningTool != null) && !state.showPairingScreen && state.activeWorkspaceDestination == null) {
+                if ((state.isGenerating || runningTool != null) && !hasBlockingLaneA && !state.showPairingScreen && state.activeWorkspaceDestination == null) {
                     LiveWorkingStatusCard(
                         activeToolName = runningTool?.toolName,
                         activeToolSummary = runningTool?.toolResultSummary ?: runningTool?.content,
@@ -1025,11 +1031,12 @@ fun InstrumentDeckShell(
                     )
                 }
 
-                // Smart Replies chip: shown only above an empty composer when idle and enabled.
+                // Smart Replies chip: shown only above an empty composer when idle, enabled, and no Lane A card is blocking.
                 val smartReply = state.smartReplySuggestion
                 if (smartReply != null &&
                     state.smartRepliesEnabled &&
                     isInChatTimeline &&
+                    !hasBlockingLaneA &&
                     !state.isGenerating &&
                     state.composerDraft.isEmpty() &&
                     state.dockState == LiveDockState.TEXT_COMPOSER
@@ -1988,43 +1995,50 @@ fun SmartReplySuggestionChip(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onUse)
-            .testTag("smart_reply_chip"),
+            .clip(RoundedCornerShape(18.dp)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.AutoAwesome,
-                contentDescription = null,
-                tint = cs.primary,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onUse)
+                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                    .testTag("smart_reply_chip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = cs.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .testTag("smart_reply_dismiss_button"),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Dismiss smart reply",
                     tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

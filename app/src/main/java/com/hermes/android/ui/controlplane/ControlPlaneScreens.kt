@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1070,6 +1071,7 @@ fun SkillsMcpPluginsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1436,43 +1438,43 @@ fun MemoryScreen(
             }
 
             item(key = "reset_section") {
-                if (!confirmReset) {
-                    OutlinedButton(
-                        onClick = { confirmReset = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("memory_reset_request"),
-                    ) {
-                        Text("Reset Builtin Memory Files…", color = cs.error)
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { confirmReset = false },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        ) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            onClick = {
-                                confirmReset = false
-                                onResetMemory("all")
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = cs.errorContainer,
-                                contentColor = cs.onErrorContainer,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("memory_reset_confirm"),
-                        ) {
-                            Text("Confirm Reset")
-                        }
-                    }
+                OutlinedButton(
+                    onClick = { confirmReset = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("memory_reset_request"),
+                ) {
+                    Text("Reset Builtin Memory Files…", color = cs.error)
                 }
             }
+        }
+        if (confirmReset) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirmReset = false },
+                title = { Text("Reset builtin memory?") },
+                text = {
+                    Text(
+                        "This permanently wipes both MEMORY.md and USER.md for this profile on your Hermes host. This action cannot be undone."
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            confirmReset = false
+                            onResetMemory("all")
+                        },
+                        modifier = Modifier.testTag("memory_reset_confirm"),
+                    ) {
+                        Text("Reset Memory", color = cs.error)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirmReset = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
     }
 }
@@ -2628,6 +2630,19 @@ fun SearchableSettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.error,
                                 )
+                            }
+                            if (appLockController != null && !appLockController.session.deviceSecure) {
+                                val ctx = androidx.compose.ui.platform.LocalContext.current
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS))
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Open Android Security Settings")
+                                }
                             }
                             if (appLockEnabled) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

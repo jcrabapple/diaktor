@@ -689,7 +689,14 @@ class HermesApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        runCatching { ensureVoiceRuntimeAttached() }
+        // PERF-H4: keep voice/audio/network runtime lazy until voice call starts (`ensureVoiceRuntimeAttached`).
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            com.hermes.android.ui.chat.HostMediaCache.evictBitmaps()
+        }
     }
 
     companion object {
