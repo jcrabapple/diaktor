@@ -437,11 +437,7 @@ class JsonRpcRequestChannel(
                     put("id", id)
                     put("result", resultJson)
                 }
-                try {
-                    enqueueRawFrame(HermesJson.encodeToString(JsonObject.serializer(), responseObj))
-                } catch (_: Exception) {
-                    // Connection already gone; server withdraws/replays on next attach.
-                }
+                enqueueRawFrame(HermesJson.encodeToString(JsonObject.serializer(), responseObj))
             },
             sendError = { code, message ->
                 val responseObj = buildJsonObject {
@@ -455,11 +451,7 @@ class JsonRpcRequestChannel(
                         }
                     )
                 }
-                try {
-                    enqueueRawFrame(HermesJson.encodeToString(JsonObject.serializer(), responseObj))
-                } catch (_: Exception) {
-                    // Connection already gone.
-                }
+                enqueueRawFrame(HermesJson.encodeToString(JsonObject.serializer(), responseObj))
             },
         )
 
@@ -467,7 +459,9 @@ class JsonRpcRequestChannel(
             val accepted = try {
                 handler.onServerRequest(incoming)
             } catch (_: Throwable) {
-                incoming.fail(JsonRpcErrorCodes.INTERNAL_ERROR, "server request handler crashed: $method")
+                runCatching {
+                    incoming.fail(JsonRpcErrorCodes.INTERNAL_ERROR, "server request handler crashed: $method")
+                }
                 return
             }
             if (accepted) {
@@ -475,7 +469,9 @@ class JsonRpcRequestChannel(
             }
         }
 
-        incoming.fail(JsonRpcErrorCodes.METHOD_NOT_FOUND, "no handler for server request: $method")
+        runCatching {
+            incoming.fail(JsonRpcErrorCodes.METHOD_NOT_FOUND, "no handler for server request: $method")
+        }
     }
 
     companion object {

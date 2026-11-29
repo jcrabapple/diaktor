@@ -89,10 +89,12 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
@@ -100,6 +102,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.cancel
+import io.ktor.utils.io.readAvailable
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -896,40 +901,61 @@ class HermesRestClient(
         LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
         return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
             val origin = cleanOrigin(endpoint.url)
-            var response = client.get {
-                url("$origin/api/fs/download")
-                parameter("path", path)
-                if (!profile.isNullOrBlank()) parameter("profile", profile)
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            if (response.status.value == 404) {
-                response = client.get {
-                    url("$origin/api/files/download")
+            val limitMb = (maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
+
+            suspend fun attemptDownload(downloadPath: String, allow404Null: Boolean): DownloadedHostFile? {
+                return client.prepareGet {
+                    url("$origin$downloadPath")
                     parameter("path", path)
                     if (!profile.isNullOrBlank()) parameter("profile", profile)
                     header(HttpHeaders.Authorization, "Bearer $token")
+                }.execute { response ->
+                    ensureNonRedirectAndAuthorized(serverId, response)
+                    if (allow404Null && response.status.value == 404) {
+                        return@execute null
+                    }
+                    if (!response.status.isSuccess()) {
+                        throw RestApiException(response.status.value, response.bodyAsText())
+                    }
+                    val declaredLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                    if (declaredLen != null && declaredLen > maxBytes) {
+                        throw IOException("File exceeds $limitMb MB download limit")
+                    }
+                    val channel = response.bodyAsChannel()
+                    val initialCap = declaredLen?.coerceIn(0L, 256L * 1024L)?.toInt() ?: (16 * 1024)
+                    val out = ByteArrayOutputStream(initialCap)
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    try {
+                        while (true) {
+                            val n = channel.readAvailable(buf, 0, buf.size)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            total += n
+                            if (total > maxBytes) {
+                                val err = IOException("File exceeds $limitMb MB download limit")
+                                channel.cancel(err)
+                                throw err
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    } finally {
+                        if (!channel.isClosedForRead) {
+                            channel.cancel()
+                        }
+                    }
+                    val mime = response.headers[HttpHeaders.ContentType]
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "application/octet-stream"
+                    val name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "attachment" }
+                    DownloadedHostFile(bytes = out.toByteArray(), contentType = mime, fileName = name)
                 }
-                ensureNonRedirectAndAuthorized(serverId, response)
             }
-            if (!response.status.isSuccess()) {
-                throw RestApiException(response.status.value, response.bodyAsText())
-            }
-            val declaredLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-            if (declaredLen != null && declaredLen > maxBytes) {
-                throw IOException("File exceeds ${maxBytes / (1024L * 1024L)} MB download limit")
-            }
-            val bytes = response.readRawBytes()
-            if (bytes.size.toLong() > maxBytes) {
-                throw IOException("File exceeds ${maxBytes / (1024L * 1024L)} MB download limit")
-            }
-            val mime = response.headers[HttpHeaders.ContentType]
-                ?.substringBefore(';')
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: "application/octet-stream"
-            val name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "attachment" }
-            DownloadedHostFile(bytes = bytes, contentType = mime, fileName = name)
+
+            attemptDownload("/api/fs/download", allow404Null = true)
+                ?: attemptDownload("/api/files/download", allow404Null = false)!!
         }
     }
 

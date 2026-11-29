@@ -11,8 +11,9 @@ object FlavorPushTransport {
     const val TRANSPORT_ID = "fcm"
     const val DISPLAY_NAME = "Firebase Cloud Messaging (E2EE)"
 
-    fun requestDistributorRegistration(context: Context, distributorPackage: String? = null) {
+    fun requestDistributorRegistration(context: Context, distributorPackage: String? = null): Boolean {
         // Play flavor receives FCM registration tokens via FirebaseMessaging callback when configured.
+        return false
     }
 
     fun unregisterDistributor(context: Context, distributorPackage: String? = null) {

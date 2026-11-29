@@ -10,6 +10,7 @@ import com.hermes.android.applock.AppLockStore
 import com.hermes.android.applock.ProfileLockStore
 import com.hermes.android.database.entity.PendingOutboundActionEntity
 import com.hermes.android.database.entity.TimelineItemEntity
+import com.hermes.android.database.security.DatabaseSecretGuard
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.model.ApprovalClientResponse
 import com.hermes.android.protocol.model.ApprovalRespondParams
@@ -343,27 +344,30 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                             text: String,
                             submissionId: String,
                         ) {
+                            val safeText = DatabaseSecretGuard.redactSecrets(text)
                             val payloadJson = HermesJson.encodeToString(
                                 PromptSubmitParams.serializer(),
                                 PromptSubmitParams(
                                     profile = profileName,
                                     sessionId = sessionId,
-                                    text = text,
+                                    text = safeText,
                                     submissionId = submissionId,
                                 ),
                             )
-                            app.database.outboundActionDao().enqueue(
-                                PendingOutboundActionEntity(
-                                    idempotencyKey = submissionId,
-                                    serverId = serverId,
-                                    profileName = profileName,
-                                    sessionId = sessionId,
-                                    actionType = "prompt.submit",
-                                    payloadJson = payloadJson,
-                                    status = "queued",
-                                    createdAt = System.currentTimeMillis(),
+                            runCatching {
+                                app.database.outboundActionDao().enqueue(
+                                    PendingOutboundActionEntity(
+                                        idempotencyKey = submissionId,
+                                        serverId = serverId,
+                                        profileName = profileName,
+                                        sessionId = sessionId,
+                                        actionType = "prompt.submit",
+                                        payloadJson = payloadJson,
+                                        status = "queued",
+                                        createdAt = System.currentTimeMillis(),
+                                    )
                                 )
-                            )
+                            }
                         }
 
                         override suspend fun recordUserMessage(
@@ -373,18 +377,21 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                             text: String,
                             submissionId: String,
                         ) {
-                            app.database.timelineDao().upsertDeduped(
-                                TimelineItemEntity(
-                                    serverId = serverId,
-                                    profileName = profileName,
-                                    sessionId = sessionId,
-                                    itemId = "user:$submissionId",
-                                    submissionId = submissionId,
-                                    role = "user",
-                                    content = text,
-                                    createdAt = System.currentTimeMillis(),
+                            val safeText = DatabaseSecretGuard.redactSecrets(text)
+                            runCatching {
+                                app.database.timelineDao().upsertDeduped(
+                                    TimelineItemEntity(
+                                        serverId = serverId,
+                                        profileName = profileName,
+                                        sessionId = sessionId,
+                                        itemId = "user:$submissionId",
+                                        submissionId = submissionId,
+                                        role = "user",
+                                        content = safeText,
+                                        createdAt = System.currentTimeMillis(),
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
 

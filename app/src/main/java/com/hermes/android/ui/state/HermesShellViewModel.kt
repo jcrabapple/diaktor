@@ -28,6 +28,7 @@ import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEndpointEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.database.security.DatabaseSecretGuard
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.auth.DeviceCredential
 import com.hermes.android.protocol.auth.DeviceCredentialStore
@@ -289,8 +290,10 @@ class HermesShellViewModel(
                     }
                 } else {
                     subscribedServerSessions.clear()
-                    // P0-A: drop stale channel request handles on disconnect so replies after
-                    // reconnect fall back to `approval.respond` RPC instead of writing to a dead queue!
+                    // P0-A: drop stale channel request handles on disconnect so both in-app and
+                    // notification shade replies fall back to `approval.respond` RPC instead of
+                    // writing to a dead queue!
+                    openServerRequests.keys.forEach { NotificationActionRegistry.openApprovalRequests.remove(it) }
                     openServerRequests.clear()
                 }
             }
@@ -1275,7 +1278,7 @@ class HermesShellViewModel(
                 profileName = profileName,
                 sessionId = created.sessionId,
                 storedSessionId = created.sessionId,
-                title = titleHint.take(48).ifBlank { "New Chat" },
+                title = DatabaseSecretGuard.redactSecrets(titleHint.take(48)).ifBlank { "New Chat" },
                 startedAt = now,
                 lastActiveAt = now,
             )
@@ -1446,19 +1449,29 @@ class HermesShellViewModel(
                 )
                 savePersistedDraft(serverId, profileName, sessionId, "")
                 draftStore?.clear(serverId, profileName, null)
-                val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), params)
-                store.enqueueOutboundAction(
-                    PendingOutboundActionEntity(
-                        idempotencyKey = submissionId,
-                        serverId = serverId,
-                        profileName = profileName,
-                        sessionId = sessionId,
-                        actionType = "prompt.submit",
-                        payloadJson = payloadJson,
-                        status = "queued",
-                        createdAt = nowMs,
-                    )
+                val sanitizedOutboxParams = params.copy(
+                    text = DatabaseSecretGuard.redactSecrets(params.text),
                 )
+                val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), sanitizedOutboxParams)
+                runCatching {
+                    store.enqueueOutboundAction(
+                        PendingOutboundActionEntity(
+                            idempotencyKey = submissionId,
+                            serverId = serverId,
+                            profileName = profileName,
+                            sessionId = sessionId,
+                            actionType = "prompt.submit",
+                            payloadJson = payloadJson,
+                            status = "queued",
+                            createdAt = nowMs,
+                        )
+                    )
+                }.onFailure { err ->
+                    android.util.Log.w(
+                        "DiaktorOutbox",
+                        "Skipped durable outbox enqueue after guard rejection: ${com.hermes.android.protocol.security.SecretRedactor.redact(err.message)}",
+                    )
+                }
 
                 if (_uiState.value.connectionState is ConnectionState.Connected) {
                     outboxMutex.withLock {
@@ -1719,6 +1732,8 @@ class HermesShellViewModel(
                         ?: existing?.title?.takeIf { it.isNotBlank() }
                         ?: row.preview?.trim()?.take(48)?.takeIf { it.isNotBlank() }
                         ?: "Untitled Chat"
+                    val safeTitle = DatabaseSecretGuard.redactSecrets(resolvedTitle).ifBlank { "Untitled Chat" }
+                    val safePreview = DatabaseSecretGuard.redactSecrets(row.preview?.trim() ?: existing?.preview.orEmpty())
                     store.upsertSession(
                         SessionEntity(
                             serverId = ctx.serverId,
@@ -1726,8 +1741,8 @@ class HermesShellViewModel(
                             sessionId = row.id,
                             storedSessionId = row.id,
                             lineageRootId = row.lineageRootId ?: existing?.lineageRootId,
-                            title = resolvedTitle,
-                            preview = row.preview?.trim() ?: existing?.preview.orEmpty(),
+                            title = safeTitle,
+                            preview = safePreview,
                             model = row.model ?: existing?.model,
                             source = row.source ?: existing?.source,
                             isCanonicalBotChat = existing?.isCanonicalBotChat == true ||
@@ -5029,7 +5044,7 @@ class HermesShellViewModel(
                 profileName = profileName,
                 sessionId = sessionId,
                 storedSessionId = sessionId,
-                title = title,
+                title = DatabaseSecretGuard.redactSecrets(title).ifBlank { "New Chat" },
                 isCanonicalBotChat = isCanonicalBotChat,
                 startedAt = now,
                 lastActiveAt = now,

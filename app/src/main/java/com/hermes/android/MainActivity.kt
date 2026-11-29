@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var shellViewModel: HermesShellViewModel
     private lateinit var appLockController: AppLockController
     private val pendingVoiceLaunchPermissionRequest = MutableStateFlow(false)
+    private val pendingLockedLaunchIntent = MutableStateFlow<Intent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,7 +129,8 @@ class MainActivity : ComponentActivity() {
         app.voiceSessionController.spokenTranscriptInterceptor = { transcript ->
             shellViewModel.handleSpokenVoiceTranscript(
                 transcript = transcript,
-                isDeviceLocked = deviceLockGate.isDeviceLocked(),
+                isDeviceLocked = deviceLockGate.isDeviceLocked() ||
+                    (::appLockController.isInitialized && appLockController.session.policy.blocked),
             )
         }
 
@@ -137,7 +139,7 @@ class MainActivity : ComponentActivity() {
                 intentFlags = intent?.flags ?: 0,
             )
         ) {
-            handleLaunchIntent(intent)
+            dispatchOrQueueLaunchIntent(intent)
         }
 
         setContent {
@@ -277,11 +279,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // If launched directly into Voice from the Widget, Quick Settings Tile, or Shortcut
-            // before microphone permission was granted, request it immediately and auto-start on grant.
+            // Launch intents and shortcut voice permission prompts are held until App Lock is unlocked.
+            val appLockBlocked = appLockController.session.policy.blocked
+            val queuedLaunchIntent by pendingLockedLaunchIntent.collectAsState()
             val needsLaunchVoicePerm by pendingVoiceLaunchPermissionRequest.collectAsState()
-            LaunchedEffect(needsLaunchVoicePerm) {
-                if (needsLaunchVoicePerm) {
+            LaunchedEffect(appLockBlocked, queuedLaunchIntent) {
+                if (!appLockBlocked && queuedLaunchIntent != null) {
+                    val toHandle = queuedLaunchIntent
+                    pendingLockedLaunchIntent.value = null
+                    handleLaunchIntent(toHandle)
+                }
+            }
+            LaunchedEffect(appLockBlocked, needsLaunchVoicePerm) {
+                if (!appLockBlocked && needsLaunchVoicePerm) {
                     pendingVoiceLaunchPermissionRequest.value = false
                     requestAndStartVoice()
                 }
@@ -498,10 +508,15 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onRequestUnifiedPushDistributor = {
-                        FlavorPushTransport.requestDistributorRegistration(this)
+                        val dispatched = FlavorPushTransport.requestDistributorRegistration(this)
+                        val statusMsg = if (dispatched) {
+                            "Requested ${FlavorPushTransport.DISPLAY_NAME} distributor registration"
+                        } else {
+                            "No ${FlavorPushTransport.DISPLAY_NAME} distributor found on this device"
+                        }
                         shellViewModel.updatePushRegistrationStatus(
                             uiState.controlPlane.pushEndpoint,
-                            "Requested ${FlavorPushTransport.DISPLAY_NAME} distributor registration",
+                            statusMsg,
                         )
                     },
                     onDismissVoiceBanner = shellViewModel::dismissVoiceDisconnectedBanner,
@@ -625,6 +640,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        dispatchOrQueueLaunchIntent(intent)
+    }
+
+    private fun dispatchOrQueueLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+        if (::appLockController.isInitialized && appLockController.session.policy.blocked) {
+            pendingLockedLaunchIntent.value = Intent(intent)
+            clearConsumedLaunchIntent()
+            return
+        }
         handleLaunchIntent(intent)
     }
 

@@ -95,6 +95,9 @@ interface GatewayWebSocketSession {
     val closeSignal: CompletableDeferred<TransportCloseSignal>
     fun sendText(text: String): Boolean
     fun close(code: Int = 1000, reason: String = "client_close")
+    fun cancel(cause: Throwable) {
+        close(4008, cause.message ?: "client_cancel")
+    }
 }
 
 fun interface GatewayWebSocketTransport {
@@ -217,6 +220,13 @@ class OkHttpGatewayWebSocketTransport : GatewayWebSocketTransport {
             override fun close(code: Int, reason: String) {
                 ws.close(code, reason)
                 inbound.close()
+            }
+
+            override fun cancel(cause: Throwable) {
+                inbound.close()
+                closeDeferred.complete(TransportCloseSignal.Failure(cause))
+                ws.cancel()
+                okHttp.connectionPool.evictAll()
             }
         }
     }
@@ -847,7 +857,7 @@ class JsonRpcGatewayClient(
                 )
             },
             onHeartbeatTimeout = { timeoutErr ->
-                wsSession.close(4008, "heartbeat_timeout")
+                wsSession.cancel(timeoutErr)
                 channel.close(timeoutErr)
             },
         )
