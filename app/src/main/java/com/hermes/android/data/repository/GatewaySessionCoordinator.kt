@@ -540,7 +540,13 @@ class GatewaySessionCoordinator(
             val displayKind = (row["display_kind"] as? JsonPrimitive)?.contentOrNull
             val rowTextPreview = extractMessageText(row["content"])
                 ?: (row["text"] as? JsonPrimitive)?.contentOrNull
-            if (com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(displayKind, rowTextPreview)) {
+            if (com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(
+                    displayKind = displayKind,
+                    content = rowTextPreview,
+                    role = role,
+                    isFirstMessage = idx == 0,
+                )
+            ) {
                 return@forEachIndexed
             }
             val rowId = (row["row_id"] as? JsonPrimitive)?.longOrNull

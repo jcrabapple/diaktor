@@ -721,7 +721,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encoded = java.net.URLEncoder.encode(toolsetName, "UTF-8")
+        val encoded = encodePathSegment(toolsetName, "toolsetName")
         val payload = HermesJson.encodeToString(
             ToolsetToggleRequest.serializer(),
             ToolsetToggleRequest(enabled = enabled, profile = profile),
@@ -1059,7 +1059,7 @@ class HermesRestClient(
         allowInsecureLan: Boolean = false,
     ): CronActionResponse {
         require(action in setOf("pause", "resume", "trigger", "cancel")) { "Unsupported cron action: $action" }
-        val encodedId = java.net.URLEncoder.encode(jobId, "UTF-8")
+        val encodedId = encodePathSegment(jobId, "jobId")
         return authenticatedPost(
             serverId = serverId,
             endpoint = endpoint,
@@ -1096,7 +1096,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): CronJobSummary {
-        val encodedId = java.net.URLEncoder.encode(jobId, "UTF-8")
+        val encodedId = encodePathSegment(jobId, "jobId")
         val payload = HermesJson.encodeToString(
             UpdateCronJobRequest.serializer(),
             UpdateCronJobRequest(updates = updates),
@@ -1118,7 +1118,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encodedId = java.net.URLEncoder.encode(jobId, "UTF-8")
+        val encodedId = encodePathSegment(jobId, "jobId")
         authenticatedDelete(
             serverId = serverId,
             endpoint = endpoint,
@@ -1378,7 +1378,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val encoded = encodePathSegment(name, "name")
         val payload = HermesJson.encodeToString(
             McpEnabledToggleRequest.serializer(),
             McpEnabledToggleRequest(enabled = enabled, profile = profile),
@@ -1400,7 +1400,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): McpTestResponse {
-        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val encoded = encodePathSegment(name, "name")
         return authenticatedPost(
             serverId = serverId,
             endpoint = endpoint,
@@ -1452,7 +1452,7 @@ class HermesRestClient(
         allowInsecureLan: Boolean = false,
     ) {
         val action = if (enabled) "enable" else "disable"
-        val encoded = java.net.URLEncoder.encode(name, "UTF-8").replace("%2F", "/")
+        val encoded = encodeSlashSeparatedPath(name, "pluginName")
         authenticatedPost(
             serverId = serverId,
             endpoint = endpoint,
@@ -1552,7 +1552,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        val encoded = encodePathSegment(name, "name")
         val payload = HermesJson.encodeToString(
             WebhookEnabledToggleRequest.serializer(),
             WebhookEnabledToggleRequest(enabled = enabled),
@@ -1639,7 +1639,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): SessionDetailResponse {
-        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val encoded = encodePathSegment(sessionId, "sessionId")
         return authenticatedGet(
             serverId = serverId,
             endpoint = endpoint,
@@ -1656,7 +1656,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): SessionMutationSnapshotResponse {
-        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val encoded = encodePathSegment(sessionId, "sessionId")
         return authenticatedGet(
             serverId = serverId,
             endpoint = endpoint,
@@ -1674,7 +1674,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): SessionDetailResponse {
-        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val encoded = encodePathSegment(sessionId, "sessionId")
         val payload = HermesJson.encodeToString(SessionPatchRequest.serializer(), patch)
         return authenticatedPatch(
             serverId = serverId,
@@ -1696,7 +1696,7 @@ class HermesRestClient(
         expectedGeneration: Int? = null,
         allowInsecureLan: Boolean = false,
     ): SessionDeleteResponse {
-        val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val encoded = encodePathSegment(sessionId, "sessionId")
         return authenticatedDelete(
             serverId = serverId,
             endpoint = endpoint,
@@ -1753,7 +1753,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): KanbanTaskDetailResponse {
-        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val encoded = encodePathSegment(taskId, "taskId")
         return authenticatedGet(
             serverId = serverId,
             endpoint = endpoint,
@@ -1797,7 +1797,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ): KanbanTaskMutationResponse {
-        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val encoded = encodePathSegment(taskId, "taskId")
         val payload = HermesJson.encodeToString(KanbanPatchTaskRequest.serializer(), patch)
         return authenticatedPatch(
             serverId = serverId,
@@ -1820,7 +1820,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val encoded = encodePathSegment(taskId, "taskId")
         authenticatedDelete(
             serverId = serverId,
             endpoint = endpoint,
@@ -1842,7 +1842,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val encoded = encodePathSegment(taskId, "taskId")
         val payload = HermesJson.encodeToString(KanbanCommentRequest.serializer(), KanbanCommentRequest(body = body))
         authenticatedPost(
             serverId = serverId,
@@ -1865,7 +1865,7 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
     ) {
-        val encoded = java.net.URLEncoder.encode(taskId, "UTF-8")
+        val encoded = encodePathSegment(taskId, "taskId")
         authenticatedPost(
             serverId = serverId,
             endpoint = endpoint,
@@ -2137,5 +2137,37 @@ class HermesRestClient(
         const val NEXT_PROMPT_PLUGIN_REPO = "https://github.com/soymarketing/hermes-plugin-next-prompt"
         const val NEXT_PROMPT_PLUGIN_REF = "c200200d6678dc6b093bab03c2e00a4f5a5043ed"
         private val SAFE_DEVICE_ID_RE = Regex("""^dev_[0-9a-f]{12}$""")
+
+        /**
+         * Strict RFC 3986 path-segment encoder (`SEC-H3`). Rejects blank values, dot-segments
+         * (`.` / `..`), slashes, backslashes, and NUL bytes, and encodes spaces as `%20`.
+         */
+        internal fun encodePathSegment(raw: String, fieldName: String = "segment"): String {
+            val value = raw.trim()
+            if (value.isEmpty() || value == "." || value == ".." ||
+                value.contains('/') || value.contains('\\') || value.contains('\u0000')
+            ) {
+                throw IllegalArgumentException("Invalid path $fieldName")
+            }
+            return java.net.URLEncoder.encode(value, "UTF-8")
+                .replace("+", "%20")
+                .replace("%7E", "~")
+        }
+
+        /**
+         * Encodes a slash-delimited plugin/resource identifier segment-by-segment, rejecting any
+         * empty, `.`, `..`, backslash, or NUL segment (`SEC-H3`).
+         */
+        internal fun encodeSlashSeparatedPath(raw: String, fieldName: String = "path"): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith('/') || trimmed.endsWith('/') ||
+                trimmed.contains('\\') || trimmed.contains('\u0000')
+            ) {
+                throw IllegalArgumentException("Invalid path $fieldName")
+            }
+            return trimmed.split('/').joinToString("/") { seg ->
+                encodePathSegment(seg, fieldName)
+            }
+        }
     }
 }

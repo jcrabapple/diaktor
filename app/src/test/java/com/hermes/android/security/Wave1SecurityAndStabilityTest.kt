@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Intent
 import android.os.Looper
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.hermes.android.MainActivity
 import com.hermes.android.applock.AppLockSettings
@@ -94,6 +97,7 @@ class Wave1SecurityAndStabilityTest {
             allowLoopbackCleartext = true,
         )
 
+        val vmStore = ViewModelStore()
         try {
             val now = System.currentTimeMillis()
             db.serverDao().upsertServer(
@@ -128,13 +132,20 @@ class Wave1SecurityAndStabilityTest {
                 )
             )
 
-            val vm = HermesShellViewModel(
-                store = store,
-                credentialStore = credStore,
-                restClient = restClient,
-                gatewayClient = gatewayClient,
-                settingsRepository = settingsRepo,
-            )
+            val vm = ViewModelProvider(
+                vmStore,
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        HermesShellViewModel(
+                            store = store,
+                            credentialStore = credStore,
+                            restClient = restClient,
+                            gatewayClient = gatewayClient,
+                            settingsRepository = settingsRepo,
+                        ) as T
+                },
+            )[HermesShellViewModel::class.java]
             repeat(10) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 delay(30L)
@@ -157,6 +168,8 @@ class Wave1SecurityAndStabilityTest {
             assertFalse("Raw password secret must never reach SQLite", payload.contains("hunter2"))
             assertNotNull(db.sessionDao().getSession("srv-w1", "default", "local-w1"))
         } finally {
+            vmStore.clear()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             gatewayClient.disconnect()
             db.close()
             dsScope.cancel()

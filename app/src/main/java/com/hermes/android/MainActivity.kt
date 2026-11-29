@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                             title = title,
                             preview = preview,
                         ),
+                        serverId = shellViewModel.uiState.value.activeServer?.serverId,
                     )
                 },
                 onBackgroundReplyArrived = { profileName, sessionId, title, preview ->
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
                         sessionId = sessionId,
                         title = title,
                         preview = preview,
+                        serverId = shellViewModel.uiState.value.activeServer?.serverId,
                     )
                 },
             ),

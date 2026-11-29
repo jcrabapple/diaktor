@@ -348,8 +348,15 @@ object SmartStartSeedBuilder {
         )
     }
 
-    fun isHiddenSeedContent(displayKind: String?, content: String?): Boolean {
+    fun isHiddenSeedContent(
+        displayKind: String?,
+        content: String?,
+        role: String? = null,
+        isFirstMessage: Boolean = true,
+    ): Boolean {
         if (displayKind.equals("hidden", ignoreCase = true)) return true
+        if (role != null && !role.equals("user", ignoreCase = true)) return false
+        if (!isFirstMessage) return false
         val c = content?.trimStart().orEmpty()
         return c.startsWith(PREFACE) ||
             c.startsWith("[A standing instruction the user set in ")

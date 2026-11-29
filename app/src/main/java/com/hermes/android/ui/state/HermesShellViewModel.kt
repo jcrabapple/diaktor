@@ -135,10 +135,14 @@ class HermesShellViewModel(
     private var outboundObserverJob: Job? = null
     private var diagnosticsJob: Job? = null
     private var smartReplyPollJob: Job? = null
+    private val smartRepliesInstallInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val dismissedSmartReplies = ConcurrentHashMap<String, String>()
     private val nextPromptPluginCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     // Tracks (profileName -> Set<sessionId>) currently subscribed via session.create / session.resume
     // on the active WS connection; cleared whenever the WS disconnects so re-attach runs on reconnect.
     private val subscribedServerSessions = ConcurrentHashMap<String, MutableSet<String>>()
+    // Maps sessionId -> owning profileName so cross-profile events/approvals never write into the wrong profile.
+    private val sessionProfileIndex = ConcurrentHashMap<String, String>()
     // Preserves unsent composer drafts per conversation across chat/profile switches.
     private val perSessionDrafts = ConcurrentHashMap<String, String>()
     // Preserves staged attachment chips per conversation so shared files never leak into another chat.
@@ -151,6 +155,10 @@ class HermesShellViewModel(
     @Volatile
     private var serversLoaded: Boolean = false
     private val pendingSharedDraft = java.util.concurrent.atomic.AtomicReference<SharedDraft?>(null)
+    private val pendingNotificationTarget = java.util.concurrent.atomic.AtomicReference<Pair<String?, String?>?>(null)
+    @Volatile
+    private var pendingHydratingSessionId: String? = null
+    private var profileSwitchJob: Job? = null
 
     private val coordinator = GatewaySessionCoordinator(
         store = store,
@@ -219,6 +227,23 @@ class HermesShellViewModel(
         }
     }
 
+    private suspend fun resolveProfileForSession(
+        serverId: String,
+        sessionId: String?,
+        fallbackProfile: String,
+    ): String {
+        val sid = sessionId?.takeIf { it.isNotBlank() } ?: return fallbackProfile
+        sessionProfileIndex[sid]?.let { return it }
+        val fromDb = runCatching {
+            store.database.sessionDao().findProfileForSession(serverId, sid)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (fromDb != null) {
+            sessionProfileIndex[sid] = fromDb
+            return fromDb
+        }
+        return fallbackProfile
+    }
+
     private fun observeGateway() {
         val handler = ServerRequestHandler { req ->
             openServerRequests[req.id] = req
@@ -226,23 +251,31 @@ class HermesShellViewModel(
                 NotificationActionRegistry.openApprovalRequests[req.id] = req
             }
             val serverId = _uiState.value.activeServer?.serverId ?: return@ServerRequestHandler false
-            val profile = _uiState.value.activeProfileName
-            val activeSessionId = _uiState.value.activeSessionId
+            val fallbackProfile = _uiState.value.activeProfileName
+            val reqSessionId = req.payload.sessionId?.takeIf { it.isNotBlank() }
+            val fallbackSessionId = _uiState.value.activeSessionId
             viewModelScope.launch {
+                val targetProfile = resolveProfileForSession(serverId, reqSessionId, fallbackProfile)
                 coordinator.onServerRequest(
                     serverId = serverId,
-                    profileName = profile,
+                    profileName = targetProfile,
                     requestId = req.id,
                     payload = req.payload,
                 )
-            }
-            if (!NotificationActionRegistry.isAppInForeground && req.payload is ServerRequestPayload.Approval) {
-                val approval = req.payload as ServerRequestPayload.Approval
-                val title = "Approval: ${approval.toolName?.takeIf { it.isNotBlank() } ?: "Tool"}"
-                val preview = approval.command?.takeIf { it.isNotBlank() }
-                    ?: approval.description?.takeIf { it.isNotBlank() }
-                    ?: "Action requires approval"
-                onBackgroundApprovalArrived?.invoke(req.id, profile, activeSessionId, title, preview)
+                if (!NotificationActionRegistry.isAppInForeground && req.payload is ServerRequestPayload.Approval) {
+                    val approval = req.payload as ServerRequestPayload.Approval
+                    val title = "Approval: ${approval.toolName?.takeIf { it.isNotBlank() } ?: "Tool"}"
+                    val preview = approval.command?.takeIf { it.isNotBlank() }
+                        ?: approval.description?.takeIf { it.isNotBlank() }
+                        ?: "Action requires approval"
+                    onBackgroundApprovalArrived?.invoke(
+                        req.id,
+                        targetProfile,
+                        reqSessionId ?: fallbackSessionId,
+                        title,
+                        preview,
+                    )
+                }
             }
             true
         }
@@ -295,6 +328,10 @@ class HermesShellViewModel(
                     // writing to a dead queue!
                     openServerRequests.keys.forEach { NotificationActionRegistry.openApprovalRequests.remove(it) }
                     openServerRequests.clear()
+                    // ARCH-H3: clear dead Lane B privacy curtain & stop background smart-reply polling.
+                    coordinator.clearVolatileLaneBPrompt()
+                    smartReplyPollJob?.cancel()
+                    smartReplyPollJob = null
                 }
             }
         }
@@ -302,7 +339,11 @@ class HermesShellViewModel(
         viewModelScope.launch {
             gatewayClient.events.collect { event ->
                 val serverId = _uiState.value.activeServer?.serverId ?: return@collect
-                val profileName = _uiState.value.activeProfileName
+                val profileName = resolveProfileForSession(
+                    serverId = serverId,
+                    sessionId = event.meta.sessionId,
+                    fallbackProfile = _uiState.value.activeProfileName,
+                )
                 coordinator.onGatewayEvent(
                     serverId = serverId,
                     defaultProfileName = profileName,
@@ -380,12 +421,17 @@ class HermesShellViewModel(
                         ?: (event.payload.text as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                     if (!sid.isNullOrBlank() && preview != null) {
                         val sessionMatch = _uiState.value.sessions.firstOrNull { it.sessionId == sid }
-                        val profile = sessionMatch?.profileName?.takeIf { it.isNotBlank() } ?: _uiState.value.activeProfileName
+                        val profile = sessionMatch?.profileName?.takeIf { it.isNotBlank() }
+                            ?: sessionProfileIndex[sid]
+                            ?: _uiState.value.activeProfileName
                         val title = sessionMatch?.title?.takeIf { it.isNotBlank() } ?: "Hermes"
                         onBackgroundReplyArrived?.invoke(profile, sid, title, preview.take(280))
                     }
                 }
                 val completedSid = event.meta.sessionId.takeIf { it.isNotBlank() } ?: _uiState.value.activeSessionId
+                if (!completedSid.isNullOrBlank()) {
+                    dismissedSmartReplies.remove(completedSid)
+                }
                 if (!completedSid.isNullOrBlank() && completedSid == _uiState.value.activeSessionId) {
                     scheduleSmartReplyPoll(completedSid, afterTurnEnded = true)
                 }
@@ -572,6 +618,9 @@ class HermesShellViewModel(
                 pendingSharedDraft.getAndSet(null)?.let { deferred ->
                     applySharedDraftImmediate(deferred)
                 }
+                pendingNotificationTarget.getAndSet(null)?.let { (targetProfile, targetSessionId) ->
+                    openNotificationTarget(targetProfile, targetSessionId)
+                }
                 if (active != null) {
                     attachServerObservers(active)
                 }
@@ -647,9 +696,14 @@ class HermesShellViewModel(
             }
             store.database.sessionDao().observeSessions(serverId, profileName).collect { sessions ->
                 val currentId = _uiState.value.activeSessionId
+                val hydratingId = pendingHydratingSessionId
+                if (hydratingId != null && sessions.any { it.sessionId == hydratingId }) {
+                    pendingHydratingSessionId = null
+                }
                 val resolvedId = when {
                     inEphemeralNewChat -> null
                     currentId != null && sessions.any { it.sessionId == currentId } -> currentId
+                    currentId != null && currentId == hydratingId -> currentId
                     else -> sessions.firstOrNull { !it.isArchived }?.sessionId
                 }
                 val switched = resolvedId != currentId
@@ -678,13 +732,22 @@ class HermesShellViewModel(
                 } else {
                     timelineJob?.cancel()
                     timelineJob = null
-                    _uiState.update { it.copy(timeline = emptyList()) }
+                    outboundObserverJob?.cancel()
+                    outboundObserverJob = null
+                    _uiState.update {
+                        it.copy(
+                            timeline = emptyList(),
+                            outboundStatusBySubmissionId = emptyMap(),
+                            pendingSessionMessages = emptyList(),
+                        )
+                    }
                 }
             }
         }
     }
 
     private fun observeTimelineFor(key: SessionKey) {
+        sessionProfileIndex[key.sessionId] = key.profileName
         timelineJob?.cancel()
         timelineJob = viewModelScope.launch {
             store.observeTimeline(key).collect { items ->
@@ -950,6 +1013,13 @@ class HermesShellViewModel(
 
         if (targetSessionId != null) {
             val targetProfile = draft.targetProfileName?.takeIf { it.isNotBlank() } ?: current.activeProfileName
+            val locked = current.lockedProfileName
+            if (!locked.isNullOrBlank() && !locked.equals(targetProfile, ignoreCase = true)) {
+                _uiState.update {
+                    it.copy(chatActionBanner = "Profile locked to $locked. Unlock in Settings → Security & Lock.")
+                }
+                return
+            }
             val sameSession = current.activeSessionId == targetSessionId && current.activeProfileName == targetProfile
             inEphemeralNewChat = false
             saveSessionUsageSnapshot(current)
@@ -980,6 +1050,7 @@ class HermesShellViewModel(
                     activeWorkspaceDestination = null,
                     workspaceHubOpen = false,
                     goneSessionRescue = null,
+                    smartReplySuggestion = if (sameSession) cur.smartReplySuggestion else null,
                     composerDraft = mergedDraft,
                     attachments = mergedAttachments,
                     outboundStatusBySubmissionId = emptyMap(),
@@ -1271,6 +1342,7 @@ class HermesShellViewModel(
             seedMessages = seedMessages,
         )
         profileSet.add(created.sessionId)
+        sessionProfileIndex[created.sessionId] = profileName
         val now = System.currentTimeMillis()
         store.upsertSession(
             SessionEntity(
@@ -1335,8 +1407,12 @@ class HermesShellViewModel(
                     sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
                 }
                 if (sessionId != existingSid) {
-                    _uiState.update { it.copy(activeSessionId = sessionId) }
-                    observeTimelineFor(SessionKey(serverId, profileName, sessionId))
+                    val stillSameContext = _uiState.value.activeProfileName == profileName &&
+                        _uiState.value.activeSessionId == existingSid
+                    if (stillSameContext) {
+                        _uiState.update { it.copy(activeSessionId = sessionId) }
+                        observeTimelineFor(SessionKey(serverId, profileName, sessionId))
+                    }
                 }
 
                 // Stage any shared image/file attachments via Hermes RPCs before prompt.submit.
@@ -1394,10 +1470,21 @@ class HermesShellViewModel(
                                 .joinToString("\n")
                             val restoredChips = nonLocalAttachments + remainingAttachments
                             perSessionAttachments[sessionId] = restoredChips
-                            _uiState.update { cur ->
-                                cur.copy(
-                                    composerDraft = SharePayloadExtractor.mergeDraftText(cur.composerDraft, restoredDraftBase),
-                                    attachments = restoredChips + cur.attachments,
+                            val stillOnSession = _uiState.value.activeProfileName == profileName &&
+                                _uiState.value.activeSessionId == sessionId
+                            if (stillOnSession) {
+                                _uiState.update { cur ->
+                                    cur.copy(
+                                        composerDraft = SharePayloadExtractor.mergeDraftText(cur.composerDraft, restoredDraftBase),
+                                        attachments = restoredChips + cur.attachments,
+                                    )
+                                }
+                            } else {
+                                savePersistedDraft(
+                                    serverId,
+                                    profileName,
+                                    sessionId,
+                                    SharePayloadExtractor.mergeDraftText(loadPersistedDraft(serverId, profileName, sessionId), restoredDraftBase),
                                 )
                             }
                             val banner = if (uploadedCount > 0) {
@@ -1502,8 +1589,10 @@ class HermesShellViewModel(
                                         submissionId = submissionId,
                                         nowMs = nowMs,
                                     )
-                                    _uiState.update { it.copy(activeSessionId = freshSid) }
-                                    observeTimelineFor(SessionKey(serverId, profileName, freshSid))
+                                    if (_uiState.value.activeProfileName == profileName && _uiState.value.activeSessionId == sessionId) {
+                                        _uiState.update { it.copy(activeSessionId = freshSid) }
+                                        observeTimelineFor(SessionKey(serverId, profileName, freshSid))
+                                    }
                                     gatewayClient.submitPrompt(params.copy(sessionId = freshSid))
                                 }.onSuccess {
                                     store.ackOutboundAction(submissionId)
@@ -1540,13 +1629,19 @@ class HermesShellViewModel(
                             } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
                                 // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
                                 store.markOutboundActionFailed(submissionId)
-                                _uiState.update {
-                                    it.copy(
-                                        composerDraft = finalText,
-                                        outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"),
-                                    )
+                                val stillOnSession = _uiState.value.activeProfileName == profileName &&
+                                    _uiState.value.activeSessionId == sessionId
+                                if (stillOnSession) {
+                                    _uiState.update {
+                                        it.copy(
+                                            composerDraft = finalText,
+                                            outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"),
+                                        )
+                                    }
+                                    handleGoneSession(sessionId, "session not found")
+                                } else {
+                                    savePersistedDraft(serverId, profileName, sessionId, finalText)
                                 }
-                                handleGoneSession(sessionId, "session not found")
                             } else {
                                 store.database.outboundActionDao().updateStatus(
                                     idempotencyKey = submissionId,
@@ -2216,9 +2311,11 @@ class HermesShellViewModel(
     }
 
     private fun openCanonicalBotChatInternal(profile: ProfileEntity) {
-        viewModelScope.launch {
+        profileSwitchJob?.cancel()
+        profileSwitchJob = viewModelScope.launch {
             val prevState = _uiState.value
             inEphemeralNewChat = false
+            pendingHydratingSessionId = null
             saveSessionUsageSnapshot(prevState)
             val prevServerId = prevState.activeServer?.serverId ?: profile.serverId
             savePersistedDraft(prevServerId, prevState.activeProfileName, prevState.activeSessionId, prevState.composerDraft)
@@ -2234,6 +2331,10 @@ class HermesShellViewModel(
             val restoredAttachments = restoreSessionAttachments(resolvedBotId)
             if (resolvedBotId == null) {
                 inEphemeralNewChat = true
+                timelineJob?.cancel()
+                timelineJob = null
+                outboundObserverJob?.cancel()
+                outboundObserverJob = null
             }
 
             _uiState.update { cur ->
@@ -2242,6 +2343,8 @@ class HermesShellViewModel(
                     activeProfileName = profile.name,
                     activeSessionId = resolvedBotId,
                     timeline = if (resolvedBotId == null) emptyList() else cur.timeline,
+                    outboundStatusBySubmissionId = emptyMap(),
+                    pendingSessionMessages = emptyList(),
                     activeModelLabel = profile.model?.takeIf { m -> m.isNotBlank() } ?: cur.activeModelLabel,
                     activeProviderName = profile.provider?.takeIf { p -> p.isNotBlank() } ?: cur.activeProviderName,
                     modelOverrideActive = false,
@@ -2803,13 +2906,13 @@ class HermesShellViewModel(
                     }
                 }
 
-                // Refresh profile list from host and select the newly created voice profile.
+                // Refresh profile list from host and pin only the dedicated voice profile (never switches text chat / Profile Lock).
                 runCatching { refreshProfilesAndFlushOutbox(ctx.serverId) }
                 runCatching { settingsRepository.setPreferredVoiceProfile(finalName) }
                 _uiState.update { cur ->
                     val modelNote = config.modelId?.substringAfterLast('/')?.let { " · $it" }.orEmpty()
                     cur.copy(
-                        activeProfileName = finalName,
+                        preferredVoiceProfile = finalName,
                         voiceSetup = cur.voiceSetup.copy(
                             isCreatingProfile = false,
                             selectedVoiceProfile = finalName,
@@ -3213,6 +3316,7 @@ class HermesShellViewModel(
                 activeWorkspaceDestination = destination,
                 workspaceHubOpen = false,
                 showPairingScreen = destination == WorkspaceDestination.PAIRING,
+                controlPlane = it.controlPlane.copy(statusBanner = null),
             )
         }
         when (destination) {
@@ -3548,14 +3652,29 @@ class HermesShellViewModel(
         }
     }
 
-    fun refreshCronJobs() {
+    fun refreshCronJobs(preserveBanner: Boolean = false) {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
-            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true, statusBanner = null)) }
+            _uiState.update {
+                it.copy(
+                    controlPlane = it.controlPlane.copy(
+                        isLoading = true,
+                        statusBanner = if (preserveBanner) it.controlPlane.statusBanner else null,
+                    )
+                )
+            }
             runCatching {
                 restClient.getCronJobs(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
             }.onSuccess { jobs ->
-                _uiState.update { it.copy(controlPlane = it.controlPlane.copy(cronJobs = jobs, isLoading = false, statusBanner = null)) }
+                _uiState.update {
+                    it.copy(
+                        controlPlane = it.controlPlane.copy(
+                            cronJobs = jobs,
+                            isLoading = false,
+                            statusBanner = if (preserveBanner) it.controlPlane.statusBanner else null,
+                        )
+                    )
+                }
             }.onFailure { err ->
                 android.util.Log.w("DiaktorControlPlane", "getCronJobs failed: ${err.message}", err)
                 _uiState.update {
@@ -3601,7 +3720,7 @@ class HermesShellViewModel(
                 )
             }.onSuccess {
                 _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Created scheduled job \"$name\".")) }
-                refreshCronJobs()
+                refreshCronJobs(preserveBanner = true)
             }.onFailure { err ->
                 _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Create cron job failed: ${err.message.orEmpty().take(80)}")) }
             }
@@ -3627,7 +3746,7 @@ class HermesShellViewModel(
                 )
             }.onSuccess {
                 _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Updated scheduled job \"$name\".")) }
-                refreshCronJobs()
+                refreshCronJobs(preserveBanner = true)
             }.onFailure { err ->
                 _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Update cron job failed: ${err.message.orEmpty().take(80)}")) }
             }
@@ -3641,17 +3760,24 @@ class HermesShellViewModel(
                 restClient.deleteCronJob(ctx.serverId, ctx.endpoint, jobId, ctx.profile, ctx.allowInsecureLan)
             }.onSuccess {
                 _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Deleted scheduled job.")) }
-                refreshCronJobs()
+                refreshCronJobs(preserveBanner = true)
             }.onFailure { err ->
                 _uiState.update { it.copy(controlPlane = it.controlPlane.copy(statusBanner = "Delete cron job failed: ${err.message.orEmpty().take(80)}")) }
             }
         }
     }
 
-    fun refreshSkillsMcpPlugins() {
+    fun refreshSkillsMcpPlugins(preserveBanner: Boolean = false) {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
-            _uiState.update { it.copy(controlPlane = it.controlPlane.copy(isLoading = true, statusBanner = null)) }
+            _uiState.update {
+                it.copy(
+                    controlPlane = it.controlPlane.copy(
+                        isLoading = true,
+                        statusBanner = if (preserveBanner) it.controlPlane.statusBanner else null,
+                    )
+                )
+            }
             val errors = mutableListOf<String>()
             val skills = runCatching {
                 restClient.getSkills(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
@@ -3683,7 +3809,8 @@ class HermesShellViewModel(
                         mcpServers = mcp?.servers ?: st.controlPlane.mcpServers,
                         plugins = mergedPlugins ?: st.controlPlane.plugins,
                         isLoading = false,
-                        statusBanner = errors.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+                        statusBanner = errors.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+                            ?: if (preserveBanner) st.controlPlane.statusBanner else null,
                     )
                 )
             }
@@ -3818,7 +3945,7 @@ class HermesShellViewModel(
                         )
                     )
                 }
-                refreshSkillsMcpPlugins()
+                refreshSkillsMcpPlugins(preserveBanner = true)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -4038,8 +4165,12 @@ class HermesShellViewModel(
             }
             return
         }
-        val targetProfile = requestedProfile
         val serverId = current.activeServer?.serverId
+        if (!serversLoaded || serverId == null) {
+            pendingNotificationTarget.set(profileName to sessionId)
+            return
+        }
+        val targetProfile = requestedProfile
         val profileChanged = targetProfile != current.activeProfileName
         val resolvedSessionId = when {
             !sessionId.isNullOrBlank() -> sessionId
@@ -4048,15 +4179,14 @@ class HermesShellViewModel(
         }
         val sameSession = !profileChanged && resolvedSessionId == current.activeSessionId
         inEphemeralNewChat = false
+        pendingHydratingSessionId = resolvedSessionId
         saveSessionUsageSnapshot(current)
-        if (serverId != null) {
-            savePersistedDraft(serverId, current.activeProfileName, current.activeSessionId, current.composerDraft)
-        }
+        savePersistedDraft(serverId, current.activeProfileName, current.activeSessionId, current.composerDraft)
         if (!sameSession) {
             saveSessionAttachments(current.activeSessionId, current.attachments)
         }
         val restoredDraft = when {
-            serverId != null && resolvedSessionId != null -> loadPersistedDraft(serverId, targetProfile, resolvedSessionId)
+            resolvedSessionId != null -> loadPersistedDraft(serverId, targetProfile, resolvedSessionId)
             profileChanged -> ""
             else -> current.composerDraft
         }
@@ -4072,10 +4202,10 @@ class HermesShellViewModel(
                 attachments = restoredAttachments,
             )
         }
-        if (serverId != null && profileChanged) {
+        if (profileChanged) {
             attachSessionObservers(serverId, targetProfile)
         }
-        if (serverId != null && !resolvedSessionId.isNullOrBlank()) {
+        if (!resolvedSessionId.isNullOrBlank()) {
             observeTimelineFor(SessionKey(serverId, targetProfile, resolvedSessionId))
             hydrateServerSessionHistoryIfConnected(serverId, targetProfile, resolvedSessionId)
             scheduleSmartReplyPoll(resolvedSessionId, afterTurnEnded = false)
@@ -4628,17 +4758,15 @@ class HermesShellViewModel(
 
     fun useSmartReply() {
         val suggestion = _uiState.value.smartReplySuggestion ?: return
-        _uiState.update { cur ->
-            cur.copy(
-                composerDraft = suggestion.text,
-                smartReplySuggestion = null,
-            )
-        }
+        dismissedSmartReplies[suggestion.sessionId] = suggestion.text
+        _uiState.update { it.copy(smartReplySuggestion = null) }
+        updateComposerDraft(suggestion.text)
         dismissSmartReplyOnGateway(suggestion.sessionId)
     }
 
     fun dismissSmartReply() {
         val suggestion = _uiState.value.smartReplySuggestion ?: return
+        dismissedSmartReplies[suggestion.sessionId] = suggestion.text
         _uiState.update { it.copy(smartReplySuggestion = null) }
         dismissSmartReplyOnGateway(suggestion.sessionId)
     }
@@ -4713,7 +4841,14 @@ class HermesShellViewModel(
             for (waitMs in waits) {
                 if (waitMs > 0L) delay(waitMs)
                 val cur = _uiState.value
-                if (!cur.smartRepliesEnabled || cur.activeSessionId != sessionId || cur.isGenerating) return@launch
+                if (!cur.smartRepliesEnabled ||
+                    cur.activeSessionId != sessionId ||
+                    cur.activeProfileName != ctx.profile ||
+                    cur.activeServer?.serverId != ctx.serverId ||
+                    cur.isGenerating
+                ) {
+                    return@launch
+                }
                 val outcome = runCatching {
                     restClient.getNextPromptSuggestion(
                         serverId = ctx.serverId,
@@ -4737,8 +4872,16 @@ class HermesShellViewModel(
                 val resp = outcome.getOrNull() ?: continue
                 val text = resp.suggestion?.text?.trim().orEmpty()
                 if (text.isNotEmpty()) {
+                    if (dismissedSmartReplies[sessionId] == text) {
+                        return@launch
+                    }
                     _uiState.update { st ->
-                        if (st.smartRepliesEnabled && st.activeSessionId == sessionId && !st.isGenerating) {
+                        if (st.smartRepliesEnabled &&
+                            st.activeSessionId == sessionId &&
+                            st.activeProfileName == ctx.profile &&
+                            st.activeServer?.serverId == ctx.serverId &&
+                            !st.isGenerating
+                        ) {
                             st.copy(
                                 smartReplySuggestion = SmartReplySuggestion(sessionId = sessionId, text = text),
                                 smartRepliesPluginStatus = SmartRepliesPluginStatus.READY,
@@ -4780,78 +4923,107 @@ class HermesShellViewModel(
                 }
                 return@launch
             }
-            val probeErr = runCatching {
+            val probeOutcome = runCatching {
                 restClient.getNextPromptSuggestion(ctx.serverId, ctx.endpoint, "", ctx.profile, ctx.allowInsecureLan)
-            }.exceptionOrNull()
-            val needsRestart = probeErr is RestApiException && probeErr.statusCode == 404
-            nextPromptPluginCache[cacheKey] = (!needsRestart) to System.currentTimeMillis()
-            _uiState.update {
-                it.copy(
-                    smartRepliesPluginStatus = if (needsRestart) SmartRepliesPluginStatus.NEEDS_RESTART else SmartRepliesPluginStatus.READY,
-                    smartRepliesStatusNote = if (needsRestart) {
-                        "Plugin installed — restart Hermes gateway to activate Smart Replies."
-                    } else {
-                        "Next Prompt plugin active on this host."
-                    },
-                )
+            }
+            val probeErr = probeOutcome.exceptionOrNull()
+            when {
+                probeOutcome.isSuccess -> {
+                    nextPromptPluginCache[cacheKey] = true to System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            smartRepliesPluginStatus = SmartRepliesPluginStatus.READY,
+                            smartRepliesStatusNote = "Next Prompt plugin active on this host.",
+                        )
+                    }
+                }
+                probeErr is RestApiException && probeErr.statusCode == 404 -> {
+                    nextPromptPluginCache[cacheKey] = false to System.currentTimeMillis()
+                    _uiState.update {
+                        it.copy(
+                            smartRepliesPluginStatus = SmartRepliesPluginStatus.NEEDS_RESTART,
+                            smartRepliesStatusNote = "Plugin installed — restart Hermes gateway to activate Smart Replies.",
+                        )
+                    }
+                }
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            smartRepliesPluginStatus = SmartRepliesPluginStatus.UNKNOWN,
+                            smartRepliesStatusNote = "Could not verify Smart Replies route: ${probeErr?.message.orEmpty().take(80)}",
+                        )
+                    }
+                }
             }
         }
     }
 
     fun installSmartRepliesPlugin() {
-        if (_uiState.value.smartRepliesPluginStatus == SmartRepliesPluginStatus.INSTALLING) return
+        if (!smartRepliesInstallInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val ctx = activeEndpointContext() ?: return@launch
-            _uiState.update {
-                it.copy(
-                    smartRepliesPluginStatus = SmartRepliesPluginStatus.INSTALLING,
-                    smartRepliesStatusNote = "Installing Next Prompt plugin on Hermes host…",
-                )
-            }
-            val toggled = runCatching {
-                val reply = gatewayClient.managePlugin(
-                    com.hermes.android.protocol.model.PluginsManageParams(
-                        action = "toggle",
-                        name = HermesRestClient.NEXT_PROMPT_PLUGIN_NAME,
-                        enable = true,
-                        profile = ctx.profile,
+            try {
+                val ctx = activeEndpointContext() ?: return@launch
+                _uiState.update {
+                    it.copy(
+                        smartRepliesPluginStatus = SmartRepliesPluginStatus.INSTALLING,
+                        smartRepliesStatusNote = "Installing Next Prompt plugin on Hermes host…",
                     )
-                )
-                ((reply as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true
-            }.getOrDefault(false)
-
-            var installedOk = toggled && runCatching {
-                restClient.rescanDashboardPlugins(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-                val hub = restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-                (hub.plugins + hub.agentPlugins + hub.orphanDashboardPlugins)
-                    .any { it.name.equals(HermesRestClient.NEXT_PROMPT_PLUGIN_NAME, ignoreCase = true) && it.enabled != false }
-            }.getOrDefault(false)
-
-            if (!installedOk) {
-                val installResult = runCatching {
-                    gatewayClient.managePlugin(
+                }
+                val toggled = runCatching {
+                    val reply = gatewayClient.managePlugin(
                         com.hermes.android.protocol.model.PluginsManageParams(
-                            action = "install",
-                            identifier = HermesRestClient.NEXT_PROMPT_PLUGIN_REPO,
-                            ref = HermesRestClient.NEXT_PROMPT_PLUGIN_REF,
+                            action = "toggle",
+                            name = HermesRestClient.NEXT_PROMPT_PLUGIN_NAME,
                             enable = true,
                             profile = ctx.profile,
                         )
                     )
+                    ((reply as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true
+                }.getOrDefault(false)
+
+                val installedOk = toggled && runCatching {
                     restClient.rescanDashboardPlugins(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-                }
-                if (installResult.isFailure) {
-                    _uiState.update {
-                        it.copy(
-                            smartRepliesPluginStatus = SmartRepliesPluginStatus.NOT_INSTALLED,
-                            smartRepliesStatusNote = "Install failed: ${installResult.exceptionOrNull()?.message.orEmpty().take(90)}",
+                    val hub = restClient.getPluginsHub(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
+                    (hub.plugins + hub.agentPlugins + hub.orphanDashboardPlugins)
+                        .any { it.name.equals(HermesRestClient.NEXT_PROMPT_PLUGIN_NAME, ignoreCase = true) && it.enabled != false }
+                }.getOrDefault(false)
+
+                if (!installedOk) {
+                    val installResult = runCatching {
+                        val reply = gatewayClient.managePlugin(
+                            com.hermes.android.protocol.model.PluginsManageParams(
+                                action = "install",
+                                identifier = HermesRestClient.NEXT_PROMPT_PLUGIN_REPO,
+                                ref = HermesRestClient.NEXT_PROMPT_PLUGIN_REF,
+                                enable = true,
+                                profile = ctx.profile,
+                            )
                         )
+                        val replyObj = reply as? JsonObject
+                        val okFlag = (replyObj?.get("ok") as? JsonPrimitive)?.booleanOrNull
+                        if (okFlag == false) {
+                            val detail = (replyObj["error"] as? JsonPrimitive)?.contentOrNull
+                                ?: (replyObj["message"] as? JsonPrimitive)?.contentOrNull
+                                ?: "host rejected plugin install"
+                            throw IllegalStateException(detail)
+                        }
+                        restClient.rescanDashboardPlugins(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
                     }
-                    return@launch
+                    if (installResult.isFailure) {
+                        _uiState.update {
+                            it.copy(
+                                smartRepliesPluginStatus = SmartRepliesPluginStatus.NOT_INSTALLED,
+                                smartRepliesStatusNote = "Install failed: ${installResult.exceptionOrNull()?.message.orEmpty().take(90)}",
+                            )
+                        }
+                        return@launch
+                    }
                 }
+                nextPromptPluginCache.clear()
+                refreshSmartRepliesPluginStatus()
+            } finally {
+                smartRepliesInstallInFlight.set(false)
             }
-            nextPromptPluginCache.clear()
-            refreshSmartRepliesPluginStatus()
         }
     }
 
@@ -4961,7 +5133,15 @@ class HermesShellViewModel(
                         }
                     }
                 } else {
-                    params.sessionId
+                    runCatching {
+                        ensureServerSessionAttached(
+                            serverId = serverId,
+                            profileName = action.profileName,
+                            localOrServerSessionId = params.sessionId,
+                            titleHint = params.text.take(48),
+                            forceCreateNew = false,
+                        )
+                    }.getOrNull()
                 }
 
                 if (targetSid == null) {
@@ -4989,18 +5169,44 @@ class HermesShellViewModel(
                     .onSuccess { store.ackOutboundAction(action.idempotencyKey) }
                     .onFailure { err ->
                         val msg = err.message.orEmpty()
-                        val permanent = msg.contains("not_found", ignoreCase = true) ||
-                            msg.contains("404") ||
-                            action.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS
-                        if (permanent) {
+                        if (isSessionNotOwnedError(msg)) {
                             store.markOutboundActionFailed(action.idempotencyKey)
-                        } else {
-                            store.database.outboundActionDao().updateStatus(
+                            val conflictEntry = PendingMessageEntry(
                                 idempotencyKey = action.idempotencyKey,
-                                status = "queued",
-                                attemptIncrement = 0,
-                                attemptAt = System.currentTimeMillis(),
+                                sessionId = targetSid,
+                                profileName = action.profileName,
+                                text = params.text,
+                                status = "failed",
+                                isSessionNotOwned = true,
+                                errorDetail = "This chat is open in another window. Start a new conversation with this message?",
+                                createdAt = action.createdAt,
                             )
+                            failedPendingBySession
+                                .computeIfAbsent(targetSid) { ConcurrentHashMap() }[action.idempotencyKey] = conflictEntry
+                            if (_uiState.value.activeSessionId == targetSid && _uiState.value.activeProfileName == action.profileName) {
+                                _uiState.update { cur ->
+                                    val updatedPending = (cur.pendingSessionMessages.filterNot { it.idempotencyKey == action.idempotencyKey } + conflictEntry)
+                                        .sortedBy { it.createdAt }
+                                    cur.copy(
+                                        outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId + (action.idempotencyKey to "failed"),
+                                        pendingSessionMessages = updatedPending,
+                                    )
+                                }
+                            }
+                        } else {
+                            val permanent = msg.contains("not_found", ignoreCase = true) ||
+                                msg.contains("404") ||
+                                action.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS
+                            if (permanent) {
+                                store.markOutboundActionFailed(action.idempotencyKey)
+                            } else {
+                                store.database.outboundActionDao().updateStatus(
+                                    idempotencyKey = action.idempotencyKey,
+                                    status = "queued",
+                                    attemptIncrement = 0,
+                                    attemptAt = System.currentTimeMillis(),
+                                )
+                            }
                         }
                     }
             }

@@ -70,6 +70,16 @@ interface SessionDao {
 
     @Query(
         """
+        SELECT profileName FROM sessions
+        WHERE serverId = :serverId AND sessionId = :sessionId
+        ORDER BY lastActiveAt DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findProfileForSession(serverId: String, sessionId: String): String?
+
+    @Query(
+        """
         SELECT * FROM sessions
         WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
         LIMIT 1

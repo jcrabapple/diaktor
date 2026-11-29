@@ -478,55 +478,64 @@ fun InstrumentDeckShell(
             )
         }
 
+        val hasOwnTopBar = state.activeWorkspaceDestination != null &&
+            state.activeWorkspaceDestination != WorkspaceDestination.HOME &&
+            state.activeWorkspaceDestination != WorkspaceDestination.PAIRING &&
+            !state.showPairingScreen &&
+            !state.workspaceHubOpen
+
         val centerStageWithDock: @Composable (Modifier) -> Unit = { stageModifier ->
             Column(
                 modifier = stageModifier
                     .fillMaxHeight()
+                    .then(if (hasOwnTopBar) Modifier.statusBarsPadding() else Modifier)
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                InstrumentDeckTopBar(
-                    screenWidth = screenWidth,
-                    isTablet = isTablet,
-                    state = state,
-                    onProfileClick = {
-                        onDrawerOpened?.invoke()
-                        if (isTablet) {
-                            sidebarExpanded = !sidebarExpanded
-                        } else {
-                            drawerScope.launch { drawerState.open() }
-                        }
-                    },
-                    onHubOrPaneClick = {
-                        if (isTablet) {
-                            onToggleRightContextPane()
-                        } else {
-                            onOpenWorkspaceHub(!state.workspaceHubOpen)
-                        }
-                    },
-                    onSubagentPillClick = {
-                        if (isTablet) {
-                            onSelectContextPaneTab(ContextPaneTab.AGENTS)
-                            if (!state.rightContextPaneOpen) onToggleRightContextPane()
-                        } else {
-                            onNavigateWorkspace(WorkspaceDestination.COMMAND_CENTER)
-                        }
-                    },
-                    onOpenUsageModal = onOpenUsageModal,
-                    onCompressSession = onCompressSession,
-                    onArchiveActiveChat = if (onArchiveSession != null && state.activeSessionId != null) {
-                        { onArchiveSession(state.activeSessionId, true) }
-                    } else null,
-                    onDeleteActiveChat = if (onDeleteSession != null && state.activeSessionId != null) {
-                        { onDeleteSession(state.activeSessionId) }
-                    } else null,
-                    onOpenChatSearch = {
-                        chatSearchOpen = true
-                    },
-                    keepScreenAwake = keepScreenAwake,
-                    onToggleKeepScreenAwake = { keepScreenAwake = !keepScreenAwake },
-                    onRefreshHome = onRefreshHome,
-                )
+                if (!hasOwnTopBar) {
+                    InstrumentDeckTopBar(
+                        screenWidth = screenWidth,
+                        isTablet = isTablet,
+                        state = state,
+                        onProfileClick = {
+                            onDrawerOpened?.invoke()
+                            if (isExpandedTablet) {
+                                sidebarExpanded = !sidebarExpanded
+                            } else {
+                                drawerScope.launch { drawerState.open() }
+                            }
+                        },
+                        onHubOrPaneClick = {
+                            if (isTablet) {
+                                onToggleRightContextPane()
+                            } else {
+                                onOpenWorkspaceHub(!state.workspaceHubOpen)
+                            }
+                        },
+                        onSubagentPillClick = {
+                            if (isTablet) {
+                                onSelectContextPaneTab(ContextPaneTab.AGENTS)
+                                if (!state.rightContextPaneOpen) onToggleRightContextPane()
+                            } else {
+                                onNavigateWorkspace(WorkspaceDestination.COMMAND_CENTER)
+                            }
+                        },
+                        onOpenUsageModal = onOpenUsageModal,
+                        onCompressSession = onCompressSession,
+                        onArchiveActiveChat = if (onArchiveSession != null && state.activeSessionId != null) {
+                            { onArchiveSession(state.activeSessionId, true) }
+                        } else null,
+                        onDeleteActiveChat = if (onDeleteSession != null && state.activeSessionId != null) {
+                            { onDeleteSession(state.activeSessionId) }
+                        } else null,
+                        onOpenChatSearch = {
+                            chatSearchOpen = true
+                        },
+                        keepScreenAwake = keepScreenAwake,
+                        onToggleKeepScreenAwake = { keepScreenAwake = !keepScreenAwake },
+                        onRefreshHome = onRefreshHome,
+                    )
+                }
 
                 if (chatSearchOpen && isInChatTimeline) {
                     InChatSearchBar(
@@ -1032,10 +1041,12 @@ fun InstrumentDeckShell(
                     )
                 }
 
-                // Morphing Bottom Live Dock — ALWAYS outside navigation / Workspace Hub overlays!
-                // On the Voice-First Home screen, hide the text composer bar unless an active voice call mini-bar is live.
-                val showDock = (!state.showPairingScreen && state.activeWorkspaceDestination != WorkspaceDestination.HOME) ||
-                    state.dockState == LiveDockState.ACTIVE_MINI_BAR
+                // Morphing Bottom Live Dock — ALWAYS keeps active voice call mini-bar mounted,
+                // while showing the text chat composer only on the active chat timeline (`UX-B1`).
+                val showTextComposer = !state.showPairingScreen &&
+                    state.activeWorkspaceDestination == null &&
+                    !state.workspaceHubOpen
+                val showDock = showTextComposer || state.dockState == LiveDockState.ACTIVE_MINI_BAR
                 if (showDock) {
                     val dockModifier = if (isTablet) {
                         Modifier
@@ -1113,72 +1124,95 @@ fun InstrumentDeckShell(
                 centerStageWithDock(Modifier.fillMaxSize())
             }
         } else {
-            // Tablet / Unfolded (>= 600dp): Left Rail or Persistent Sidebar + Center Stage + Toggleable Right Context Pane
-            Row(modifier = Modifier.fillMaxSize()) {
-                if (sidebarExpanded && isExpandedTablet) {
-                    Box(
-                        modifier = Modifier
-                            .width(260.dp)
-                            .fillMaxHeight()
-                            .testTag("tablet_expanded_sidebar"),
-                    ) {
-                        drawerBody()
+            // Tablet / Unfolded (>= 600dp): Left Rail or Persistent Sidebar + Center Stage + Toggleable Right Context Pane.
+            // Medium tablets (600dp..839dp) wrap the Rail + Stage in ModalNavigationDrawer so the Roster button opens the drawer (`UX-B2`).
+            val tabletBody: @Composable () -> Unit = {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (sidebarExpanded && isExpandedTablet) {
+                        Box(
+                            modifier = Modifier
+                                .width(260.dp)
+                                .fillMaxHeight()
+                                .testTag("tablet_expanded_sidebar"),
+                        ) {
+                            drawerBody()
+                        }
+                        VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    } else {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .width(80.dp)
+                                .fillMaxHeight()
+                                .testTag("tablet_navigation_rail"),
+                        ) {
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = {
+                                    onDrawerOpened?.invoke()
+                                    if (isExpandedTablet) {
+                                        sidebarExpanded = true
+                                    } else {
+                                        drawerScope.launch { drawerState.open() }
+                                    }
+                                },
+                                icon = { Icon(Icons.Outlined.Menu, contentDescription = "Sessions & Bot Roster") },
+                                label = { Text("Roster") },
+                            )
+                            NavigationRailItem(
+                                selected = state.activeWorkspaceDestination == null && !state.workspaceHubOpen,
+                                onClick = { onNavigateWorkspace(null) },
+                                icon = { Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Chat") },
+                                label = { Text("Chat") },
+                            )
+                            NavigationRailItem(
+                                selected = state.workspaceHubOpen,
+                                onClick = { onOpenWorkspaceHub(!state.workspaceHubOpen) },
+                                icon = { Icon(Icons.Outlined.GridView, contentDescription = "Workspace Hub") },
+                                label = { Text("Hub") },
+                            )
+                            NavigationRailItem(
+                                selected = state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS,
+                                onClick = { onNavigateWorkspace(WorkspaceDestination.SETTINGS) },
+                                icon = { Icon(Icons.Outlined.Settings, contentDescription = "Settings") },
+                                label = { Text("Settings") },
+                            )
+                        }
+                        VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                } else {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .width(80.dp)
-                            .fillMaxHeight()
-                            .testTag("tablet_navigation_rail"),
-                    ) {
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = {
-                                if (isExpandedTablet) {
-                                    sidebarExpanded = true
-                                } else {
-                                    drawerScope.launch { drawerState.open() }
-                                }
-                            },
-                            icon = { Icon(Icons.Outlined.Menu, contentDescription = "Sessions & Bot Roster") },
-                            label = { Text("Roster") },
-                        )
-                        NavigationRailItem(
-                            selected = state.activeWorkspaceDestination == null && !state.workspaceHubOpen,
-                            onClick = { onNavigateWorkspace(null) },
-                            icon = { Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Chat") },
-                            label = { Text("Chat") },
-                        )
-                        NavigationRailItem(
-                            selected = state.workspaceHubOpen,
-                            onClick = { onOpenWorkspaceHub(!state.workspaceHubOpen) },
-                            icon = { Icon(Icons.Outlined.GridView, contentDescription = "Workspace Hub") },
-                            label = { Text("Hub") },
-                        )
-                        NavigationRailItem(
-                            selected = state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS,
-                            onClick = { onNavigateWorkspace(WorkspaceDestination.SETTINGS) },
-                            icon = { Icon(Icons.Outlined.Settings, contentDescription = "Settings") },
-                            label = { Text("Settings") },
+
+                    centerStageWithDock(Modifier.weight(1f))
+
+                    // Toggleable Right Context Pane (stream state lives in state.contextPaneState above this conditional!)
+                    if (state.rightContextPaneOpen) {
+                        VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        TabletRightContextPane(
+                            state = state.contextPaneState,
+                            onSelectTab = onSelectContextPaneTab,
+                            modifier = Modifier
+                                .width(if (isExpandedTablet) 340.dp else 280.dp)
+                                .fillMaxHeight(),
                         )
                     }
-                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                 }
-
-                centerStageWithDock(Modifier.weight(1f))
-
-                // Toggleable Right Context Pane (stream state lives in state.contextPaneState above this conditional!)
-                if (state.rightContextPaneOpen) {
-                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                    TabletRightContextPane(
-                        state = state.contextPaneState,
-                        onSelectTab = onSelectContextPaneTab,
-                        modifier = Modifier
-                            .width(if (isExpandedTablet) 340.dp else 280.dp)
-                            .fillMaxHeight(),
-                    )
+            }
+            if (isExpandedTablet) {
+                tabletBody()
+            } else {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                            windowInsets = WindowInsets.navigationBars,
+                            modifier = Modifier.width(320.dp),
+                        ) {
+                            drawerBody()
+                        }
+                    },
+                ) {
+                    tabletBody()
                 }
             }
         }

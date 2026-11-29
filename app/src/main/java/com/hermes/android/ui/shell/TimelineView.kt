@@ -323,10 +323,12 @@ fun InstrumentDeckTimeline(
     var inspectedTool by remember { mutableStateOf<TimelineItemEntity?>(null) }
     var selectTextSheetBody by remember { mutableStateOf<String?>(null) }
     val visibleItems = remember(items) {
-        items.filterNot { item ->
-            com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(
+        items.filterIndexed { idx, item ->
+            !com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(
                 displayKind = item.displayKind,
                 content = item.content,
+                role = item.role,
+                isFirstMessage = idx == 0,
             )
         }
     }

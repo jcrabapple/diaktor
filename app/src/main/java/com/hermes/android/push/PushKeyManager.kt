@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -169,6 +170,16 @@ object HermesPushProcessor {
     const val EXTRA_PROFILE = "hermes_push_profile"
     const val EXTRA_SESSION_ID = "hermes_push_session_id"
     const val EXTRA_PROMPT_ID = "hermes_push_prompt_id"
+    const val EXTRA_SERVER_ID = "hermes_push_server_id"
+
+    private fun actionUri(kind: String, vararg segments: String?): Uri =
+        Uri.Builder()
+            .scheme("diaktor")
+            .authority(kind)
+            .apply {
+                segments.forEach { seg -> appendPath(seg.orEmpty()) }
+            }
+            .build()
 
     suspend fun decryptPayload(
         keyManager: PushKeyManager,
@@ -191,13 +202,16 @@ object HermesPushProcessor {
         context: Context,
         payload: DecryptedPushPayload,
         appLocked: Boolean = AppLockStore.blocksNotificationReplies(context),
+        serverId: String? = null,
     ): Notification {
         val notificationId = payload.promptId.hashCode().takeIf { it != 0 } ?: 7101
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            data = actionUri("open-approval", serverId, payload.profile, payload.sessionId, payload.promptId)
             putExtra(EXTRA_PROFILE, payload.profile)
             putExtra(EXTRA_SESSION_ID, payload.sessionId)
             putExtra(EXTRA_PROMPT_ID, payload.promptId)
+            if (!serverId.isNullOrBlank()) putExtra(EXTRA_SERVER_ID, serverId)
         }
         val pi = PendingIntent.getActivity(
             context,
@@ -219,11 +233,13 @@ object HermesPushProcessor {
         if (!appLocked && payload.kind.equals("approval", ignoreCase = true) && payload.promptId.isNotBlank()) {
             val allowOnceIntent = Intent(context, ApprovalActionReceiver::class.java).apply {
                 action = ApprovalActionReceiver.ACTION_APPROVAL_DECISION
+                data = actionUri("approval", serverId, payload.promptId, ApprovalShadeHandler.CHOICE_ONCE)
                 putExtra(ApprovalActionReceiver.EXTRA_REQUEST_ID, payload.promptId)
                 putExtra(ApprovalActionReceiver.EXTRA_CHOICE, ApprovalShadeHandler.CHOICE_ONCE)
                 putExtra(ApprovalActionReceiver.EXTRA_PROFILE, payload.profile)
                 putExtra(ApprovalActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
                 putExtra(ApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                if (!serverId.isNullOrBlank()) putExtra(ApprovalActionReceiver.EXTRA_SERVER_ID, serverId)
             }
             val allowPi = PendingIntent.getBroadcast(
                 context,
@@ -234,11 +250,13 @@ object HermesPushProcessor {
 
             val denyIntent = Intent(context, ApprovalActionReceiver::class.java).apply {
                 action = ApprovalActionReceiver.ACTION_APPROVAL_DECISION
+                data = actionUri("approval", serverId, payload.promptId, ApprovalShadeHandler.CHOICE_DENY)
                 putExtra(ApprovalActionReceiver.EXTRA_REQUEST_ID, payload.promptId)
                 putExtra(ApprovalActionReceiver.EXTRA_CHOICE, ApprovalShadeHandler.CHOICE_DENY)
                 putExtra(ApprovalActionReceiver.EXTRA_PROFILE, payload.profile)
                 putExtra(ApprovalActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
                 putExtra(ApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                if (!serverId.isNullOrBlank()) putExtra(ApprovalActionReceiver.EXTRA_SERVER_ID, serverId)
             }
             val denyPi = PendingIntent.getBroadcast(
                 context,
@@ -247,17 +265,29 @@ object HermesPushProcessor {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            builder.addAction(0, "Allow Once", allowPi)
-            builder.addAction(0, "Deny", denyPi)
+            builder.addAction(
+                NotificationCompat.Action.Builder(0, "Allow Once", allowPi)
+                    .setAuthenticationRequired(true)
+                    .build()
+            )
+            builder.addAction(
+                NotificationCompat.Action.Builder(0, "Deny", denyPi)
+                    .setAuthenticationRequired(true)
+                    .build()
+            )
         }
         return builder.build()
     }
 
-    fun postNotification(context: Context, payload: DecryptedPushPayload) {
+    fun postNotification(
+        context: Context,
+        payload: DecryptedPushPayload,
+        serverId: String? = null,
+    ) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannels(nm)
         val notificationId = payload.promptId.hashCode().takeIf { it != 0 } ?: 7101
-        val notification = buildApprovalNotification(context, payload)
+        val notification = buildApprovalNotification(context, payload, serverId = serverId)
         runCatching { nm.notify(notificationId, notification) }
     }
 
@@ -268,12 +298,15 @@ object HermesPushProcessor {
         title: String,
         preview: String,
         appLocked: Boolean = AppLockStore.blocksNotificationReplies(context),
+        serverId: String? = null,
     ): Notification {
-        val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7201
+        val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7209
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            data = actionUri("open-reply", serverId, profileName, sessionId)
             putExtra(EXTRA_PROFILE, profileName)
             putExtra(EXTRA_SESSION_ID, sessionId)
+            if (!serverId.isNullOrBlank()) putExtra(EXTRA_SERVER_ID, serverId)
         }
         val contentPi = PendingIntent.getActivity(
             context,
@@ -302,9 +335,11 @@ object HermesPushProcessor {
             val replyIntent = Intent(context, NotificationReplyReceiver::class.java).apply {
                 action = NotificationReplyReceiver.ACTION_INLINE_REPLY
                 setPackage(context.packageName)
+                data = actionUri("reply", serverId, profileName, sessionId)
                 putExtra(NotificationReplyReceiver.EXTRA_PROFILE, profileName)
                 putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
                 putExtra(NotificationReplyReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+                if (!serverId.isNullOrBlank()) putExtra(NotificationReplyReceiver.EXTRA_SERVER_ID, serverId)
             }
             val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -320,6 +355,7 @@ object HermesPushProcessor {
             val replyAction = NotificationCompat.Action.Builder(0, "Reply", replyPi)
                 .addRemoteInput(remoteInput)
                 .setAllowGeneratedReplies(false)
+                .setAuthenticationRequired(true)
                 .build()
             builder.addAction(replyAction)
         }
@@ -332,11 +368,12 @@ object HermesPushProcessor {
         sessionId: String,
         title: String,
         preview: String,
+        serverId: String? = null,
     ) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannels(nm)
-        val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7201
-        val notification = buildChatReplyNotification(context, profileName, sessionId, title, preview)
+        val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7209
+        val notification = buildChatReplyNotification(context, profileName, sessionId, title, preview, serverId = serverId)
         runCatching { nm.notify(notificationId, notification) }
     }
 
@@ -353,7 +390,10 @@ object HermesPushProcessor {
         val statusText = when (outcome) {
             ApprovalShadeOutcome.SENT, ApprovalShadeOutcome.RESOLVED ->
                 if (choice == ApprovalShadeHandler.CHOICE_ONCE) "Approved once" else "Denied"
-            ApprovalShadeOutcome.REFUSED_APP_LOCKED -> "Unlock Diaktor to respond to approvals"
+            ApprovalShadeOutcome.REFUSED_APP_LOCKED,
+            ApprovalShadeOutcome.REFUSED_DEVICE_LOCKED -> "Unlock device to respond to approvals"
+            ApprovalShadeOutcome.REFUSED_PROFILE_LOCKED -> "Blocked by Profile Lock"
+            ApprovalShadeOutcome.REFUSED_SERVER_MISMATCH -> "Host changed — open Diaktor to review"
             ApprovalShadeOutcome.DISCONNECTED -> "Disconnected — open Diaktor to respond"
             ApprovalShadeOutcome.STALE -> "Approval request already resolved or expired"
             ApprovalShadeOutcome.REFUSED_INVALID_CHOICE, ApprovalShadeOutcome.FAILED ->
@@ -393,8 +433,10 @@ object HermesPushProcessor {
         val statusText = when (outcome) {
             NotificationReplyOutcome.SENT -> "Replied"
             NotificationReplyOutcome.QUEUED_OFFLINE -> "Reply queued — will send on reconnect"
-            NotificationReplyOutcome.REFUSED_APP_LOCKED -> "Unlock Diaktor to reply"
+            NotificationReplyOutcome.REFUSED_APP_LOCKED,
+            NotificationReplyOutcome.REFUSED_DEVICE_LOCKED -> "Unlock device to reply"
             NotificationReplyOutcome.REFUSED_PROFILE_LOCKED -> "Blocked by Profile Lock"
+            NotificationReplyOutcome.REFUSED_SERVER_MISMATCH -> "Host changed — open Diaktor to reply"
             NotificationReplyOutcome.UNKNOWN_SESSION,
             NotificationReplyOutcome.EMPTY_REPLY,
             NotificationReplyOutcome.FAILED -> "Could not send reply — open Diaktor"

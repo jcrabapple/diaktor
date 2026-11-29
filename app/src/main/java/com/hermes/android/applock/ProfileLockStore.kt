@@ -30,8 +30,10 @@ class ProfileLockStore(
         private const val KEY_LOCKED_PROFILE = "locked_profile_name"
 
         fun isProfileAllowed(context: Context, profileName: String?): Boolean {
-            val locked = runCatching { ProfileLockStore(context).readLockedProfile() }.getOrNull() ?: return true
-            if (profileName.isNullOrBlank()) return true
+            val locked = runCatching { ProfileLockStore(context).readLockedProfile() }
+                .getOrElse { return false }
+                ?: return true
+            if (profileName.isNullOrBlank()) return false
             return locked.equals(profileName.trim(), ignoreCase = true)
         }
     }

@@ -2781,8 +2781,10 @@ fun SearchableSettingsScreen(
 @Composable
 private fun ControlPlaneStatusBanner(message: String) {
     val cs = MaterialTheme.colorScheme
+    val isError = message.contains("error", ignoreCase = true) ||
+        message.contains("failed", ignoreCase = true)
     Surface(
-        color = cs.secondaryContainer,
+        color = if (isError) cs.errorContainer else cs.secondaryContainer,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("control_plane_status_banner"),
@@ -2790,7 +2792,7 @@ private fun ControlPlaneStatusBanner(message: String) {
         Text(
             text = message,
             style = MaterialTheme.typography.labelMedium,
-            color = cs.onSecondaryContainer,
+            color = if (isError) cs.onErrorContainer else cs.onSecondaryContainer,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
