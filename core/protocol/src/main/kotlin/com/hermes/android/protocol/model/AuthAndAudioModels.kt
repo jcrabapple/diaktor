@@ -78,10 +78,21 @@ data class NativeTokenExchangeResponse(
     @SerialName("refresh_token") val refreshToken: String = "",
     @SerialName("token_type") val tokenType: String = "Bearer",
     @SerialName("expires_in") val expiresIn: Int = 0,
+    @SerialName("expires_at") val expiresAt: Double? = null,
+    val provider: String = "",
+    @SerialName("user_id") val userId: String = "",
+) {
+    override fun toString(): String =
+        "NativeTokenExchangeResponse(accessToken=${SecretRedactor.REDACTED}, refreshToken=${SecretRedactor.REDACTED}, expiresIn=$expiresIn, expiresAt=$expiresAt, provider=$provider)"
+}
+
+@Serializable
+data class NativeTokenRefreshRequest(
+    @SerialName("refresh_token") val refreshToken: String,
     val provider: String = "",
 ) {
     override fun toString(): String =
-        "NativeTokenExchangeResponse(accessToken=${SecretRedactor.REDACTED}, refreshToken=${SecretRedactor.REDACTED}, expiresIn=$expiresIn)"
+        "NativeTokenRefreshRequest(refreshToken=${SecretRedactor.REDACTED}, provider=$provider)"
 }
 
 /**
@@ -120,11 +131,16 @@ data class MobilePairResponse(
     @SerialName("default_profile") val defaultProfile: String,
     @SerialName("profile_scope") val profileScope: String,
     val endpoints: List<EndpointDescriptor>,
+    @SerialName("refresh_token") val refreshToken: String? = null,
+    @SerialName("access_token_expires_at_ms") val accessTokenExpiresAtMs: Long? = null,
+    @SerialName("auth_provider") val authProvider: String? = null,
 ) {
     override fun toString(): String =
         "MobilePairResponse(serverId=$serverId, serverName=$serverName, deviceId=$deviceId, " +
-            "bearerToken=${SecretRedactor.REDACTED}, defaultProfile=$defaultProfile, " +
-            "profileScope=$profileScope, endpoints=$endpoints)"
+            "bearerToken=${SecretRedactor.REDACTED}, " +
+            "refreshToken=${if (refreshToken.isNullOrBlank()) "none" else SecretRedactor.REDACTED}, " +
+            "accessTokenExpiresAtMs=$accessTokenExpiresAtMs, authProvider=$authProvider, " +
+            "defaultProfile=$defaultProfile, profileScope=$profileScope, endpoints=$endpoints)"
 }
 
 @Serializable

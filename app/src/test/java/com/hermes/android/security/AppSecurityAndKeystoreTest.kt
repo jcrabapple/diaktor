@@ -102,12 +102,16 @@ class AppSecurityAndKeystoreTest {
             val tokenStore = AndroidKeystoreTokenStore(dataStore, keyProvider)
 
             val rawBearer = "hm_dev_a1b2c3d4e5f6_top_secret_keystore_wrapped_token_987654"
+            val rawRefresh = "rt_top_secret_refresh_token_keystore_987654"
             val cred = DeviceCredential(
                 serverId = "0123456789abcdef0123456789abcdef",
                 deviceId = "dev_a1b2c3d4e5f6",
                 bearerToken = rawBearer,
                 profileScope = "host",
                 defaultProfile = "default",
+                refreshToken = rawRefresh,
+                accessTokenExpiresAtMs = 1_800_043_200_000L,
+                authProvider = "basic",
             )
             tokenStore.saveCredential(cred)
 
@@ -117,10 +121,11 @@ class AppSecurityAndKeystoreTest {
             assertEquals(cred, loaded)
             assertEquals(setOf(cred.serverId), tokenStore.listServerIds())
 
-            // 2. Inspect raw bytes on disk: raw bearer token and prefix must NEVER appear in plaintext
+            // 2. Inspect raw bytes on disk: raw bearer/refresh secrets must NEVER appear in plaintext
             assertTrue(dsFile.exists())
             val diskLatin1 = dsFile.readBytes().toString(StandardCharsets.ISO_8859_1)
             assertFalse("Raw bearer secret leaked to DataStore file on disk", diskLatin1.contains("top_secret_keystore_wrapped_token"))
+            assertFalse("Raw refresh secret leaked to DataStore file on disk", diskLatin1.contains("top_secret_refresh_token_keystore"))
             assertFalse("Raw hm_dev_ prefix leaked to DataStore file on disk", diskLatin1.contains("hm_dev_a1b2c3d4e5f6"))
 
             // 3. Key rotation / wrong key fails closed (returns null, does not crash)

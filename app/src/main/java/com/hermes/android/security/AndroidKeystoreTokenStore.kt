@@ -94,6 +94,9 @@ class AndroidKeystoreTokenStore(
         val bearerToken: String,
         val profileScope: String,
         val defaultProfile: String,
+        val refreshToken: String? = null,
+        val accessTokenExpiresAtMs: Long? = null,
+        val authProvider: String? = null,
     )
 
     override suspend fun saveCredential(credential: DeviceCredential) {
@@ -108,6 +111,9 @@ class AndroidKeystoreTokenStore(
                 bearerToken = credential.bearerToken,
                 profileScope = credential.profileScope,
                 defaultProfile = credential.defaultProfile,
+                refreshToken = credential.refreshToken?.takeIf { it.isNotBlank() },
+                accessTokenExpiresAtMs = credential.accessTokenExpiresAtMs,
+                authProvider = credential.authProvider?.takeIf { it.isNotBlank() },
             ),
         )
         val plaintextBytes = serialized.toByteArray(StandardCharsets.UTF_8)
@@ -146,6 +152,9 @@ class AndroidKeystoreTokenStore(
                 bearerToken = parsed.bearerToken,
                 profileScope = parsed.profileScope,
                 defaultProfile = parsed.defaultProfile,
+                refreshToken = parsed.refreshToken?.takeIf { it.isNotBlank() },
+                accessTokenExpiresAtMs = parsed.accessTokenExpiresAtMs,
+                authProvider = parsed.authProvider?.takeIf { it.isNotBlank() },
             )
         } finally {
             decryptedBytes.fill(0)

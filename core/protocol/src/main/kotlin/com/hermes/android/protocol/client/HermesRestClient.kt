@@ -2,6 +2,7 @@ package com.hermes.android.protocol.client
 
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.auth.AuthException
+import com.hermes.android.protocol.auth.DeviceCredential
 import com.hermes.android.protocol.auth.DeviceCredentialStore
 import com.hermes.android.protocol.model.AudioLeaseRequest
 import com.hermes.android.protocol.model.AudioLeaseResponse
@@ -45,6 +46,7 @@ import com.hermes.android.protocol.model.ModelInfoResponse
 import com.hermes.android.protocol.model.ModelOptionsResponse
 import com.hermes.android.protocol.model.NativeTokenExchangeRequest
 import com.hermes.android.protocol.model.NativeTokenExchangeResponse
+import com.hermes.android.protocol.model.NativeTokenRefreshRequest
 import com.hermes.android.protocol.model.PluginHubResponse
 import com.hermes.android.protocol.model.ProfileCreateRequest
 import com.hermes.android.protocol.model.ProfileCreateResponse
@@ -109,6 +111,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class RedirectRefusedException(val statusCode: Int, location: String?) :
@@ -143,7 +147,9 @@ sealed interface PairOutcome {
 class HermesRestClient(
     private val credentialStore: DeviceCredentialStore,
     private val allowLoopbackCleartext: Boolean = false,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val refreshMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     suspend fun pair(
         endpoint: EndpointDescriptor,
         request: MobilePairRequest,
@@ -422,6 +428,13 @@ class HermesRestClient(
             .digest(origin.lowercase().toByteArray(Charsets.UTF_8))
             .take(16)
             .joinToString("") { "%02x".format(it) }
+        val expiresAtMs = resolveAccessTokenExpiresAtMs(
+            expiresAt = tokenPayload.expiresAt,
+            expiresIn = tokenPayload.expiresIn,
+            nowMs = clockMs(),
+        )
+        val resolvedProvider = tokenPayload.provider.trim().takeIf { it.isNotBlank() }
+            ?: providerName.trim().takeIf { it.isNotBlank() }
 
         return PairOutcome.Success(
             MobilePairResponse(
@@ -432,6 +445,9 @@ class HermesRestClient(
                 defaultProfile = "default",
                 profileScope = "host",
                 endpoints = listOf(endpoint),
+                refreshToken = tokenPayload.refreshToken.takeIf { it.isNotBlank() },
+                accessTokenExpiresAtMs = expiresAtMs,
+                authProvider = resolvedProvider,
             )
         )
     }
@@ -452,21 +468,16 @@ class HermesRestClient(
         serverId: String,
         endpoint: EndpointDescriptor,
         allowInsecureLan: Boolean = false,
-    ): WsTicketResponse {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.post("$origin/api/auth/ws-ticket") {
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                throw RestApiException(response.status.value, body)
-            }
-            HermesJson.decodeFromString(WsTicketResponse.serializer(), body)
+    ): WsTicketResponse = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.post("$origin/api/auth/ws-ticket") {
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw RestApiException(response.status.value, body)
+        }
+        HermesJson.decodeFromString(WsTicketResponse.serializer(), body)
     }
 
     suspend fun mintGeminiLiveToken(
@@ -475,27 +486,22 @@ class HermesRestClient(
         request: GeminiLiveTokenRequest = GeminiLiveTokenRequest(),
         profile: String? = null,
         allowInsecureLan: Boolean = false,
-    ): GeminiLiveTokenResponse {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.post {
-                url("$origin/api/audio/gemini-live/token")
-                if (!profile.isNullOrBlank()) {
-                    parameter("profile", profile.trim())
-                }
-                header(HttpHeaders.Authorization, "Bearer $token")
-                contentType(ContentType.Application.Json)
-                setBody(request)
+    ): GeminiLiveTokenResponse = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.post {
+            url("$origin/api/audio/gemini-live/token")
+            if (!profile.isNullOrBlank()) {
+                parameter("profile", profile.trim())
             }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                throw RestApiException(response.status.value, body)
-            }
-            HermesJson.decodeFromString(GeminiLiveTokenResponse.serializer(), body)
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(request)
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw RestApiException(response.status.value, body)
+        }
+        HermesJson.decodeFromString(GeminiLiveTokenResponse.serializer(), body)
     }
 
     suspend fun transcribeAudio(
@@ -782,10 +788,7 @@ class HermesRestClient(
         allowInsecureLan: Boolean = false,
     ): MobilePushRegisterResponse {
         require(SAFE_DEVICE_ID_RE.matches(deviceId)) { "Invalid deviceId format: $deviceId" }
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
+        return withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
             val response = client.put("$origin/api/auth/devices/$deviceId/push") {
                 header(HttpHeaders.Authorization, "Bearer $token")
                 contentType(ContentType.Application.Json)
@@ -807,10 +810,7 @@ class HermesRestClient(
         allowInsecureLan: Boolean = false,
     ): MobileDeviceRevokeResponse {
         require(SAFE_DEVICE_ID_RE.matches(deviceId)) { "Invalid deviceId format: $deviceId" }
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
+        return withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
             val response = client.delete("$origin/api/auth/devices/$deviceId") {
                 header(HttpHeaders.Authorization, "Bearer $token")
             }
@@ -841,22 +841,17 @@ class HermesRestClient(
         path: String? = null,
         profile: String? = null,
         allowInsecureLan: Boolean = false,
-    ): WorkspaceFileListResponse {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.get {
-                url("$origin/api/fs/list")
-                if (!path.isNullOrBlank()) parameter("path", path)
-                if (!profile.isNullOrBlank()) parameter("profile", profile)
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            HermesJson.decodeFromString(WorkspaceFileListResponse.serializer(), body)
+    ): WorkspaceFileListResponse = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.get {
+            url("$origin/api/fs/list")
+            if (!path.isNullOrBlank()) parameter("path", path)
+            if (!profile.isNullOrBlank()) parameter("profile", profile)
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        HermesJson.decodeFromString(WorkspaceFileListResponse.serializer(), body)
     }
 
     suspend fun readWorkspaceFile(
@@ -865,22 +860,17 @@ class HermesRestClient(
         path: String,
         profile: String? = null,
         allowInsecureLan: Boolean = false,
-    ): WorkspaceFileReadResponse {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.get {
-                url("$origin/api/fs/read-text")
-                parameter("path", path)
-                if (!profile.isNullOrBlank()) parameter("profile", profile)
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            HermesJson.decodeFromString(WorkspaceFileReadResponse.serializer(), body)
+    ): WorkspaceFileReadResponse = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.get {
+            url("$origin/api/fs/read-text")
+            parameter("path", path)
+            if (!profile.isNullOrBlank()) parameter("profile", profile)
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        HermesJson.decodeFromString(WorkspaceFileReadResponse.serializer(), body)
     }
 
     /**
@@ -897,67 +887,62 @@ class HermesRestClient(
         profile: String? = null,
         allowInsecureLan: Boolean = false,
         maxBytes: Long = 16L * 1024L * 1024L,
-    ): DownloadedHostFile {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val limitMb = (maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
+    ): DownloadedHostFile = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val limitMb = (maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
 
-            suspend fun attemptDownload(downloadPath: String, allow404Null: Boolean): DownloadedHostFile? {
-                return client.prepareGet {
-                    url("$origin$downloadPath")
-                    parameter("path", path)
-                    if (!profile.isNullOrBlank()) parameter("profile", profile)
-                    header(HttpHeaders.Authorization, "Bearer $token")
-                }.execute { response ->
-                    ensureNonRedirectAndAuthorized(serverId, response)
-                    if (allow404Null && response.status.value == 404) {
-                        return@execute null
-                    }
-                    if (!response.status.isSuccess()) {
-                        throw RestApiException(response.status.value, response.bodyAsText())
-                    }
-                    val declaredLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-                    if (declaredLen != null && declaredLen > maxBytes) {
-                        throw IOException("File exceeds $limitMb MB download limit")
-                    }
-                    val channel = response.bodyAsChannel()
-                    val initialCap = declaredLen?.coerceIn(0L, 256L * 1024L)?.toInt() ?: (16 * 1024)
-                    val out = ByteArrayOutputStream(initialCap)
-                    val buf = ByteArray(64 * 1024)
-                    var total = 0L
-                    try {
-                        while (true) {
-                            val n = channel.readAvailable(buf, 0, buf.size)
-                            if (n < 0) break
-                            if (n == 0) continue
-                            total += n
-                            if (total > maxBytes) {
-                                val err = IOException("File exceeds $limitMb MB download limit")
-                                channel.cancel(err)
-                                throw err
-                            }
-                            out.write(buf, 0, n)
-                        }
-                    } finally {
-                        if (!channel.isClosedForRead) {
-                            channel.cancel()
-                        }
-                    }
-                    val mime = response.headers[HttpHeaders.ContentType]
-                        ?.substringBefore(';')
-                        ?.trim()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "application/octet-stream"
-                    val name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "attachment" }
-                    DownloadedHostFile(bytes = out.toByteArray(), contentType = mime, fileName = name)
+        suspend fun attemptDownload(downloadPath: String, allow404Null: Boolean): DownloadedHostFile? {
+            return client.prepareGet {
+                url("$origin$downloadPath")
+                parameter("path", path)
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }.execute { response ->
+                ensureNonRedirectAndAuthorized(serverId, response)
+                if (allow404Null && response.status.value == 404) {
+                    return@execute null
                 }
+                if (!response.status.isSuccess()) {
+                    throw RestApiException(response.status.value, response.bodyAsText())
+                }
+                val declaredLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                if (declaredLen != null && declaredLen > maxBytes) {
+                    throw IOException("File exceeds $limitMb MB download limit")
+                }
+                val channel = response.bodyAsChannel()
+                val initialCap = declaredLen?.coerceIn(0L, 256L * 1024L)?.toInt() ?: (16 * 1024)
+                val out = ByteArrayOutputStream(initialCap)
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                try {
+                    while (true) {
+                        val n = channel.readAvailable(buf, 0, buf.size)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        total += n
+                        if (total > maxBytes) {
+                            val err = IOException("File exceeds $limitMb MB download limit")
+                            channel.cancel(err)
+                            throw err
+                        }
+                        out.write(buf, 0, n)
+                    }
+                } finally {
+                    if (!channel.isClosedForRead) {
+                        channel.cancel()
+                    }
+                }
+                val mime = response.headers[HttpHeaders.ContentType]
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "application/octet-stream"
+                val name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "attachment" }
+                DownloadedHostFile(bytes = out.toByteArray(), contentType = mime, fileName = name)
             }
-
-            attemptDownload("/api/fs/download", allow404Null = true)
-                ?: attemptDownload("/api/files/download", allow404Null = false)!!
         }
+
+        attemptDownload("/api/fs/download", allow404Null = true)
+            ?: attemptDownload("/api/files/download", allow404Null = false)!!
     }
 
     suspend fun getGitStatus(
@@ -966,22 +951,17 @@ class HermesRestClient(
         cwd: String? = null,
         profile: String? = null,
         allowInsecureLan: Boolean = false,
-    ): GitStatusResponse {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.get {
-                url("$origin/api/git/status")
-                if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
-                if (!profile.isNullOrBlank()) parameter("profile", profile)
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            HermesJson.decodeFromString(GitStatusResponse.serializer(), body)
+    ): GitStatusResponse = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.get {
+            url("$origin/api/git/status")
+            if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
+            if (!profile.isNullOrBlank()) parameter("profile", profile)
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        HermesJson.decodeFromString(GitStatusResponse.serializer(), body)
     }
 
     suspend fun getGitFileDiff(
@@ -991,23 +971,18 @@ class HermesRestClient(
         cwd: String? = null,
         profile: String? = null,
         allowInsecureLan: Boolean = false,
-    ): GitFileDiffResponse {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.get {
-                url("$origin/api/git/file-diff")
-                parameter("path", path)
-                if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
-                if (!profile.isNullOrBlank()) parameter("profile", profile)
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            HermesJson.decodeFromString(GitFileDiffResponse.serializer(), body)
+    ): GitFileDiffResponse = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.get {
+            url("$origin/api/git/file-diff")
+            parameter("path", path)
+            if (!cwd.isNullOrBlank()) parameter("cwd", cwd)
+            if (!profile.isNullOrBlank()) parameter("profile", profile)
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        HermesJson.decodeFromString(GitFileDiffResponse.serializer(), body)
     }
 
     // ── Wave 5B Control Plane REST endpoints ────────────────────────────────
@@ -1916,21 +1891,16 @@ class HermesRestClient(
         query: List<Pair<String, String>> = emptyList(),
         allowInsecureLan: Boolean = false,
         decode: (String) -> T,
-    ): T {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.get {
-                url("$origin$path")
-                for ((k, v) in query) parameter(k, v)
-                header(HttpHeaders.Authorization, "Bearer $token")
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            decode(body)
+    ): T = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.get {
+            url("$origin$path")
+            for ((k, v) in query) parameter(k, v)
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        decode(body)
     }
 
     private suspend fun <T> authenticatedPost(
@@ -1941,25 +1911,20 @@ class HermesRestClient(
         jsonBody: String? = null,
         allowInsecureLan: Boolean = false,
         decode: (String) -> T,
-    ): T {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.post {
-                url("$origin$path")
-                for ((k, v) in query) parameter(k, v)
-                header(HttpHeaders.Authorization, "Bearer $token")
-                if (jsonBody != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(jsonBody)
-                }
+    ): T = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.post {
+            url("$origin$path")
+            for ((k, v) in query) parameter(k, v)
+            header(HttpHeaders.Authorization, "Bearer $token")
+            if (jsonBody != null) {
+                contentType(ContentType.Application.Json)
+                setBody(jsonBody)
             }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            decode(body)
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        decode(body)
     }
 
     private suspend fun <T> authenticatedPut(
@@ -1970,23 +1935,18 @@ class HermesRestClient(
         jsonBody: String,
         allowInsecureLan: Boolean = false,
         decode: (String) -> T,
-    ): T {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.put {
-                url("$origin$path")
-                for ((k, v) in query) parameter(k, v)
-                header(HttpHeaders.Authorization, "Bearer $token")
-                contentType(ContentType.Application.Json)
-                setBody(jsonBody)
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            decode(body)
+    ): T = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.put {
+            url("$origin$path")
+            for ((k, v) in query) parameter(k, v)
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(jsonBody)
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        decode(body)
     }
 
     private suspend fun <T> authenticatedPatch(
@@ -1997,23 +1957,18 @@ class HermesRestClient(
         jsonBody: String,
         allowInsecureLan: Boolean = false,
         decode: (String) -> T,
-    ): T {
-        val token = requireBearerToken(serverId)
-        LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
-            val origin = cleanOrigin(endpoint.url)
-            val response = client.patch {
-                url("$origin$path")
-                for ((k, v) in query) parameter(k, v)
-                header(HttpHeaders.Authorization, "Bearer $token")
-                contentType(ContentType.Application.Json)
-                setBody(jsonBody)
-            }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            decode(body)
+    ): T = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.patch {
+            url("$origin$path")
+            for ((k, v) in query) parameter(k, v)
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(jsonBody)
         }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        decode(body)
     }
 
     private suspend fun <T> authenticatedDelete(
@@ -2023,30 +1978,199 @@ class HermesRestClient(
         query: List<Pair<String, String>> = emptyList(),
         allowInsecureLan: Boolean = false,
         decode: (String) -> T,
+    ): T = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
+        val response = client.delete {
+            url("$origin$path")
+            for ((k, v) in query) parameter(k, v)
+            header(HttpHeaders.Authorization, "Bearer $token")
+        }
+        ensureNonRedirectAndAuthorized(serverId, response)
+        val body = response.bodyAsText()
+        if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+        decode(body)
+    }
+
+    private suspend fun <T> withAuthenticatedHttpRequest(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        allowInsecureLan: Boolean,
+        timeoutMs: Long = 30_000L,
+        execute: suspend (client: HttpClient, origin: String, bearerToken: String) -> T,
     ): T {
-        val token = requireBearerToken(serverId)
+        requireCredential(serverId)
         LanSecurityPolicy.validate(endpoint, allowInsecureLan, allowLoopbackCleartext)
-        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+        return withScopedHttpClient(endpoint, allowInsecureLan, timeoutMs = timeoutMs) { client ->
             val origin = cleanOrigin(endpoint.url)
-            val response = client.delete {
-                url("$origin$path")
-                for ((k, v) in query) parameter(k, v)
-                header(HttpHeaders.Authorization, "Bearer $token")
+            val (initialToken, refreshedProactively) = resolveUsableBearerToken(
+                serverId = serverId,
+                client = client,
+                origin = origin,
+            )
+            try {
+                execute(client, origin, initialToken)
+            } catch (authErr: AuthException.DeviceRevoked) {
+                if (refreshedProactively) {
+                    throw authErr
+                }
+                val refreshedToken = tryRefreshAfterUnauthorized(
+                    serverId = serverId,
+                    client = client,
+                    origin = origin,
+                    rejectedToken = initialToken,
+                    originalError = authErr,
+                )
+                execute(client, origin, refreshedToken)
             }
-            ensureNonRedirectAndAuthorized(serverId, response)
-            val body = response.bodyAsText()
-            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
-            decode(body)
         }
     }
 
-    private suspend fun requireBearerToken(serverId: String): String {
+    private suspend fun requireCredential(serverId: String): DeviceCredential {
         val cred = credentialStore.getCredential(serverId)
             ?: throw AuthException.MissingCredentials(serverId)
         if (cred.bearerToken.isBlank()) {
             throw AuthException.MissingCredentials(serverId)
         }
-        return cred.bearerToken
+        return cred
+    }
+
+    private fun needsProactiveRefresh(cred: DeviceCredential): Boolean {
+        if (cred.refreshToken.isNullOrBlank()) return false
+        val expiresAtMs = cred.accessTokenExpiresAtMs ?: return false
+        return clockMs() >= expiresAtMs - REFRESH_SKEW_MS
+    }
+
+    private suspend fun resolveUsableBearerToken(
+        serverId: String,
+        client: HttpClient,
+        origin: String,
+    ): Pair<String, Boolean> {
+        val cred = requireCredential(serverId)
+        if (!needsProactiveRefresh(cred)) {
+            return cred.bearerToken to false
+        }
+        val mutex = refreshMutexes.computeIfAbsent(serverId) { Mutex() }
+        return mutex.withLock {
+            val current = requireCredential(serverId)
+            if (!needsProactiveRefresh(current)) {
+                return@withLock current.bearerToken to (current.bearerToken != cred.bearerToken)
+            }
+            val expiresAtMs = current.accessTokenExpiresAtMs
+            try {
+                performNativeTokenRefreshLocked(
+                    serverId = serverId,
+                    current = current,
+                    client = client,
+                    origin = origin,
+                ) to true
+            } catch (e: AuthException) {
+                throw e
+            } catch (e: RedirectRefusedException) {
+                throw e
+            } catch (e: SecurityPolicyException) {
+                throw e
+            } catch (e: Exception) {
+                // If the access token is still before its expiry (only within the skew window),
+                // tolerate a transient refresh failure and use the still-valid access token.
+                if (expiresAtMs != null && clockMs() < expiresAtMs) {
+                    current.bearerToken to false
+                } else {
+                    throw e
+                }
+            }
+        }
+    }
+
+    private suspend fun tryRefreshAfterUnauthorized(
+        serverId: String,
+        client: HttpClient,
+        origin: String,
+        rejectedToken: String,
+        originalError: AuthException.DeviceRevoked,
+    ): String {
+        val initial = credentialStore.getCredential(serverId) ?: throw originalError
+        if (initial.refreshToken.isNullOrBlank() && initial.bearerToken == rejectedToken) {
+            throw originalError
+        }
+        val mutex = refreshMutexes.computeIfAbsent(serverId) { Mutex() }
+        return mutex.withLock {
+            val current = credentialStore.getCredential(serverId) ?: throw originalError
+            if (current.bearerToken.isNotBlank() && current.bearerToken != rejectedToken) {
+                // Another concurrent request already rotated the token; retry once with it.
+                return@withLock current.bearerToken
+            }
+            if (current.refreshToken.isNullOrBlank()) {
+                throw originalError
+            }
+            performNativeTokenRefreshLocked(
+                serverId = serverId,
+                current = current,
+                client = client,
+                origin = origin,
+            )
+        }
+    }
+
+    private suspend fun performNativeTokenRefreshLocked(
+        serverId: String,
+        current: DeviceCredential,
+        client: HttpClient,
+        origin: String,
+    ): String {
+        val refreshToken = current.refreshToken?.takeIf { it.isNotBlank() }
+            ?: throw AuthException.DeviceRevoked(serverId, "No refresh token available")
+        val response = client.post("$origin/auth/native/refresh") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                NativeTokenRefreshRequest(
+                    refreshToken = refreshToken,
+                    provider = current.authProvider.orEmpty(),
+                )
+            )
+        }
+        val status = response.status.value
+        if (status in 300..399) {
+            throw RedirectRefusedException(status, response.headers[HttpHeaders.Location])
+        }
+        val body = response.bodyAsText()
+        if (status == 401 || status == 400 || status == 404) {
+            throw AuthException.DeviceRevoked(
+                serverId,
+                "HTTP $status during token refresh: ${SecretRedactor.redact(body)}",
+            )
+        }
+        if (!response.status.isSuccess()) {
+            // 5xx (e.g., 503 auth provider unreachable) is transient; preserve credentials for retry.
+            throw RestApiException(status, body)
+        }
+        val payload = HermesJson.decodeFromString(NativeTokenExchangeResponse.serializer(), body)
+        if (payload.accessToken.isBlank()) {
+            throw IOException("Host returned an empty access token during refresh")
+        }
+        val nextRefreshToken = payload.refreshToken.takeIf { it.isNotBlank() } ?: refreshToken
+        val nextExpiresAtMs = resolveAccessTokenExpiresAtMs(
+            expiresAt = payload.expiresAt,
+            expiresIn = payload.expiresIn,
+            nowMs = clockMs(),
+        )
+        val nextProvider = payload.provider.trim().takeIf { it.isNotBlank() } ?: current.authProvider
+
+        // Persist rotated tokens non-cancellably so a cancelled caller never drops a rotated RT.
+        return withContext(NonCancellable) {
+            val latest = credentialStore.getCredential(serverId)
+                ?: throw AuthException.MissingCredentials(serverId)
+            if (latest.bearerToken != current.bearerToken) {
+                // A concurrent sign-in replaced the credentials while refresh was in flight; let it win.
+                return@withContext latest.bearerToken
+            }
+            val updated = latest.copy(
+                bearerToken = payload.accessToken,
+                refreshToken = nextRefreshToken,
+                accessTokenExpiresAtMs = nextExpiresAtMs,
+                authProvider = nextProvider,
+            )
+            credentialStore.saveCredential(updated)
+            updated.bearerToken
+        }
     }
 
     private suspend fun ensureNonRedirectAndAuthorized(serverId: String, response: HttpResponse) {
@@ -2163,10 +2287,25 @@ class HermesRestClient(
 
     companion object {
         const val DEFAULT_PAIR_LOCKOUT_SECONDS = 900
+        const val REFRESH_SKEW_MS = 5L * 60L * 1000L
         const val NEXT_PROMPT_PLUGIN_NAME = "next-prompt"
         const val NEXT_PROMPT_PLUGIN_REPO = "https://github.com/soymarketing/hermes-plugin-next-prompt"
         const val NEXT_PROMPT_PLUGIN_REF = "c200200d6678dc6b093bab03c2e00a4f5a5043ed"
         private val SAFE_DEVICE_ID_RE = Regex("""^dev_[0-9a-f]{12}$""")
+
+        internal fun resolveAccessTokenExpiresAtMs(
+            expiresAt: Double?,
+            expiresIn: Int,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Long? {
+            if (expiresAt != null && expiresAt.isFinite() && expiresAt > 0.0) {
+                return if (expiresAt > 1e12) expiresAt.toLong() else (expiresAt * 1000.0).toLong()
+            }
+            if (expiresIn > 0) {
+                return nowMs + expiresIn.toLong() * 1000L
+            }
+            return null
+        }
 
         /**
          * Strict RFC 3986 path-segment encoder (`SEC-H3`). Rejects blank values, dot-segments

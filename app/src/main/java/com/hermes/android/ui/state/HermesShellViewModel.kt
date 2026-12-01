@@ -892,6 +892,16 @@ class HermesShellViewModel(
         draftStore?.flush()
     }
 
+    fun onAppForegrounded() {
+        val st = _uiState.value
+        if (st.activeServer == null) return
+        when (st.connectionState) {
+            is ConnectionState.Disconnected,
+            is ConnectionState.Reconnecting -> retryConnection()
+            else -> Unit
+        }
+    }
+
     private fun savePersistedDraft(serverId: String, profileName: String, sessionId: String?, text: String) {
         if (sessionId != null) {
             if (text.isNotBlank()) perSessionDrafts[sessionId] = text else perSessionDrafts.remove(sessionId)
@@ -5394,6 +5404,9 @@ class HermesShellViewModel(
                 bearerToken = response.bearerToken,
                 profileScope = response.profileScope,
                 defaultProfile = response.defaultProfile,
+                refreshToken = response.refreshToken,
+                accessTokenExpiresAtMs = response.accessTokenExpiresAtMs,
+                authProvider = response.authProvider,
             )
         )
         val now = System.currentTimeMillis()

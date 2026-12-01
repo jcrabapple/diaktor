@@ -13,7 +13,7 @@ object SecretRedactor {
     private val WS_TICKET_TOKEN_REGEX = Regex("""wstick_[A-Za-z0-9._~+/=-]+""")
     private val BEARER_HEADER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
     private val JSON_SECRET_FIELD_REGEX = Regex(
-        """("(?:bearer_token|pair_code|ticket|token|value|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*""""
+        """("(?:bearer_token|access_token|refresh_token|pair_code|ticket|token|value|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*""""
     )
     private val QUERY_SECRET_REGEX = Regex(
         """(?i)([?&](?:token|ticket|code|pair_code|bearer_token|key)=)[^&\s"]+"""

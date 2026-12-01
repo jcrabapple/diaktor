@@ -13,9 +13,14 @@ data class DeviceCredential(
     val bearerToken: String,
     val profileScope: String = "host",
     val defaultProfile: String = "default",
+    val refreshToken: String? = null,
+    val accessTokenExpiresAtMs: Long? = null,
+    val authProvider: String? = null,
 ) {
     override fun toString(): String =
         "DeviceCredential(serverId=$serverId, deviceId=$deviceId, bearerToken=${SecretRedactor.REDACTED}, " +
+            "refreshToken=${if (refreshToken.isNullOrBlank()) "none" else SecretRedactor.REDACTED}, " +
+            "accessTokenExpiresAtMs=$accessTokenExpiresAtMs, authProvider=$authProvider, " +
             "profileScope=$profileScope, defaultProfile=$defaultProfile)"
 }
 
