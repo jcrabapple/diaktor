@@ -184,6 +184,7 @@ class ChatDisplayAndMarkdownUiTest {
         var thinkingPicked: ThinkingVerbosity? = null
         var toolVerbPicked: ToolCallVerbosity? = null
         var toolLayoutPicked: ToolCallLayout? = null
+        var toolDefaultExpandedPicked: Boolean? = null
 
         composeRule.setContent {
             HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
@@ -204,9 +205,11 @@ class ChatDisplayAndMarkdownUiTest {
                     thinkingVerbosity = ThinkingVerbosity.SUMMARY,
                     toolCallVerbosity = ToolCallVerbosity.COMPACT,
                     toolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+                    toolCallsExpandedByDefault = false,
                     onSelectThinkingVerbosity = { thinkingPicked = it },
                     onSelectToolCallVerbosity = { toolVerbPicked = it },
                     onSelectToolCallLayout = { toolLayoutPicked = it },
+                    onSelectToolCallsExpandedByDefault = { toolDefaultExpandedPicked = it },
                 )
             }
         }
@@ -221,5 +224,54 @@ class ChatDisplayAndMarkdownUiTest {
 
         composeRule.onNodeWithTag("settings_tool_layout_INDIVIDUAL_LINES").performClick()
         assertEquals(ToolCallLayout.INDIVIDUAL_LINES, toolLayoutPicked)
+
+        composeRule.onNodeWithTag("settings_tool_default_expanded").performClick()
+        assertEquals(true, toolDefaultExpandedPicked)
+    }
+
+    @Test
+    fun toolCallsExpandedByDefaultExpandsGroupedToolsImmediatelyInTimeline() {
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                InstrumentDeckTimeline(
+                    items = sampleTimeline(),
+                    activeModel = "claude-sonnet-4-6",
+                    activeProfile = "default",
+                    horizontalPadding = 16.dp,
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                    thinkingVerbosity = ThinkingVerbosity.SUMMARY,
+                    toolCallVerbosity = ToolCallVerbosity.COMPACT,
+                    toolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+                    toolCallsExpandedByDefault = true,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("grouped_tool_pill").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("tool_telemetry_row").assertCountEquals(2)
+    }
+
+    @Test
+    fun toolCallsCollapsedByDefaultHidesGroupedToolRowsUntilTapped() {
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                InstrumentDeckTimeline(
+                    items = sampleTimeline(),
+                    activeModel = "claude-sonnet-4-6",
+                    activeProfile = "default",
+                    horizontalPadding = 16.dp,
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                    thinkingVerbosity = ThinkingVerbosity.SUMMARY,
+                    toolCallVerbosity = ToolCallVerbosity.COMPACT,
+                    toolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+                    toolCallsExpandedByDefault = false,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("grouped_tool_pill").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("tool_telemetry_row").assertCountEquals(0)
     }
 }

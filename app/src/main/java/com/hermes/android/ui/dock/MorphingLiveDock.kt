@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +45,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -82,6 +85,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +95,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
@@ -100,6 +106,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoicePhase
@@ -113,6 +120,7 @@ import com.hermes.android.audio.readaloud.ReadAloudState
 import com.hermes.android.audio.routing.AudioRouteType
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.ui.state.LiveDockState
+import com.hermes.android.ui.theme.LocalFlatNoGlow
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
 import com.hermes.android.ui.theme.LocalReducedMotion
@@ -144,6 +152,7 @@ fun BottomLiveDockBar(
     dictationState: DictationState = DictationState(),
     readAloudState: ReadAloudState = ReadAloudState(),
     inlineKeyboardOpen: Boolean,
+    hideComposerMic: Boolean = false,
     onDraftChange: (String) -> Unit,
     onSelectCompletion: (CompletionItem) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
@@ -219,6 +228,7 @@ fun BottomLiveDockBar(
                     onPickFiles = onPickFiles,
                     onPasteClipboardImage = onPasteClipboardImage,
                     onToggleDictation = onToggleDictation,
+                    hideComposerMic = hideComposerMic,
                     onStartVoice = onStartVoice,
                 )
             }
@@ -355,11 +365,13 @@ private fun TextReadyComposerDock(
     onPickFiles: (() -> Unit)? = null,
     onPasteClipboardImage: (() -> Unit)? = null,
     onToggleDictation: (() -> Unit)? = null,
+    hideComposerMic: Boolean = false,
     onStartVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val branding = LocalHermesBranding.current
+    val flatNoGlow = LocalFlatNoGlow.current
     var actionMenuOpen by remember { mutableStateOf(false) }
 
     val shortModelLabel = activeModelLabel.substringAfterLast('/').ifBlank { activeModelLabel }
@@ -368,7 +380,10 @@ private fun TextReadyComposerDock(
         if (!reasoningEffort.isNullOrBlank()) {
             append(" · ")
             append(reasoningEffort)
-            if (!reasoningEffortWire.isNullOrBlank() && !reasoningEffortWire.equals(reasoningEffort, ignoreCase = true)) {
+            val isCanonicalAlias = reasoningEffortWire.equals(reasoningEffort, ignoreCase = true) ||
+                (reasoningEffort.equals("Off", ignoreCase = true) && reasoningEffortWire.equals("none", ignoreCase = true)) ||
+                (reasoningEffort.equals("Max", ignoreCase = true) && reasoningEffortWire.equals("xhigh", ignoreCase = true))
+            if (!reasoningEffortWire.isNullOrBlank() && !isCanonicalAlias) {
                 append(" (clamped: $reasoningEffortWire)")
             }
         }
@@ -379,7 +394,7 @@ private fun TextReadyComposerDock(
         color = cs.surfaceContainerHigh,
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, cs.outlineVariant),
-        shadowElevation = 2.dp,
+        shadowElevation = if (flatNoGlow) 0.dp else 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -417,32 +432,41 @@ private fun TextReadyComposerDock(
                         }
                     }
                     for (chip in attachments) {
-                        Surface(
-                            color = if (chip.kind == "ref") cs.tertiaryContainer else cs.surfaceContainer,
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, cs.outlineVariant),
-                            modifier = Modifier.testTag("attachment_chip_${chip.id}"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                        val isLocalImage = chip.kind == "image" && !chip.localPath.isNullOrBlank()
+                        if (isLocalImage) {
+                            ComposerImageAttachmentThumbnail(
+                                chip = chip,
+                                onRemove = { onRemoveAttachment(chip.id) },
+                            )
+                        } else {
+                            Surface(
+                                color = if (chip.kind == "ref") cs.tertiaryContainer else cs.surfaceContainer,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier.testTag("attachment_chip_${chip.id}"),
                             ) {
-                                Text(
-                                    text = chip.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (chip.kind == "ref") cs.onTertiaryContainer else cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                IconButton(
-                                    onClick = { onRemoveAttachment(chip.id) },
-                                    modifier = Modifier.size(32.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Remove ${chip.label}",
-                                        modifier = Modifier.size(14.dp),
+                                    Text(
+                                        text = chip.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (chip.kind == "ref") cs.onTertiaryContainer else cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 180.dp),
                                     )
+                                    IconButton(
+                                        onClick = { onRemoveAttachment(chip.id) },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Remove ${chip.label}",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -475,6 +499,7 @@ private fun TextReadyComposerDock(
                     maxLines = 6,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentDescription = if (isGenerating) "Add to this task" else "Message Hermes" }
                         .testTag("composer_input"),
                 )
             }
@@ -593,7 +618,9 @@ private fun TextReadyComposerDock(
                 }
 
                 // Inline composer dictation button (separate from full-duplex Live Voice calls)
-                if (onToggleDictation != null && !(isGenerating && hasSendableContent)) {
+                val dictationBusy = dictationState.phase == DictationPhase.LISTENING ||
+                    dictationState.phase == DictationPhase.TRANSCRIBING
+                if (onToggleDictation != null && (!hideComposerMic || dictationBusy) && !(isGenerating && hasSendableContent)) {
                     val isListening = dictationState.phase == DictationPhase.LISTENING
                     val isTranscribing = dictationState.phase == DictationPhase.TRANSCRIBING
                     IconButton(
@@ -869,7 +896,11 @@ private fun InlineVoiceTextBar(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
                     cursorBrush = SolidColor(cs.primary),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) onSend() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Type silently without ending voice" },
                 )
             }
             IconButton(
@@ -1062,8 +1093,15 @@ fun FullScreenVoiceStage(
     KeepScreenAwake(voiceState.isActive)
 
     var routeMenuOpen by remember { mutableStateOf(false) }
-    var captionsVisible by remember { mutableStateOf(true) }
+    var captionsVisible by rememberSaveable { mutableStateOf(true) }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    val captionScroll = rememberScrollState()
+
+    LaunchedEffect(voiceState.assistantCaption, voiceState.userCaption, captionsVisible) {
+        if (captionsVisible) {
+            captionScroll.scrollTo(captionScroll.maxValue)
+        }
+    }
 
     LaunchedEffect(voiceState.startedAtMs) {
         val start = voiceState.startedAtMs ?: return@LaunchedEffect
@@ -1077,20 +1115,18 @@ fun FullScreenVoiceStage(
     val stageInk = Color(0xFFF2F4F8)
     val stageMuted = Color(0xFFA7B0BE)
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(hermesColors.voiceStageBg)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            )
+            .pointerInput(Unit) { detectTapGestures { } }
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("full_voice_stage"),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val compactStage = maxHeight < 640.dp
+        val ringSize = if (compactStage) 144.dp else 188.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1194,36 +1230,9 @@ fun FullScreenVoiceStage(
                 )
             }
 
-            // 2. Delegation & Tool Activity Strip
-            if (voiceState.activeTools.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 36.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (tool in voiceState.activeTools) {
-                        Surface(
-                            color = hermesColors.voiceStageSurface,
-                            shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, hermesColors.voiceStagePrimary),
-                        ) {
-                            Text(
-                                text = tool,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = hermesColors.voiceStagePrimary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-            }
+            Spacer(Modifier.height(if (compactStage) 8.dp else 16.dp))
 
-            Spacer(Modifier.height(16.dp))
-
-            // 3. Spatial Voice Ring (or manual Tap to Connect fallback for shortcut launch)
+            // 2. Spatial Voice Ring (or manual Tap to Connect fallback for shortcut launch)
             if (needsManualConnectButton) {
                 Button(
                     onClick = onConnectNow,
@@ -1283,7 +1292,7 @@ fun FullScreenVoiceStage(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(188.dp)
+                            .size(ringSize)
                             .clip(CircleShape)
                             .then(ringInteractionModifier)
                             .testTag("voice_stage_interactive_ring"),
@@ -1296,7 +1305,7 @@ fun FullScreenVoiceStage(
                             ringColor = ringAccent,
                             secondaryColor = secondaryRingAccent,
                             modifier = Modifier
-                                .size(188.dp)
+                                .size(ringSize)
                                 .semantics {
                                     contentDescription = when {
                                         isPttMode -> "Hold to talk"
@@ -1371,7 +1380,40 @@ fun FullScreenVoiceStage(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            // 3. Delegation & Tool Activity Strip (centered below the orb so tools never shift the orb)
+            if (voiceState.activeTools.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp)
+                        .testTag("voice_stage_active_tools_strip"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (tool in voiceState.activeTools) {
+                            Surface(
+                                color = hermesColors.voiceStageSurface,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, hermesColors.voiceStagePrimary),
+                            ) {
+                                Text(
+                                    text = tool,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = hermesColors.voiceStagePrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(if (compactStage) 8.dp else 16.dp))
 
             // 4. Dual Live Captions (toggleable; bottom-anchored so newest words never clip;
             // no liveRegion during open-mic listening so TalkBack never talks into the mic).
@@ -1381,7 +1423,7 @@ fun FullScreenVoiceStage(
                         .weight(1f)
                         .fillMaxWidth()
                         .clipToBounds()
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(captionScroll),
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
                 ) {
                     val showPrevReply = voiceState.userSpeakingNow &&
@@ -1449,8 +1491,17 @@ fun FullScreenVoiceStage(
                 Spacer(Modifier.weight(1f))
             }
 
-            // 5. Optional Lane A Interlock Slot
-            laneASlot?.invoke()
+            // 5. Optional Lane A Interlock Slot (height-bounded so bottom transport bar can never clip)
+            if (laneASlot != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = if (compactStage) 200.dp else 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    laneASlot()
+                }
+            }
 
             // 5b. Compact Input Mode & Turn-Taking Speed Controls (for Hermes Chained Voice)
             if (voiceState.chainedMode) {
@@ -1603,6 +1654,7 @@ private fun SpatialVoiceRing(
     secondaryColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val flatNoGlow = LocalFlatNoGlow.current
     val smoothedAmplitude by animateFloatAsState(
         targetValue = if (reducedMotion) 0f else amplitude.coerceIn(0f, 1f),
         animationSpec = spring(
@@ -1649,28 +1701,30 @@ private fun SpatialVoiceRing(
         val dynamicRadius = baseRadius + breathOffset + (smoothedAmplitude * size.minDimension * 0.11f)
         val strokeWidth = if (isActive) 3.5.dp.toPx() else 2.dp.toPx()
 
-        // 1. Soft Tokyo Night luminous core aura
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    ringColor.copy(alpha = if (isActive) 0.24f + smoothedAmplitude * 0.18f else 0.08f),
-                    secondaryColor.copy(alpha = if (isActive) 0.10f else 0.03f),
-                    Color.Transparent,
+        if (!flatNoGlow) {
+            // 1. Soft Tokyo Night luminous core aura
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        ringColor.copy(alpha = if (isActive) 0.24f + smoothedAmplitude * 0.18f else 0.08f),
+                        secondaryColor.copy(alpha = if (isActive) 0.10f else 0.03f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = dynamicRadius + 24.dp.toPx(),
                 ),
-                center = center,
                 radius = dynamicRadius + 24.dp.toPx(),
-            ),
-            radius = dynamicRadius + 24.dp.toPx(),
-            center = center,
-        )
+                center = center,
+            )
 
-        // 2. Outer harmonic halo ring
-        drawCircle(
-            color = secondaryColor.copy(alpha = if (isActive) 0.22f + effectiveBreath * 0.14f else 0.12f),
-            radius = dynamicRadius + 12.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.5.dp.toPx()),
-        )
+            // 2. Outer harmonic halo ring
+            drawCircle(
+                color = secondaryColor.copy(alpha = if (isActive) 0.22f + effectiveBreath * 0.14f else 0.12f),
+                radius = dynamicRadius + 12.dp.toPx(),
+                center = center,
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+        }
 
         // 3. Inner primary voice ring
         drawCircle(
@@ -1732,6 +1786,74 @@ private fun SpatialVoiceRing(
                 strokeWidth = 1.6.dp.toPx(),
                 cap = StrokeCap.Round,
             )
+        }
+    }
+}
+
+@Composable
+private fun ComposerImageAttachmentThumbnail(
+    chip: ComposerAttachmentChip,
+    onRemove: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val localPath = chip.localPath
+    var thumbnail by remember(localPath) {
+        mutableStateOf<ImageBitmap?>(localPath?.let { com.hermes.android.ui.chat.HostMediaCache.getBitmap(it) })
+    }
+    LaunchedEffect(localPath) {
+        if (localPath.isNullOrBlank() || thumbnail != null) return@LaunchedEffect
+        val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.hermes.android.ui.chat.HostMediaCache.decodeDownsampledFile(
+                file = java.io.File(localPath),
+                maxDimPx = 192,
+            )
+        }
+        if (decoded != null) {
+            com.hermes.android.ui.chat.HostMediaCache.putBitmap(localPath, decoded)
+            thumbnail = decoded
+        }
+    }
+
+    Surface(
+        color = cs.surfaceContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        modifier = Modifier.testTag("attachment_chip_${chip.id}"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+        ) {
+            val bmp = thumbnail
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = chip.label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+            }
+            Text(
+                text = chip.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 140.dp),
+            )
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Remove ${chip.label}",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

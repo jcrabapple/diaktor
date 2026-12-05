@@ -55,10 +55,9 @@ sealed interface ActiveComposerTrigger {
 object ComposerTriggerDetector {
     fun detect(draft: String): ActiveComposerTrigger? {
         if (draft.isEmpty()) return null
-        // Slash drawer triggers when draft starts with '/' and has no newline
-        if (draft.startsWith("/") && '\n' !in draft) {
-            val token = draft.substringBefore(' ')
-            return ActiveComposerTrigger.Slash(token)
+        // Slash drawer triggers while typing the command token (closes once a space or newline begins arguments)
+        if (draft.startsWith("/") && '\n' !in draft && ' ' !in draft) {
+            return ActiveComposerTrigger.Slash(draft)
         }
         // '@' path/context popover triggers on trailing @token
         val lastSpace = draft.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
@@ -245,7 +244,10 @@ fun ComposerTopContextStrip(
         if (!reasoningEffort.isNullOrBlank()) {
             append(" · ")
             append(reasoningEffort)
-            if (!reasoningEffortWire.isNullOrBlank() && reasoningEffortWire != reasoningEffort) {
+            val isCanonicalAlias = reasoningEffortWire.equals(reasoningEffort, ignoreCase = true) ||
+                (reasoningEffort.equals("Off", ignoreCase = true) && reasoningEffortWire.equals("none", ignoreCase = true)) ||
+                (reasoningEffort.equals("Max", ignoreCase = true) && reasoningEffortWire.equals("xhigh", ignoreCase = true))
+            if (!reasoningEffortWire.isNullOrBlank() && !isCanonicalAlias) {
                 append(" (clamped: $reasoningEffortWire)")
             }
         }

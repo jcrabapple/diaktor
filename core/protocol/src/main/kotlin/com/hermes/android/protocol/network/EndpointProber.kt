@@ -3,6 +3,8 @@ package com.hermes.android.protocol.network
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
 import com.hermes.android.protocol.security.LanSecurityPolicy
+import java.io.IOException
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -11,6 +13,22 @@ data class EndpointProbeResult(
     val endpoint: EndpointDescriptor,
     val rttMs: Long,
 )
+
+/**
+ * Outcome of probing a server's candidate routes (LAN / Tailscale / Public).
+ * Failover is allowed ONLY on transport unreachability / timeouts; TLS pin/cert errors and
+ * HTTP 401/403/5xx responses return [HardFailure] immediately so security/auth issues surface loudly.
+ */
+sealed interface EndpointProbeOutcome {
+    data class Reachable(val result: EndpointProbeResult) : EndpointProbeOutcome
+    data class HardFailure(
+        val endpoint: EndpointDescriptor,
+        val statusCode: Int? = null,
+        val reason: String,
+        val isTlsError: Boolean = false,
+    ) : EndpointProbeOutcome
+    data object AllUnreachable : EndpointProbeOutcome
+}
 
 /**
  * Probes paired server endpoints (`GET <origin>/health`, falling back to `GET <origin>/api/auth/providers`
@@ -25,7 +43,17 @@ class EndpointProber(
         endpoints: List<EndpointDescriptor>,
         allowInsecureLan: Boolean = false,
         preferLan: Boolean = true,
-    ): EndpointProbeResult? = withContext(Dispatchers.IO) {
+    ): EndpointProbeResult? = when (val outcome = probeReachableEndpoint(endpoints, allowInsecureLan, preferLan)) {
+        is EndpointProbeOutcome.Reachable -> outcome.result
+        is EndpointProbeOutcome.HardFailure -> null
+        EndpointProbeOutcome.AllUnreachable -> null
+    }
+
+    suspend fun probeReachableEndpoint(
+        endpoints: List<EndpointDescriptor>,
+        allowInsecureLan: Boolean = false,
+        preferLan: Boolean = true,
+    ): EndpointProbeOutcome = withContext(Dispatchers.IO) {
         val ordered = prioritize(endpoints, preferLan)
         for (candidate in ordered) {
             try {
@@ -38,12 +66,13 @@ class EndpointProber(
                 continue
             }
 
-            val probeResult = probeSingle(candidate, allowInsecureLan)
-            if (probeResult != null) {
-                return@withContext probeResult
+            when (val single = probeSingle(candidate, allowInsecureLan)) {
+                is EndpointProbeOutcome.Reachable -> return@withContext single
+                is EndpointProbeOutcome.HardFailure -> return@withContext single
+                EndpointProbeOutcome.AllUnreachable -> continue
             }
         }
-        null
+        EndpointProbeOutcome.AllUnreachable
     }
 
     internal fun prioritize(
@@ -63,7 +92,7 @@ class EndpointProber(
     private fun probeSingle(
         endpoint: EndpointDescriptor,
         allowInsecureLan: Boolean,
-    ): EndpointProbeResult? {
+    ): EndpointProbeOutcome {
         val client = HermesOkHttpFactory.create(
             endpoint = endpoint,
             allowInsecureLan = allowInsecureLan,
@@ -83,19 +112,41 @@ class EndpointProber(
                 client.newCall(req).execute().use { resp ->
                     if (resp.code in 200..299) {
                         val elapsedMs = ((nanoClock() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                        return EndpointProbeResult(endpoint = endpoint, rttMs = elapsedMs)
+                        return EndpointProbeOutcome.Reachable(
+                            EndpointProbeResult(endpoint = endpoint, rttMs = elapsedMs)
+                        )
                     }
-                    if (resp.code != 404) {
-                        return null
+                    if (resp.code == 404) {
+                        // Continue to next fallback probe path on the same endpoint
+                        return@use
                     }
+                    if (resp.code == 401 || resp.code == 403 || (resp.code in 500..599 && resp.code !in setOf(502, 503, 504))) {
+                        return EndpointProbeOutcome.HardFailure(
+                            endpoint = endpoint,
+                            statusCode = resp.code,
+                            reason = "HTTP ${resp.code} from $origin$probePath",
+                            isTlsError = false,
+                        )
+                    }
+                    return EndpointProbeOutcome.AllUnreachable
                 }
             }
+        } catch (ssl: SSLException) {
+            return EndpointProbeOutcome.HardFailure(
+                endpoint = endpoint,
+                statusCode = null,
+                reason = ssl.message ?: "TLS certificate verification failed",
+                isTlsError = true,
+            )
+        } catch (_: IOException) {
+            // Transport unreachability / timeout / DNS failure -> eligible for failover
+            return EndpointProbeOutcome.AllUnreachable
         } catch (_: Exception) {
-            return null
+            return EndpointProbeOutcome.AllUnreachable
         } finally {
             client.connectionPool.evictAll()
         }
-        return null
+        return EndpointProbeOutcome.AllUnreachable
     }
 
     companion object {

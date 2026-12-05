@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -82,6 +85,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -91,11 +95,14 @@ import com.hermes.android.data.repository.ToolCallVerbosity
 import com.hermes.android.database.entity.TimelineItemEntity
 import com.hermes.android.protocol.client.DownloadedHostFile
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.chat.AgentReactionBadgesRow
 import com.hermes.android.ui.chat.HostMediaAttachmentStrip
 import com.hermes.android.ui.chat.HostMediaExtractor
 import com.hermes.android.ui.chat.MarkdownContent
+import com.hermes.android.ui.chat.MessageQuickReactionBar
 import com.hermes.android.ui.chat.splitInlineThinking
 import com.hermes.android.ui.state.GoneSessionRescue
+import com.hermes.android.ui.state.QuickReactionPreset
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
 import java.util.Locale
@@ -152,6 +159,37 @@ fun ConnectionStatusStrip(
 
     when (connectionState) {
         is ConnectionState.Connected -> Unit
+        is ConnectionState.Connecting,
+        is ConnectionState.ProbingEndpoints -> {
+            Surface(
+                color = cs.surfaceContainerHigh,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("connection_connecting_banner"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = cs.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Connecting to ${serverName.ifBlank { "Hermes" }}…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         is ConnectionState.Reconnecting -> {
             Surface(
                 color = hermesColors.warnContainer,
@@ -311,9 +349,18 @@ fun InstrumentDeckTimeline(
     thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
     toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
     toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    toolCallsExpandedByDefault: Boolean = false,
     searchQuery: String = "",
     activeSearchItemId: String? = null,
     activeSearchScrollToken: Int = 0,
+    isHistoryLoading: Boolean = false,
+    unreadDividerItemId: String? = null,
+    onAddPassageComment: ((quote: String, sourceLabel: String, note: String) -> Unit)? = null,
+    onExplainPassage: ((quote: String) -> Unit)? = null,
+    onAskAsidePassage: ((quote: String, question: String) -> Unit)? = null,
+    reactionsByMessageId: Map<String, List<String>> = emptyMap(),
+    userReactionsByMessageId: Map<String, Set<String>> = emptyMap(),
+    onReactMessage: ((messageId: String, preset: QuickReactionPreset) -> Unit)? = null,
     onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -321,7 +368,7 @@ fun InstrumentDeckTimeline(
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var inspectedTool by remember { mutableStateOf<TimelineItemEntity?>(null) }
-    var selectTextSheetBody by remember { mutableStateOf<String?>(null) }
+    var selectTextSheetState by remember { mutableStateOf<Pair<String, String>?>(null) }
     val visibleItems = remember(items) {
         items.filterIndexed { idx, item ->
             !com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(
@@ -334,6 +381,13 @@ fun InstrumentDeckTimeline(
     }
 
     if (visibleItems.isEmpty()) {
+        if (isHistoryLoading) {
+            TimelineLoadingSkeleton(
+                horizontalPadding = horizontalPadding,
+                modifier = modifier,
+            )
+            return
+        }
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -392,20 +446,23 @@ fun InstrumentDeckTimeline(
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
 
+    val density = LocalDensity.current
+    val nearBottomThresholdPx = remember(density) { with(density) { 48.dp.roundToPx() } }
+
     // Smart auto-scroll follow controller: never fights the user's thumb when scrolling up,
     // stays pinned to live streaming growth at the bottom, and shows a floating Jump / "New reply" pill.
     var pinnedToBottom by remember { mutableStateOf(true) }
     var hasUnreadReplyBelow by remember { mutableStateOf(false) }
     var lastSeenAssistantChars by remember { mutableIntStateOf(0) }
 
-    val isNearBottom by remember(grouped.size) {
+    val isNearBottom by remember(grouped.size, nearBottomThresholdPx) {
         derivedStateOf {
             if (grouped.isEmpty()) return@derivedStateOf true
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
             val atLastItem = lastVisible.index >= grouped.lastIndex
             val hiddenBelowPx = (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
-            atLastItem && hiddenBelowPx <= 80
+            atLastItem && hiddenBelowPx <= nearBottomThresholdPx
         }
     }
 
@@ -418,6 +475,10 @@ fun InstrumentDeckTimeline(
         }
     }
 
+    val lastUserId = remember(items) {
+        items.lastOrNull { it.role == "user" }?.itemId
+    }
+    var seenUserId by remember { mutableStateOf(lastUserId) }
     val lastAssistantChars = remember(items) {
         val lastAssistant = items.lastOrNull { it.role == "assistant" && it.itemKind != "reasoning" }
         lastAssistant?.content?.trim()?.length ?: 0
@@ -426,11 +487,17 @@ fun InstrumentDeckTimeline(
         items.lastOrNull { it.role == "assistant" && it.itemKind != "reasoning" }?.itemId
     }
 
-    LaunchedEffect(grouped.size, lastAssistantId, lastAssistantChars) {
+    LaunchedEffect(grouped.size, lastUserId, lastAssistantId, lastAssistantChars) {
         if (grouped.isEmpty()) {
             lastSeenAssistantChars = 0
             hasUnreadReplyBelow = false
             return@LaunchedEffect
+        }
+        val userSentNewMessage = lastUserId != null && lastUserId != seenUserId
+        if (userSentNewMessage) {
+            seenUserId = lastUserId
+            pinnedToBottom = true
+            hasUnreadReplyBelow = false
         }
         val assistantGrew = lastAssistantChars > lastSeenAssistantChars ||
             (lastAssistantChars > 0 && lastAssistantId != null && !pinnedToBottom)
@@ -440,6 +507,26 @@ fun InstrumentDeckTimeline(
             listState.scrollToItem(grouped.lastIndex, Int.MAX_VALUE)
         } else if (assistantGrew) {
             hasUnreadReplyBelow = true
+        }
+    }
+
+    // Open-at-unread: when entering an unread chat, jump directly to the first unread message
+    // with the "New messages" divider visible instead of skipping past it to the bottom.
+    var jumpedToUnread by remember(unreadDividerItemId) { mutableStateOf(false) }
+    val unreadRowIndex = remember(grouped, unreadDividerItemId) {
+        val targetId = unreadDividerItemId ?: return@remember -1
+        grouped.indexOfFirst { row ->
+            when (row) {
+                is GroupedTimelineRow.SingleItem -> row.item.itemId == targetId
+                is GroupedTimelineRow.ToolBurst -> row.tools.any { it.itemId == targetId }
+            }
+        }
+    }
+    LaunchedEffect(unreadRowIndex) {
+        if (unreadRowIndex >= 0 && !jumpedToUnread) {
+            jumpedToUnread = true
+            pinnedToBottom = false
+            listState.scrollToItem(unreadRowIndex)
         }
     }
 
@@ -490,12 +577,21 @@ fun InstrumentDeckTimeline(
                     }
                 },
             ) { row ->
+                val showUnreadDivider = unreadDividerItemId != null && when (row) {
+                    is GroupedTimelineRow.SingleItem -> row.item.itemId == unreadDividerItemId
+                    is GroupedTimelineRow.ToolBurst -> row.tools.any { it.itemId == unreadDividerItemId }
+                }
+                if (showUnreadDivider) {
+                    UnreadWatermarkDivider()
+                    Spacer(Modifier.height(10.dp))
+                }
                 when (row) {
                     is GroupedTimelineRow.ToolBurst -> {
                         GroupedToolBurstPill(
                             tools = row.tools,
                             toolPrefix = branding.toolPrefix,
                             detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
+                            defaultExpanded = toolCallsExpandedByDefault,
                             accentColor = hermesColors.toolAccent,
                             okColor = hermesColors.ok,
                             onInspectTool = { inspectedTool = it },
@@ -510,7 +606,7 @@ fun InstrumentDeckTimeline(
                                     toolName = item.toolName ?: "tool",
                                     summary = item.toolResultSummary ?: item.content,
                                     argsPreview = item.toolArgsJson,
-                                    detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED,
+                                    detailed = toolCallVerbosity == ToolCallVerbosity.DETAILED || toolCallsExpandedByDefault,
                                     isRunning = item.status == "streaming",
                                     accentColor = hermesColors.toolAccent,
                                     okColor = hermesColors.ok,
@@ -530,7 +626,9 @@ fun InstrumentDeckTimeline(
                                     deliveryStatus = item.submissionId?.let { outboundStatusBySubmissionId[it] },
                                     searchQuery = searchQuery,
                                     isActiveSearchMatch = item.itemId == activeSearchItemId,
+                                    onDownloadHostMedia = onDownloadHostMedia,
                                     onCopyText = onCopyText,
+                                    agentReactions = reactionsByMessageId[item.itemId].orEmpty(),
                                     onCheckDelivery = if (onCheckUndelivered != null) { { onCheckUndelivered(item) } } else null,
                                     onResend = if (onResendUndelivered != null) { { onResendUndelivered(item) } } else null,
                                     onEditUndelivered = if (onEditUndelivered != null) { { onEditUndelivered(item) } } else null,
@@ -543,9 +641,12 @@ fun InstrumentDeckTimeline(
                                     thinkingVerbosity = thinkingVerbosity,
                                     searchQuery = searchQuery,
                                     isActiveSearchMatch = item.itemId == activeSearchItemId,
+                                    isLatestAssistant = item.itemId == lastAssistantId,
+                                    selectedReactions = userReactionsByMessageId[item.itemId].orEmpty(),
+                                    onReact = if (onReactMessage != null) { preset -> onReactMessage(item.itemId, preset) } else null,
                                     onDownloadHostMedia = onDownloadHostMedia,
                                     onCopyText = onCopyText,
-                                    onSelectText = { selectTextSheetBody = it },
+                                    onSelectText = { body -> selectTextSheetState = body to "Assistant reply" },
                                     onReadAloud = onReadAloud,
                                     onBranchMessage = onBranchMessage,
                                 )
@@ -626,13 +727,34 @@ fun InstrumentDeckTimeline(
             ToolPayloadSheetContent(
                 tool = tool,
                 onCopy = onCopyText,
+                onSelectPassage = if (onAddPassageComment != null || onExplainPassage != null || onAskAsidePassage != null) {
+                    { text ->
+                        val label = "Tool: ${tool.toolName ?: "output"}"
+                        inspectedTool = null
+                        selectTextSheetState = text to label
+                    }
+                } else null,
             )
         }
     }
 
-    selectTextSheetBody?.let { selectableBody ->
+    selectTextSheetState?.let { (selectableBody, sourceLabel) ->
+        var selectionValue by remember(selectableBody) { mutableStateOf(TextFieldValue(selectableBody)) }
+        var actionPromptDraft by remember(selectableBody) { mutableStateOf("") }
+        val selectedSpan = remember(selectionValue) {
+            val sel = selectionValue.selection
+            if (sel.collapsed) {
+                selectableBody.trim()
+            } else {
+                val start = minOf(sel.start, sel.end).coerceIn(0, selectionValue.text.length)
+                val end = maxOf(sel.start, sel.end).coerceIn(start, selectionValue.text.length)
+                selectionValue.text.substring(start, end).trim().ifBlank { selectableBody.trim() }
+            }
+        }
+        val hasPassageActions = onAddPassageComment != null || onExplainPassage != null || onAskAsidePassage != null
+
         ModalBottomSheet(
-            onDismissRequest = { selectTextSheetBody = null },
+            onDismissRequest = { selectTextSheetState = null },
             containerColor = cs.surfaceContainerLow,
             modifier = Modifier.testTag("select_text_sheet"),
         ) {
@@ -650,23 +772,27 @@ fun InstrumentDeckTimeline(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Select Text",
+                            text = "Select Passage",
                             style = MaterialTheme.typography.titleMedium,
                             color = cs.onSurface,
                         )
                         Text(
-                            text = "Long-press any word and drag handles to copy a section",
+                            text = if (selectionValue.selection.collapsed) {
+                                "Highlight a span to quote, explain, or ask aside (/btw)"
+                            } else {
+                                "Selected ${selectedSpan.length} chars from $sourceLabel"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
                     }
                     TextButton(
                         onClick = {
-                            onCopyText(selectableBody)
-                            selectTextSheetBody = null
+                            onCopyText(selectedSpan)
+                            selectTextSheetState = null
                         },
                     ) {
-                        Text("Copy All")
+                        Text(if (selectionValue.selection.collapsed) "Copy All" else "Copy")
                     }
                 }
                 HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
@@ -676,20 +802,84 @@ fun InstrumentDeckTimeline(
                     border = BorderStroke(1.dp, cs.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 460.dp),
+                        .heightIn(max = 280.dp),
                 ) {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .padding(14.dp),
                     ) {
-                        MarkdownContent(
-                            text = selectableBody,
-                            onCopyCode = onCopyText,
-                            textColor = cs.onSurface,
-                            selectable = true,
+                        BasicTextField(
+                            value = selectionValue,
+                            onValueChange = { updated ->
+                                // Read-only text selection: preserve original text while updating selection handles.
+                                selectionValue = updated.copy(text = selectableBody)
+                            },
+                            readOnly = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("select_text_field"),
                         )
+                    }
+                }
+                if (hasPassageActions) {
+                    OutlinedTextField(
+                        value = actionPromptDraft,
+                        onValueChange = { actionPromptDraft = it },
+                        singleLine = true,
+                        placeholder = { Text("Optional comment or /btw question…") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("select_text_note_input"),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onAddPassageComment != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onAddPassageComment(selectedSpan, sourceLabel, actionPromptDraft.trim())
+                                    selectTextSheetState = null
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("passage_action_comment"),
+                            ) {
+                                Text("Comment")
+                            }
+                        }
+                        if (onExplainPassage != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onExplainPassage(selectedSpan)
+                                    selectTextSheetState = null
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("passage_action_explain"),
+                            ) {
+                                Text("Explain")
+                            }
+                        }
+                        if (onAskAsidePassage != null) {
+                            Button(
+                                onClick = {
+                                    val q = actionPromptDraft.trim().ifBlank { "Explain this briefly on the side." }
+                                    onAskAsidePassage(selectedSpan, q)
+                                    selectTextSheetState = null
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("passage_action_btw"),
+                            ) {
+                                Text("Ask Aside (/btw)")
+                            }
+                        }
                     }
                 }
             }
@@ -703,6 +893,8 @@ private fun UserMessageBubble(
     deliveryStatus: String? = null,
     searchQuery: String = "",
     isActiveSearchMatch: Boolean = false,
+    agentReactions: List<String> = emptyList(),
+    onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
     onCopyText: (String) -> Unit,
     onCheckDelivery: (() -> Unit)? = null,
     onResend: (() -> Unit)? = null,
@@ -711,6 +903,10 @@ private fun UserMessageBubble(
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var copied by remember { mutableStateOf(false) }
+    val mediaDirectives = remember(item.content) { HostMediaExtractor.extract(item.content) }
+    val proseContent = remember(item.content, mediaDirectives) {
+        if (mediaDirectives.isEmpty()) item.content else HostMediaExtractor.strip(item.content)
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -752,18 +948,27 @@ private fun UserMessageBubble(
                     )
                     Spacer(Modifier.height(2.dp))
                 }
-                MarkdownContent(
-                    text = item.content,
-                    onCopyCode = onCopyText,
-                    textColor = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
-                    secondaryTextColor = if (isFailed || isPending) cs.onSurfaceVariant else cs.onPrimaryContainer.copy(alpha = 0.82f),
-                    inlineCodeBg = cs.primary.copy(alpha = 0.16f),
-                    inlineCodeFg = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
-                    linkColor = if (isFailed || isPending) cs.primary else cs.onPrimaryContainer,
-                    selectable = true,
-                    searchHighlightQuery = searchQuery,
-                    isActiveSearchMatch = isActiveSearchMatch,
-                )
+                if (proseContent.isNotBlank()) {
+                    MarkdownContent(
+                        text = proseContent,
+                        onCopyCode = onCopyText,
+                        textColor = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
+                        secondaryTextColor = if (isFailed || isPending) cs.onSurfaceVariant else cs.onPrimaryContainer.copy(alpha = 0.82f),
+                        inlineCodeBg = cs.primary.copy(alpha = 0.16f),
+                        inlineCodeFg = if (isFailed || isPending) cs.onSurface else cs.onPrimaryContainer,
+                        linkColor = if (isFailed || isPending) cs.primary else cs.onPrimaryContainer,
+                        selectable = true,
+                        searchHighlightQuery = searchQuery,
+                        isActiveSearchMatch = isActiveSearchMatch,
+                    )
+                }
+                if (mediaDirectives.isNotEmpty()) {
+                    if (proseContent.isNotBlank()) Spacer(Modifier.height(8.dp))
+                    HostMediaAttachmentStrip(
+                        directives = mediaDirectives,
+                        onDownloadHostMedia = onDownloadHostMedia,
+                    )
+                }
             }
         }
         if (isFailed || isPending) {
@@ -857,6 +1062,7 @@ private fun UserMessageBubble(
                 color = if (copied) cs.primary else cs.onSurfaceVariant,
             )
         }
+        AgentReactionBadgesRow(emojis = agentReactions)
     }
 }
 
@@ -867,6 +1073,9 @@ private fun AssistantMessageBlock(
     thinkingVerbosity: ThinkingVerbosity,
     searchQuery: String = "",
     isActiveSearchMatch: Boolean = false,
+    isLatestAssistant: Boolean = false,
+    selectedReactions: Set<String> = emptySet(),
+    onReact: ((QuickReactionPreset) -> Unit)? = null,
     onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
     onCopyText: (String) -> Unit,
     onSelectText: (String) -> Unit,
@@ -890,15 +1099,7 @@ private fun AssistantMessageBlock(
     }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (isStreaming) {
-                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                } else {
-                    Modifier
-                }
-            ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         if (isStreaming) {
             Box(
@@ -1033,6 +1234,12 @@ private fun AssistantMessageBlock(
                         )
                     }
                 }
+                if (isLatestAssistant && onReact != null) {
+                    MessageQuickReactionBar(
+                        selectedEmojis = selectedReactions,
+                        onReact = onReact,
+                    )
+                }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.5f))
         }
@@ -1106,12 +1313,15 @@ private fun GroupedToolBurstPill(
     tools: List<TimelineItemEntity>,
     toolPrefix: String,
     detailed: Boolean,
+    defaultExpanded: Boolean = false,
     accentColor: androidx.compose.ui.graphics.Color,
     okColor: androidx.compose.ui.graphics.Color,
     onInspectTool: (TimelineItemEntity) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    var expanded by rememberSaveable(tools.firstOrNull()?.itemId) { mutableStateOf(false) }
+    var expanded by rememberSaveable(tools.firstOrNull()?.itemId, defaultExpanded) {
+        mutableStateOf(defaultExpanded)
+    }
     val count = tools.size
     val label = if (count == 1) {
         "Ran ${tools.first().toolName ?: "tool"}"
@@ -1131,13 +1341,7 @@ private fun GroupedToolBurstPill(
             border = BorderStroke(1.dp, cs.outlineVariant),
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .clickable {
-                    if (count == 1) {
-                        onInspectTool(tools.first())
-                    } else {
-                        expanded = !expanded
-                    }
-                },
+                .clickable { expanded = !expanded },
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1188,6 +1392,7 @@ private fun GroupedToolBurstPill(
 private fun ToolPayloadSheetContent(
     tool: TimelineItemEntity,
     onCopy: (String) -> Unit,
+    onSelectPassage: ((String) -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Column(
@@ -1206,26 +1411,37 @@ private fun ToolPayloadSheetContent(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Outlined.Build, contentDescription = null, tint = cs.primary)
                 Text(
                     text = tool.toolName ?: "Tool Call",
                     style = MaterialTheme.typography.titleMedium,
                     color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(
-                onClick = {
-                    val dump = buildString {
-                        appendLine("Tool: ${tool.toolName ?: "tool"}")
-                        tool.toolArgsJson?.takeIf { it.isNotBlank() }?.let { appendLine("Args:\n$it") }
-                        val out = tool.toolResultSummary ?: tool.content
-                        if (out.isNotBlank()) appendLine("Output:\n$out")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val outText = (tool.toolResultSummary ?: tool.content).trim()
+                if (onSelectPassage != null && outText.isNotBlank()) {
+                    TextButton(onClick = { onSelectPassage(outText) }) {
+                        Text("Quote / Ask")
                     }
-                    onCopy(dump)
-                },
-            ) {
-                Text("Copy All")
+                }
+                TextButton(
+                    onClick = {
+                        val dump = buildString {
+                            appendLine("Tool: ${tool.toolName ?: "tool"}")
+                            tool.toolArgsJson?.takeIf { it.isNotBlank() }?.let { appendLine("Args:\n$it") }
+                            val out = tool.toolResultSummary ?: tool.content
+                            if (out.isNotBlank()) appendLine("Output:\n$out")
+                        }
+                        onCopy(dump)
+                    },
+                ) {
+                    Text("Copy All")
+                }
             }
         }
 
@@ -1596,6 +1812,117 @@ fun GoneSessionDraftRescueCard(
                     Text("Dismiss", color = hermesColors.onWarnContainer)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UnreadWatermarkDivider() {
+    val hermesColors = LocalHermesColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .testTag("unread_watermark_divider"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = hermesColors.warn.copy(alpha = 0.55f),
+        )
+        Surface(
+            color = hermesColors.warnContainer,
+            shape = RoundedCornerShape(999.dp),
+        ) {
+            Text(
+                text = "New messages",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = hermesColors.onWarnContainer,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = hermesColors.warn.copy(alpha = 0.55f),
+        )
+    }
+}
+
+@Composable
+private fun TimelineLoadingSkeleton(
+    horizontalPadding: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = horizontalPadding, vertical = 18.dp)
+            .testTag("timeline_loading_skeleton"),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Right-aligned user bubble placeholder
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.58f)
+                    .height(44.dp),
+            ) {}
+        }
+        // Left-aligned assistant prose placeholder
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                color = cs.surfaceContainer,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.28f)
+                    .height(14.dp),
+            ) {}
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .height(16.dp),
+            ) {}
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .height(16.dp),
+            ) {}
+        }
+        // Second turn placeholder
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(38.dp),
+            ) {}
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.84f)
+                    .height(16.dp),
+            ) {}
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.60f)
+                    .height(16.dp),
+            ) {}
         }
     }
 }

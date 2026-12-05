@@ -54,12 +54,24 @@ import com.hermes.android.ui.state.ModelChoiceItem
 import java.util.Locale
 
 private val THINKING_LEVELS = listOf(
-    "Off" to null,
+    "Default" to null,
+    "Off" to "none",
     "Low" to "low",
     "Medium" to "medium",
     "High" to "high",
     "Max" to "xhigh",
 )
+
+internal fun formatReasoningEffortLabel(wire: String?): String? = when (wire?.trim()?.lowercase(Locale.US)) {
+    null, "" -> null
+    "none", "off" -> "Off"
+    "minimal" -> "Minimal"
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "high" -> "High"
+    "xhigh", "max" -> "Max"
+    else -> wire.trim().replaceFirstChar { it.uppercase() }
+}
 
 private const val SCOPE_YOURS = "__yours__"
 private const val SCOPE_ALL = "__all__"
@@ -104,7 +116,7 @@ private fun isCompactSubsequence(query: String, target: String): Boolean {
 
 /**
  * Per-chat Model & Thinking Picker Bottom Sheet:
- * - Thinking effort chips (`Off`, `Low`, `Medium`, `High`, `Max`)
+ * - Thinking effort chips (`Default`, `Off`, `Low`, `Medium`, `High`, `Max`)
  * - Opens on `Yours` when models are starred (zero-jank starring keeps scope locked while browsing `All`)
  * - Ranked fuzzy search (`"op55"` -> `"Opus 5.5"`) + provider filter chips
  * - Long-press or star icon toggles starred state with haptic feedback
@@ -122,6 +134,7 @@ fun ModelPickerBottomSheet(
     onSelectReasoning: (label: String?, wire: String?) -> Unit,
     onToggleStar: (modelId: String) -> Unit,
     onDismiss: () -> Unit,
+    defaultReasoningEffort: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -168,7 +181,7 @@ fun ModelPickerBottomSheet(
             activeReasoningWire.equals(wire, ignoreCase = true) ||
                 (wire == null && activeReasoningWire.isNullOrBlank())
         }
-        if (activeIdx >= 3) {
+        if (activeIdx >= 4) {
             thinkingScrollState.animateScrollTo(thinkingScrollState.maxValue)
         }
     }
@@ -211,11 +224,31 @@ fun ModelPickerBottomSheet(
 
             // Thinking effort selector chips
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Thinking",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurfaceVariant,
-                )
+                val defaultEffortLabel = formatReasoningEffortLabel(defaultReasoningEffort)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Thinking",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                    if (defaultEffortLabel != null) {
+                        Text(
+                            text = "Hermes default: $defaultEffortLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    } else if (activeReasoningWire.isNullOrBlank()) {
+                        Text(
+                            text = "Using Hermes default",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -223,8 +256,14 @@ fun ModelPickerBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for ((label, wire) in THINKING_LEVELS) {
-                        val selected = activeReasoningWire.equals(wire, ignoreCase = true) ||
-                            (wire == null && activeReasoningWire.isNullOrBlank())
+                        val selected = when {
+                            wire == null -> activeReasoningWire.isNullOrBlank()
+                            wire == "none" -> activeReasoningWire.equals("none", ignoreCase = true) ||
+                                activeReasoningWire.equals("off", ignoreCase = true)
+                            wire == "xhigh" -> activeReasoningWire.equals("xhigh", ignoreCase = true) ||
+                                activeReasoningWire.equals("max", ignoreCase = true)
+                            else -> activeReasoningWire.equals(wire, ignoreCase = true)
+                        }
                         Surface(
                             color = if (selected) cs.onSurface else cs.surfaceContainerHigh,
                             shape = RoundedCornerShape(999.dp),

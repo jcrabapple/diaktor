@@ -220,6 +220,34 @@ interface SessionDao {
 
     @Query(
         """
+        UPDATE sessions
+        SET isPinned = :pinned
+        WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
+        """
+    )
+    suspend fun setPinned(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+        pinned: Boolean,
+    ): Int
+
+    @Query(
+        """
+        UPDATE sessions
+        SET unread = :unread
+        WHERE serverId = :serverId AND profileName = :profileName AND sessionId = :sessionId
+        """
+    )
+    suspend fun setUnread(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+        unread: Boolean,
+    ): Int
+
+    @Query(
+        """
         DELETE FROM sessions
         WHERE serverId = :serverId
           AND profileName = :profileName

@@ -7,8 +7,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -269,16 +271,20 @@ fun MarkdownContent(
     val matchBg = if (isActiveSearchMatch) cs.primary else cs.primary.copy(alpha = 0.28f)
     val matchFg = if (isActiveSearchMatch) cs.onPrimary else textColor
 
-    val inlineCache = remember(text, inlineCodeBg, inlineCodeFg, linkColor, searchHighlightQuery, isActiveSearchMatch) {
+    // Key by styling parameters (not full `text`) so unchanged earlier paragraphs stay cached while streaming.
+    val inlineCache = remember(inlineCodeBg, inlineCodeFg, linkColor, searchHighlightQuery, isActiveSearchMatch) {
         HashMap<String, AnnotatedString>()
     }
 
-    fun styledInline(raw: String): AnnotatedString = inlineCache.getOrPut(raw) {
-        val base = buildInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
-        if (searchHighlightQuery.isBlank()) {
-            base
-        } else {
-            ChatSearchEngine.applyHighlight(base, searchHighlightQuery, matchBg, matchFg)
+    fun styledInline(raw: String): AnnotatedString {
+        if (inlineCache.size > 256) inlineCache.clear()
+        return inlineCache.getOrPut(raw) {
+            val base = buildInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
+            if (searchHighlightQuery.isBlank()) {
+                base
+            } else {
+                ChatSearchEngine.applyHighlight(base, searchHighlightQuery, matchBg, matchFg)
+            }
         }
     }
 
@@ -389,6 +395,7 @@ fun MarkdownContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(cs.surfaceContainerLow.copy(alpha = 0.7f))
                                 .padding(vertical = 8.dp, horizontal = 10.dp),
@@ -396,7 +403,7 @@ fun MarkdownContent(
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(24.dp)
+                                    .fillMaxHeight()
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(linkColor),
                             )

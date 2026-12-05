@@ -227,6 +227,29 @@ class Bundle2ExpressiveAndVoiceProfileTest {
         assertTrue(HermesShellViewModel.isSessionNotOwnedError("Chat open in another window"))
         assertFalse(HermesShellViewModel.isSessionNotOwnedError("Connection timed out"))
 
+        // Verify permission_denied detection handles spaced messages AND structured JSON-RPC reason codes.
+        assertTrue(
+            HermesShellViewModel.isPermissionDeniedError(
+                com.hermes.android.protocol.model.JsonRpcGatewayException(
+                    code = -32001,
+                    rawMessage = "Permission denied",
+                    reason = "permission_denied",
+                )
+            )
+        )
+        assertTrue(
+            HermesShellViewModel.isPermissionDeniedError(
+                com.hermes.android.protocol.model.JsonRpcGatewayException(
+                    code = -32001,
+                    rawMessage = "Session refused",
+                    reason = "permission_denied",
+                )
+            )
+        )
+        assertTrue(HermesShellViewModel.isPermissionDeniedError(IllegalStateException("Permission denied")))
+        assertTrue(HermesShellViewModel.isPermissionDeniedError(IllegalStateException("Not subscribed to session")))
+        assertFalse(HermesShellViewModel.isPermissionDeniedError(IllegalStateException("Network timeout")))
+
         var opened = false
         var retriedKey: String? = null
         var discardedKey: String? = null

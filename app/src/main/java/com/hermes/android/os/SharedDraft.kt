@@ -10,7 +10,10 @@ data class SharedAttachment(
     val sizeBytes: Long,
 ) {
     val isImage: Boolean
-        get() = mimeType.lowercase(Locale.ROOT) in IMAGE_MIMES
+        get() {
+            val lower = mimeType.lowercase(Locale.ROOT)
+            return lower in IMAGE_MIMES || (lower.startsWith("image/") && lower != "image/svg+xml")
+        }
 
     val chipKind: String
         get() = when {
@@ -27,6 +30,10 @@ data class SharedAttachment(
             "image/png",
             "image/gif",
             "image/webp",
+            "image/heic",
+            "image/heif",
+            "image/avif",
+            "image/bmp",
         )
     }
 }

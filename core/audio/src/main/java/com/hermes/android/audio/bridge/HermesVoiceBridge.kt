@@ -102,7 +102,7 @@ data class CommittedVoiceTurn(
  */
 class HermesVoiceBridge(
     private val gateway: HermesVoiceGatewayAdapter,
-    private val targetProvider: () -> VoiceBridgeSessionTarget,
+    private val targetProvider: suspend () -> VoiceBridgeSessionTarget,
     private val turnTracker: VoiceTurnRequestTracker = VoiceTurnRequestTracker(),
     private val clockEpochSeconds: () -> Double = { System.currentTimeMillis() / 1000.0 },
     private val delegationTimeoutMs: Long = DEFAULT_DELEGATION_TIMEOUT_MS,
@@ -598,7 +598,7 @@ class HermesVoiceBridge(
         const val CONTROL_ACTION_INTERRUPT = "interrupt"
         const val CONTROL_ACTION_LIST_PENDING = "list_pending"
 
-        const val DEFAULT_DELEGATION_TIMEOUT_MS = 120_000L
+        const val DEFAULT_DELEGATION_TIMEOUT_MS = 600_000L
         const val DEFAULT_BUSY_RETRY_DELAY_MS = 150L
         const val DEFAULT_MAX_BUSY_RETRIES = 3
         private const val MAX_UNCOMMITTED_CONTEXT_TURNS = 6

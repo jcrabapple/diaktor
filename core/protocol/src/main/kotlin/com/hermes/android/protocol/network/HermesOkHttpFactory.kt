@@ -3,6 +3,7 @@ package com.hermes.android.protocol.network
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.security.LanCleartextInterceptor
 import com.hermes.android.protocol.security.SecurityPolicyException
+import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -14,6 +15,8 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.KeyManager
+import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSession
@@ -22,6 +25,24 @@ import javax.net.ssl.X509TrustManager
 import okhttp3.CertificatePinner
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+
+/**
+ * Per-server transport authentication credentials applied to both REST calls and `/api/ws` upgrades:
+ * - Optional Cloudflare Access service token (`CF-Access-Client-Id` + `CF-Access-Client-Secret`).
+ * - Optional PKCS#12 (`.p12`/`.pfx`) client certificate + passphrase for mutual TLS (mTLS).
+ */
+data class TransportAuthConfig(
+    val cfAccessClientId: String? = null,
+    val cfAccessClientSecret: String? = null,
+    val clientCertPkcs12Bytes: ByteArray? = null,
+    val clientCertPassphrase: String? = null,
+) {
+    val hasCloudflareAccess: Boolean
+        get() = !cfAccessClientId.isNullOrBlank() && !cfAccessClientSecret.isNullOrBlank()
+
+    val hasClientCert: Boolean
+        get() = clientCertPkcs12Bytes != null && clientCertPkcs12Bytes.isNotEmpty()
+}
 
 /**
  * Builds hardened [OkHttpClient] instances for Hermes REST & WebSocket connections (`WAVE2_ANDROID_SPEC.md` §3.1):
@@ -35,6 +56,13 @@ object HermesOkHttpFactory {
 
     private val sharedBaseClient: OkHttpClient by lazy { OkHttpClient() }
 
+    @Volatile
+    private var transportAuthProvider: ((EndpointDescriptor?) -> TransportAuthConfig?)? = null
+
+    fun setTransportAuthProvider(provider: ((EndpointDescriptor?) -> TransportAuthConfig?)?) {
+        transportAuthProvider = provider
+    }
+
     internal val defaultHostnameVerifier: HostnameVerifier
         get() = sharedBaseClient.hostnameVerifier
 
@@ -45,6 +73,7 @@ object HermesOkHttpFactory {
         connectTimeoutMs: Long = 15_000L,
         readTimeoutMs: Long = 120_000L,
         writeTimeoutMs: Long = 30_000L,
+        transportAuth: TransportAuthConfig? = null,
     ): OkHttpClient = createWithTrustManager(
         endpoint = endpoint,
         allowInsecureLan = allowInsecureLan,
@@ -53,6 +82,7 @@ object HermesOkHttpFactory {
         readTimeoutMs = readTimeoutMs,
         writeTimeoutMs = writeTimeoutMs,
         systemTrustManager = null,
+        transportAuth = transportAuth,
     )
 
     internal fun createWithTrustManager(
@@ -63,7 +93,9 @@ object HermesOkHttpFactory {
         readTimeoutMs: Long = 120_000L,
         writeTimeoutMs: Long = 30_000L,
         systemTrustManager: X509TrustManager? = null,
+        transportAuth: TransportAuthConfig? = null,
     ): OkHttpClient {
+        val resolvedAuth = transportAuth ?: runCatching { transportAuthProvider?.invoke(endpoint) }.getOrNull()
         val builder = sharedBaseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -76,6 +108,27 @@ object HermesOkHttpFactory {
                     allowLoopbackCleartext = allowLoopbackCleartext,
                 )
             )
+
+        if (resolvedAuth != null && resolvedAuth.hasCloudflareAccess) {
+            val cfId = resolvedAuth.cfAccessClientId!!.trim()
+            val cfSecret = resolvedAuth.cfAccessClientSecret!!.trim()
+            builder.addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("CF-Access-Client-Id", cfId)
+                    .header("CF-Access-Client-Secret", cfSecret)
+                    .build()
+                chain.proceed(req)
+            }
+        }
+
+        val keyManagers: Array<KeyManager>? = if (resolvedAuth != null && resolvedAuth.hasClientCert) {
+            buildPkcs12KeyManagers(
+                pkcs12Bytes = resolvedAuth.clientCertPkcs12Bytes!!,
+                passphrase = resolvedAuth.clientCertPassphrase.orEmpty(),
+            )
+        } else {
+            null
+        }
 
         val rawPin = endpoint?.spkiSha256?.trim()?.takeIf { it.isNotEmpty() }
         if (rawPin != null) {
@@ -101,7 +154,7 @@ object HermesOkHttpFactory {
                 systemTrustManager = resolvedSystemTrustManager,
             )
             val sslContext = SSLContext.getInstance("TLS").apply {
-                init(null, arrayOf(trustManager), SecureRandom())
+                init(keyManagers, arrayOf(trustManager), SecureRandom())
             }
             builder
                 .sslSocketFactory(sslContext.socketFactory, trustManager)
@@ -113,9 +166,32 @@ object HermesOkHttpFactory {
                         defaultHostnameVerifier = defaultHostnameVerifier,
                     )
                 )
+        } else if (keyManagers != null) {
+            val trustManager = systemTrustManager ?: defaultSystemTrustManager()
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(keyManagers, arrayOf(trustManager), SecureRandom())
+            }
+            builder.sslSocketFactory(sslContext.socketFactory, trustManager)
         }
 
         return builder.build()
+    }
+
+    fun buildPkcs12KeyManagers(pkcs12Bytes: ByteArray, passphrase: String): Array<KeyManager> {
+        val passwordChars = passphrase.toCharArray()
+        return try {
+            val ks = KeyStore.getInstance("PKCS12")
+            ByteArrayInputStream(pkcs12Bytes).use { input ->
+                ks.load(input, passwordChars)
+            }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            kmf.init(ks, passwordChars)
+            kmf.keyManagers
+        } catch (e: Exception) {
+            throw SecurityPolicyException("Failed to load PKCS#12 client certificate: ${e.message}", e)
+        } finally {
+            passwordChars.fill('\u0000')
+        }
     }
 
     fun computeSpkiSha256Base64(certificate: X509Certificate): String {

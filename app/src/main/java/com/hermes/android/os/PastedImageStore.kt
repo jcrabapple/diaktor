@@ -1,6 +1,7 @@
 package com.hermes.android.os
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -41,11 +42,8 @@ class PastedImageStore(
                 "attachment.${fallbackExt ?: "bin"}"
             }
             val safeName = SharePayloadExtractor.sanitizeFileName(displayNameFromResolver ?: uri.lastPathSegment, fallbackName)
-            val mimeType = rawMime?.takeIf { it.isNotBlank() } ?: inferMimeFromFileName(safeName)
-
-            if (requireImage && !mimeType.startsWith("image/", ignoreCase = true)) {
-                throw IllegalArgumentException("Clipboard item is not an image")
-            }
+            var mimeType = rawMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: inferMimeFromFileName(safeName)
 
             val sharedDir = File(context.cacheDir, ShareActivity.SHARED_CACHE_DIR).apply { mkdirs() }
             SharePayloadExtractor.pruneStaleCacheFiles(sharedDir)
@@ -74,6 +72,17 @@ class PastedImageStore(
                 throw IllegalStateException("File is empty or exceeds $maxMb MB limit")
             }
 
+            if (!mimeType.startsWith("image/", ignoreCase = true)) {
+                val sniffed = sniffImageMime(target)
+                if (sniffed != null) {
+                    mimeType = sniffed
+                }
+            }
+            if (requireImage && !mimeType.startsWith("image/", ignoreCase = true)) {
+                runCatching { target.delete() }
+                throw IllegalArgumentException("Selected item is not a supported image")
+            }
+
             SharedAttachment(
                 localPath = target.absolutePath,
                 displayName = safeName,
@@ -82,6 +91,12 @@ class PastedImageStore(
             )
         }
     }
+
+    private fun sniffImageMime(file: File): String? = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        opts.outMimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.startsWith("image/") }
+    }.getOrNull()
 
     private fun inferMimeFromFileName(name: String): String {
         val ext = name.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.ROOT)

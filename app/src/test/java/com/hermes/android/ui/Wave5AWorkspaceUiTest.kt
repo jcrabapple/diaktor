@@ -224,10 +224,14 @@ class Wave5AWorkspaceUiTest {
         assertEquals("Focus on leaf pins", steeredText)
 
         composeRule.onNodeWithTag("subagent_interrupt_sub-1").performClick()
+        assertEquals(null, interruptedId)
+        composeRule.onNodeWithTag("confirm_interrupt_subagent_button").performClick()
         assertEquals("sub-1", interruptedId)
 
         composeRule.onNodeWithTag("command_center_list").performScrollToKey("proc-9")
         composeRule.onNodeWithTag("process_kill_proc-9").performClick()
+        assertEquals(null, killedProcessId)
+        composeRule.onNodeWithTag("confirm_kill_process_button").performClick()
         assertEquals("proc-9", killedProcessId)
     }
 

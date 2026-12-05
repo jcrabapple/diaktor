@@ -105,6 +105,7 @@ suspend fun openHermesStreamingTts(
     val opened = CompletableDeferred<Boolean>()
     val playbackDone = CompletableDeferred<Boolean>()
     val interrupted = AtomicBoolean(false)
+    val socketClosed = AtomicBoolean(false)
     val playedAnyAudio = AtomicBoolean(false)
     val startedNotified = AtomicBoolean(false)
     val sentAnyText = AtomicBoolean(false)
@@ -160,13 +161,15 @@ suspend fun openHermesStreamingTts(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                socketClosed.set(true)
                 if (!opened.isCompleted) opened.complete(false)
                 if (!playbackDone.isCompleted) {
-                    playbackDone.complete(playedAnyAudio.get() || !sentAnyText.get())
+                    playbackDone.complete(playedAnyAudio.get())
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                socketClosed.set(true)
                 if (!opened.isCompleted) opened.complete(false)
                 if (!playbackDone.isCompleted) playbackDone.complete(playedAnyAudio.get())
             }
@@ -198,12 +201,15 @@ suspend fun openHermesStreamingTts(
 
         override suspend fun finishAndAwaitPlayback(): Boolean {
             if (interrupted.get()) return true
+            if (socketClosed.get()) return playedAnyAudio.get()
             val tail = thinkFilter.flush()
             if (tail.isNotEmpty()) {
                 sentAnyText.set(true)
                 ws.send(buildJsonObject { put("text", tail) }.toString())
             }
-            ws.send(buildJsonObject { put("done", true) }.toString())
+            if (!ws.send(buildJsonObject { put("done", true) }.toString())) {
+                return playedAnyAudio.get()
+            }
             val ok = withTimeoutOrNull(120_000L) { playbackDone.await() } ?: playedAnyAudio.get()
             runCatching { ws.close(1000, "done") }
             if (interrupted.get()) {

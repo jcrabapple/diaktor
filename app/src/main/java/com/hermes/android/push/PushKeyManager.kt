@@ -167,6 +167,7 @@ class PushKeyManager(
 object HermesPushProcessor {
     const val CHANNEL_ID_APPROVALS = "hermes_approvals_v1"
     const val CHANNEL_ID_CHAT_REPLIES = "hermes_chat_replies_v1"
+    const val CHANNEL_ID_CRON_RUNS = "hermes_cron_runs_v1"
     const val EXTRA_PROFILE = "hermes_push_profile"
     const val EXTRA_SESSION_ID = "hermes_push_session_id"
     const val EXTRA_PROMPT_ID = "hermes_push_prompt_id"
@@ -279,16 +280,90 @@ object HermesPushProcessor {
         return builder.build()
     }
 
+    fun shouldDeliverPush(
+        payload: DecryptedPushPayload,
+        notifyChatTurnEnd: Boolean,
+        cronMode: com.hermes.android.data.repository.CronNotificationMode,
+    ): Boolean {
+        if (payload.isCronNotification) {
+            return when (cronMode) {
+                com.hermes.android.data.repository.CronNotificationMode.OFF -> false
+                com.hermes.android.data.repository.CronNotificationMode.FAILURES_ONLY -> payload.isCronFailure
+                com.hermes.android.data.repository.CronNotificationMode.ALL -> true
+            }
+        }
+        if (payload.isChatTurnEndNotification) {
+            return notifyChatTurnEnd
+        }
+        return true
+    }
+
+    fun buildCronNotification(
+        context: Context,
+        payload: DecryptedPushPayload,
+        appLocked: Boolean = AppLockStore.blocksNotificationReplies(context),
+        serverId: String? = null,
+    ): Notification {
+        val notificationId = ("cron:${payload.profile}:${payload.sessionId}:${payload.promptId}").hashCode().takeIf { it != 0 } ?: 7309
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            data = actionUri("open-cron", serverId, payload.profile, payload.sessionId)
+            putExtra(EXTRA_PROFILE, payload.profile)
+            if (payload.sessionId.isNotBlank()) putExtra(EXTRA_SESSION_ID, payload.sessionId)
+            if (!serverId.isNullOrBlank()) putExtra(EXTRA_SERVER_ID, serverId)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ID_CRON_RUNS)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(if (appLocked) "Diaktor Cron" else payload.title.ifBlank { "Scheduled Job" })
+            .setContentText(if (appLocked) "Scheduled job update — unlock Diaktor to view" else payload.preview)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(if (payload.isCronFailure) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_LOW)
+            .setVisibility(if (appLocked) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+    }
+
     fun postNotification(
         context: Context,
         payload: DecryptedPushPayload,
         serverId: String? = null,
     ) {
+        val notifyChat = NotificationPreferencesStore.isChatTurnEndEnabled(context)
+        val cronMode = NotificationPreferencesStore.getCronNotificationMode(context)
+        if (!shouldDeliverPush(payload, notifyChatTurnEnd = notifyChat, cronMode = cronMode)) {
+            return
+        }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannels(nm)
-        val notificationId = payload.promptId.hashCode().takeIf { it != 0 } ?: 7101
-        val notification = buildApprovalNotification(context, payload, serverId = serverId)
-        runCatching { nm.notify(notificationId, notification) }
+        when {
+            payload.isCronNotification -> {
+                val notificationId = ("cron:${payload.profile}:${payload.sessionId}:${payload.promptId}").hashCode().takeIf { it != 0 } ?: 7309
+                val notification = buildCronNotification(context, payload, serverId = serverId)
+                runCatching { nm.notify(notificationId, notification) }
+            }
+            payload.isChatTurnEndNotification -> {
+                postChatReplyNotification(
+                    context = context,
+                    profileName = payload.profile,
+                    sessionId = payload.sessionId,
+                    title = payload.title,
+                    preview = payload.preview,
+                    serverId = serverId,
+                )
+            }
+            else -> {
+                val notificationId = payload.promptId.hashCode().takeIf { it != 0 } ?: 7101
+                val notification = buildApprovalNotification(context, payload, serverId = serverId)
+                runCatching { nm.notify(notificationId, notification) }
+            }
+        }
     }
 
     fun buildChatReplyNotification(
@@ -370,11 +445,43 @@ object HermesPushProcessor {
         preview: String,
         serverId: String? = null,
     ) {
+        if (!NotificationPreferencesStore.isChatTurnEndEnabled(context)) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannels(nm)
         val notificationId = ("reply:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7209
         val notification = buildChatReplyNotification(context, profileName, sessionId, title, preview, serverId = serverId)
         runCatching { nm.notify(notificationId, notification) }
+    }
+
+    fun postCronRunNotification(
+        context: Context,
+        profileName: String,
+        sessionId: String,
+        title: String,
+        preview: String,
+        isFailure: Boolean,
+        serverId: String? = null,
+    ) {
+        val cronMode = NotificationPreferencesStore.getCronNotificationMode(context)
+        val allow = when (cronMode) {
+            com.hermes.android.data.repository.CronNotificationMode.OFF -> false
+            com.hermes.android.data.repository.CronNotificationMode.FAILURES_ONLY -> isFailure
+            com.hermes.android.data.repository.CronNotificationMode.ALL -> true
+        }
+        if (!allow) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannels(nm)
+        val payload = DecryptedPushPayload(
+            kind = if (isFailure) "cron_failure" else "cron_run",
+            sessionId = sessionId,
+            profile = profileName,
+            title = title,
+            preview = preview,
+            source = "cron",
+            status = if (isFailure) "failed" else "ok",
+        )
+        val notificationId = ("cron:$profileName:$sessionId").hashCode().takeIf { it != 0 } ?: 7309
+        runCatching { nm.notify(notificationId, buildCronNotification(context, payload, serverId = serverId)) }
     }
 
     fun postApprovalOutcomeNotification(
@@ -477,10 +584,19 @@ object HermesPushProcessor {
             nm.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID_CHAT_REPLIES,
-                    "Hermes Chat Replies",
+                    "Hermes Live Chat Replies",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "Background assistant replies with inline quick reply when App Lock is off."
+                    description = "Background replies from live chats (excludes scheduled cron jobs)."
+                }
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID_CRON_RUNS,
+                    "Hermes Scheduled Cron Runs",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "Optional alerts for scheduled cron job runs, completely separate from live chat replies."
                 }
             )
         }

@@ -38,6 +38,7 @@ sealed interface ConnectionState {
         val endpoint: EndpointDescriptor,
         val serverId: String,
         val replayEpoch: String? = null,
+        val connectionGeneration: Long = 0L,
     ) : ConnectionState
     data class Reconnecting(
         val attempt: Int,

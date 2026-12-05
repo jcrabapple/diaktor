@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,6 +40,8 @@ import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -58,7 +62,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,11 +77,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.pairing.ParsedPairUri
 import com.hermes.android.protocol.security.LanSecurityPolicy
+import com.hermes.android.ui.controlplane.buildConnectionFixHint
 import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
 
@@ -141,17 +150,42 @@ fun PairingScreen(
     var pendingSpkiTrust by remember { mutableStateOf<ParsedPairUri?>(null) }
     var pairingInFlight by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
+    var qrResetToken by remember { mutableIntStateOf(0) }
     var pairedSuccess by remember { mutableStateOf<MobilePairResponse?>(null) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var cameraGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                cameraGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         cameraGranted = granted
+    }
+
+    fun formatFailureMessage(url: String, rawMessage: String): String {
+        val trimmed = rawMessage.trim().ifBlank { "Unable to reach host." }
+        val hint = buildConnectionFixHint("server", url, trimmed)
+        return if (hint.isNotBlank() && !trimmed.contains(hint, ignoreCase = true)) {
+            "$trimmed\n$hint"
+        } else {
+            trimmed
+        }
     }
 
     fun executePair(
@@ -164,15 +198,24 @@ fun PairingScreen(
         if (pairingInFlight) return
         pairingInFlight = true
         errorMessage = null
+        infoMessage = null
         scope.launch {
             val outcome = onPairHost(url, code, devName, spki, insecureLan)
             pairingInFlight = false
             when (outcome) {
                 is PairOutcome.Success -> pairedSuccess = outcome.response
-                is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Invalid or expired pair code."
-                is PairOutcome.RateLimited -> errorMessage =
-                    "Too many pairing attempts. Retry in ${outcome.retryAfterSeconds}s."
-                is PairOutcome.Failure -> errorMessage = outcome.message
+                is PairOutcome.InvalidOrExpiredCode -> {
+                    errorMessage = "Invalid or expired pair code."
+                    qrResetToken++
+                }
+                is PairOutcome.RateLimited -> {
+                    errorMessage = "Too many pairing attempts. Retry in ${outcome.retryAfterSeconds}s."
+                    qrResetToken++
+                }
+                is PairOutcome.Failure -> {
+                    errorMessage = formatFailureMessage(url, outcome.message)
+                    qrResetToken++
+                }
             }
         }
     }
@@ -188,6 +231,7 @@ fun PairingScreen(
         if (pairingInFlight) return
         pairingInFlight = true
         errorMessage = null
+        infoMessage = null
         scope.launch {
             val outcome = handler(url, user, pass, devName, insecureLan)
             pairingInFlight = false
@@ -199,7 +243,7 @@ fun PairingScreen(
                 is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Invalid username or password."
                 is PairOutcome.RateLimited -> errorMessage =
                     "Too many login attempts. Retry in ${outcome.retryAfterSeconds}s."
-                is PairOutcome.Failure -> errorMessage = outcome.message
+                is PairOutcome.Failure -> errorMessage = formatFailureMessage(url, outcome.message)
             }
         }
     }
@@ -208,7 +252,10 @@ fun PairingScreen(
     pendingSpkiTrust?.let { parsed ->
         val formattedPin = parsed.spkiSha256.orEmpty().chunked(4).joinToString(" ")
         AlertDialog(
-            onDismissRequest = { pendingSpkiTrust = null },
+            onDismissRequest = {
+                pendingSpkiTrust = null
+                qrResetToken++
+            },
             title = { Text("Trust Self-Signed Certificate?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,7 +284,10 @@ fun PairingScreen(
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = { pendingSpkiTrust = null },
+                    onClick = {
+                        pendingSpkiTrust = null
+                        qrResetToken++
+                    },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Cancel")
@@ -316,6 +366,7 @@ fun PairingScreen(
                 onClick = {
                     mode = PairingMode.SCAN_QR
                     errorMessage = null
+                    infoMessage = null
                     if (!cameraGranted) {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                     }
@@ -358,6 +409,7 @@ fun PairingScreen(
         if (mode == PairingMode.SCAN_QR) {
             if (cameraGranted) {
                 QrScannerViewfinder(
+                    resetToken = qrResetToken,
                     onPairUriDecoded = { parsed ->
                         hostUrl = parsed.primaryUrl
                         pairCode = parsed.pairCode
@@ -370,11 +422,19 @@ fun PairingScreen(
                                 executePair(parsed.primaryUrl, parsed.pairCode, deviceName, null, false)
                             } else {
                                 // Switch to manual so user explicitly confirms LAN cleartext opt-in.
+                                infoMessage = if (urlClass == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP) {
+                                    "This QR code uses unencrypted HTTP on your local/Tailscale network. Check the box below to confirm and pair."
+                                } else {
+                                    "Plain HTTP is blocked for public hosts. Update the URL to https:// to pair."
+                                }
                                 mode = PairingMode.MANUAL_ENTRY
                             }
                         }
                     },
-                    onInvalidQr = { msg -> errorMessage = msg },
+                    onInvalidQr = { msg ->
+                        errorMessage = msg
+                        qrResetToken++
+                    },
                     onSwitchToManual = { mode = PairingMode.MANUAL_ENTRY },
                 )
             } else {
@@ -412,6 +472,43 @@ fun PairingScreen(
                     }
                 }
             }
+            if (pairingInFlight) {
+                Surface(
+                    color = cs.surfaceContainerHigh,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Pairing with host…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurface,
+                        )
+                    }
+                }
+            }
+            errorMessage?.let { err ->
+                Surface(
+                    color = cs.errorContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onErrorContainer,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("pairing_error_text"),
+                    )
+                }
+            }
         } else {
             val isPasswordMode = mode == PairingMode.PASSWORD_LOGIN
             val urlClass = classifyPairingUrl(hostUrl)
@@ -428,6 +525,43 @@ fun PairingScreen(
                     CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP -> allowInsecureLan
                     CleartextClassification.PUBLIC_HTTP_BLOCKED -> false
                 }
+            val submitForm: () -> Unit = {
+                if (canSubmit) {
+                    val insecureLan = urlClass == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP && allowInsecureLan
+                    if (isPasswordMode) {
+                        executePasswordLogin(
+                            url = hostUrl,
+                            user = username,
+                            pass = password,
+                            devName = deviceName,
+                            insecureLan = insecureLan,
+                        )
+                    } else {
+                        executePair(
+                            url = hostUrl,
+                            code = pairCode,
+                            devName = deviceName,
+                            spki = spkiPin,
+                            insecureLan = insecureLan,
+                        )
+                    }
+                }
+            }
+
+            infoMessage?.let { info ->
+                Surface(
+                    color = cs.secondaryContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = info,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = hostUrl,
@@ -438,6 +572,11 @@ fun PairingScreen(
                 label = { Text("Host URL") },
                 placeholder = { Text("https://node.tailnet.ts.net") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Next,
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("pairing_host_url_input"),
@@ -490,6 +629,7 @@ fun PairingScreen(
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -508,7 +648,9 @@ fun PairingScreen(
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
                     ),
+                    keyboardActions = KeyboardActions(onDone = { submitForm() }),
                     trailingIcon = {
                         IconButton(
                             onClick = { passwordVisible = !passwordVisible },
@@ -537,6 +679,12 @@ fun PairingScreen(
                     placeholder = { Text("ABCD-EFGH") },
                     textStyle = MaterialTheme.typography.bodySmall,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        capitalization = KeyboardCapitalization.Characters,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submitForm() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("pairing_code_input"),
@@ -548,41 +696,32 @@ fun PairingScreen(
                 onValueChange = { deviceName = it },
                 label = { Text("Device Name") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submitForm() }),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("pairing_device_name_input"),
             )
 
             errorMessage?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.error,
-                    modifier = Modifier.testTag("pairing_error_text"),
-                )
+                Surface(
+                    color = cs.errorContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onErrorContainer,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("pairing_error_text"),
+                    )
+                }
             }
 
             Button(
-                onClick = {
-                    val insecureLan = urlClass == CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP && allowInsecureLan
-                    if (isPasswordMode) {
-                        executePasswordLogin(
-                            url = hostUrl,
-                            user = username,
-                            pass = password,
-                            devName = deviceName,
-                            insecureLan = insecureLan,
-                        )
-                    } else {
-                        executePair(
-                            url = hostUrl,
-                            code = pairCode,
-                            devName = deviceName,
-                            spki = spkiPin,
-                            insecureLan = insecureLan,
-                        )
-                    }
-                },
+                onClick = submitForm,
                 enabled = canSubmit,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -590,7 +729,7 @@ fun PairingScreen(
                     .testTag("pairing_submit_button"),
             ) {
                 if (pairingInFlight) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.height(20.dp))
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                 } else {
                     Text(if (isPasswordMode) "Sign In" else "Pair Device")
                 }
@@ -601,6 +740,7 @@ fun PairingScreen(
 
 @Composable
 private fun QrScannerViewfinder(
+    resetToken: Int,
     onPairUriDecoded: (ParsedPairUri) -> Unit,
     onInvalidQr: (String) -> Unit,
     onSwitchToManual: () -> Unit,
@@ -614,6 +754,12 @@ private fun QrScannerViewfinder(
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val analyzer = remember(onPairUriDecoded, onInvalidQr) {
         HermesQrAnalyzer(onPairUriDecoded = onPairUriDecoded, onInvalidQr = onInvalidQr)
+    }
+
+    LaunchedEffect(resetToken) {
+        if (resetToken > 0) {
+            analyzer.resetDebounce()
+        }
     }
 
     DisposableEffect(Unit) {

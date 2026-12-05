@@ -697,7 +697,11 @@ class GatewaySessionCoordinator(
                 )
             }
 
-            val textContent = rowTextPreview ?: ""
+            val baseText = rowTextPreview ?: ""
+            val attachmentMediaLines = extractAttachmentMediaLines(row)
+            val textContent = listOf(baseText, attachmentMediaLines)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
 
             if (role == "tool") {
                 val tName = (row["name"] as? JsonPrimitive)?.contentOrNull
@@ -748,11 +752,31 @@ class GatewaySessionCoordinator(
         is JsonArray -> element.mapNotNull { part ->
             when (part) {
                 is JsonPrimitive -> part.contentOrNull
-                is JsonObject -> (part["text"] as? JsonPrimitive)?.contentOrNull
+                is JsonObject -> {
+                    val text = (part["text"] as? JsonPrimitive)?.contentOrNull
+                    if (!text.isNullOrBlank()) {
+                        text
+                    } else {
+                        val path = (part["path"] as? JsonPrimitive)?.contentOrNull?.trim()
+                            ?: ((part["image_url"] as? JsonObject)?.get("path") as? JsonPrimitive)?.contentOrNull?.trim()
+                        path?.takeIf { it.startsWith("/") || it.startsWith("~/") }?.let { "MEDIA:$it" }
+                    }
+                }
                 else -> null
             }
         }.joinToString("\n").takeIf { it.isNotBlank() }
         else -> null
+    }
+
+    private fun extractAttachmentMediaLines(row: JsonObject): String {
+        val raw = row["attachments"] as? JsonArray ?: return ""
+        return raw.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val path = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?.takeIf { it.startsWith("/") || it.startsWith("~/") }
+                ?: return@mapNotNull null
+            "MEDIA:$path"
+        }.distinct().joinToString("\n")
     }
 
     private fun sessionKeyOrNull(

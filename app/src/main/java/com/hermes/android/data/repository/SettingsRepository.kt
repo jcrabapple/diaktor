@@ -31,6 +31,12 @@ enum class ToolCallLayout(val label: String, val subtitle: String) {
     INDIVIDUAL_LINES("Individual lines", "Show each tool call on its own line"),
 }
 
+enum class CronNotificationMode(val label: String, val subtitle: String) {
+    OFF("Off", "Never alert for cron runs (check Runs Inbox anytime)"),
+    FAILURES_ONLY("Failures", "Only notify when a scheduled job fails"),
+    ALL("All runs", "Notify on every completed cron run"),
+}
+
 /**
  * UI & appearance preferences (`docs/DESIGN.md` §3.2, `WAVE2_ANDROID_SPEC.md` §4.5).
  *
@@ -62,9 +68,15 @@ class SettingsRepository(
         private val CHAT_THINKING_VERBOSITY = stringPreferencesKey("chat_thinking_verbosity")
         private val CHAT_TOOL_VERBOSITY = stringPreferencesKey("chat_tool_verbosity")
         private val CHAT_TOOL_LAYOUT = stringPreferencesKey("chat_tool_layout")
+        private val CHAT_TOOL_CALLS_EXPANDED_BY_DEFAULT = booleanPreferencesKey("chat_tool_calls_expanded_by_default")
         private val SMART_START_ENABLED = booleanPreferencesKey("smart_start_enabled")
         private val SMART_START_INSTRUCTION = stringPreferencesKey("smart_start_instruction")
         private val SMART_REPLIES_ENABLED = booleanPreferencesKey("smart_replies_enabled")
+        private val PURE_BLACK_OLED = booleanPreferencesKey("pure_black_oled")
+        private val FLAT_NO_GLOW = booleanPreferencesKey("flat_no_glow")
+        private val HIDE_COMPOSER_MIC = booleanPreferencesKey("hide_composer_mic")
+        private val NOTIFY_CHAT_TURN_END = booleanPreferencesKey("notify_chat_turn_end")
+        private val CRON_NOTIFICATION_MODE = stringPreferencesKey("cron_notification_mode")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -107,10 +119,18 @@ class SettingsRepository(
             toolCallLayout = prefs[CHAT_TOOL_LAYOUT]?.let { raw ->
                 runCatching { ToolCallLayout.valueOf(raw) }.getOrNull()
             } ?: ToolCallLayout.COLLAPSED_GROUP,
+            toolCallsExpandedByDefault = prefs[CHAT_TOOL_CALLS_EXPANDED_BY_DEFAULT] ?: false,
             smartStartEnabled = prefs[SMART_START_ENABLED] ?: false,
             smartStartInstruction = prefs[SMART_START_INSTRUCTION]
                 ?: com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
             smartRepliesEnabled = prefs[SMART_REPLIES_ENABLED] ?: true,
+            pureBlackOled = prefs[PURE_BLACK_OLED] ?: false,
+            flatNoGlow = prefs[FLAT_NO_GLOW] ?: false,
+            hideComposerMic = prefs[HIDE_COMPOSER_MIC] ?: false,
+            notifyChatTurnEnd = prefs[NOTIFY_CHAT_TURN_END] ?: true,
+            cronNotificationMode = prefs[CRON_NOTIFICATION_MODE]?.let { raw ->
+                runCatching { CronNotificationMode.valueOf(raw) }.getOrNull()
+            } ?: CronNotificationMode.OFF,
         )
     }
 
@@ -194,6 +214,10 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[CHAT_TOOL_LAYOUT] = layout.name }
     }
 
+    suspend fun setToolCallsExpandedByDefault(expanded: Boolean) {
+        dataStore.edit { prefs -> prefs[CHAT_TOOL_CALLS_EXPANDED_BY_DEFAULT] = expanded }
+    }
+
     suspend fun setSmartStartEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[SMART_START_ENABLED] = enabled }
     }
@@ -204,6 +228,26 @@ class SettingsRepository(
 
     suspend fun setSmartRepliesEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[SMART_REPLIES_ENABLED] = enabled }
+    }
+
+    suspend fun setPureBlackOled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[PURE_BLACK_OLED] = enabled }
+    }
+
+    suspend fun setFlatNoGlow(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[FLAT_NO_GLOW] = enabled }
+    }
+
+    suspend fun setHideComposerMic(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[HIDE_COMPOSER_MIC] = enabled }
+    }
+
+    suspend fun setNotifyChatTurnEnd(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[NOTIFY_CHAT_TURN_END] = enabled }
+    }
+
+    suspend fun setCronNotificationMode(mode: CronNotificationMode) {
+        dataStore.edit { prefs -> prefs[CRON_NOTIFICATION_MODE] = mode.name }
     }
 
     suspend fun scrubLegacyPlaintextCredentials() {
@@ -231,8 +275,14 @@ class SettingsRepository(
         val thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
         val toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
         val toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+        val toolCallsExpandedByDefault: Boolean = false,
         val smartStartEnabled: Boolean = false,
         val smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
         val smartRepliesEnabled: Boolean = true,
+        val pureBlackOled: Boolean = false,
+        val flatNoGlow: Boolean = false,
+        val hideComposerMic: Boolean = false,
+        val notifyChatTurnEnd: Boolean = true,
+        val cronNotificationMode: CronNotificationMode = CronNotificationMode.OFF,
     )
 }

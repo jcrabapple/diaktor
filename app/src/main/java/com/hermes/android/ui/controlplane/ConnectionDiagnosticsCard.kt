@@ -88,28 +88,39 @@ fun buildConnectionFixHint(stageId: String, rawUrl: String, errorDetail: String)
                 "Public hosts require https://. For private LAN or Tailscale http:// addresses, re-pair with LAN opt-in enabled."
             lower.contains("ssl") || lower.contains("cert") || lower.contains("handshake") || lower.contains("pin") ->
                 "TLS certificate verification failed. If using a self-signed cert, re-pair so Diaktor pins the host's SPKI fingerprint."
+            isPrivateLan && (
+                lower.contains("eperm") ||
+                lower.contains("operation not permitted") ||
+                lower.contains("permission denied") ||
+                lower.contains("local network")
+            ) ->
+                "Android 16+ may be blocking Local Network access for Diaktor. Enable Local Network permission in Android App Settings → Permissions."
             isTailscale ->
                 "Make sure Tailscale is connected on both your phone and server, and that `hermes dashboard` is listening on your tailnet."
             isPrivateLan ->
-                "Confirm your phone is on the same Wi-Fi network as your server and `hermes dashboard` is bound to 0.0.0.0 (not 127.0.0.1)."
+                "Confirm your phone is on the same Wi-Fi network as your server, `hermes dashboard` is bound to 0.0.0.0 (not 127.0.0.1), and Android Local Network access is allowed."
             else ->
                 "Verify the host URL is reachable from this phone and `hermes dashboard` is running."
         }
         "auth" -> when {
-            lower.contains("401") || lower.contains("unauthorized") || lower.contains("token") || lower.contains("revoked") ->
-                "Your paired device token was rejected or revoked. Re-pair with a fresh QR code or password login."
-            lower.contains("403") || lower.contains("forbidden") ->
-                "Access was denied (HTTP 403). Check if a reverse proxy or Cloudflare Access policy is blocking /api/ requests."
+            lower.contains("4401") || lower.contains("401") || lower.contains("unauthorized") || lower.contains("token") || lower.contains("revoked") ->
+                "Device authentication was rejected (401/4401). Re-pair with a fresh QR code or dashboard login."
+            lower.contains("4403") || lower.contains("403") || lower.contains("forbidden") ->
+                "Access was denied (403/4403). Check if a reverse proxy, Cloudflare Access policy, or paired profile scope is blocking `/api/` requests."
             else ->
                 "Sign-in check failed. Re-pair this host from Pairing if the server credentials changed."
         }
         "live" -> when {
+            lower.contains("4401") ->
+                "WebSocket rejected with 4401 (invalid or expired device token). Re-pair this host from Pairing."
+            lower.contains("4403") ->
+                "WebSocket rejected with 4403 (forbidden origin, reverse proxy, or profile scope). Check your proxy headers and paired profile scope."
             lower.contains("404") ->
-                "Your Hermes server is reachable but lacks the mobile gateway WebSocket route. Run `hermes update` on the host."
+                "Your Hermes server is reachable but lacks the mobile gateway WebSocket route (`/api/ws`). Run `hermes update` on the host."
             lower.contains("upgrade") || lower.contains("101") || lower.contains("proxy") ->
-                "HTTP works but WebSocket upgrade failed. Ensure your reverse proxy forwards `Upgrade` and `Connection: upgrade` headers for `/api/ws`."
+                "HTTP works but WebSocket upgrade failed. Ensure your reverse proxy (Nginx/Caddy/Cloudflare) forwards `Upgrade` and `Connection: upgrade` headers for `/api/ws`."
             else ->
-                "Tap Retry Connection or check if a firewall/VPN is interrupting WebSocket connections."
+                "Tap Check or verify that a firewall/VPN isn't interrupting WebSocket connections."
         }
         else -> "Check server reachability and try again."
     }

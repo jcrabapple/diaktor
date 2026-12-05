@@ -195,6 +195,7 @@ class TrackAChatAndModelPickerTest {
                         activeModel = activeModel,
                         activeProvider = null,
                         activeReasoningWire = reasoningWire,
+                        defaultReasoningEffort = "medium",
                         models = models,
                         starredModels = emptySet(),
                         isLoading = false,
@@ -227,9 +228,15 @@ class TrackAChatAndModelPickerTest {
         composeRule.onNodeWithTag("working_card_stop_button").performClick()
         assertTrue(stopped)
 
-        // Open Model & Thinking Picker sheet via composer model pill and select Thinking + GPT-5
+        // Open Model & Thinking Picker sheet via composer model pill and verify Default vs Off vs High
         composeRule.onNodeWithTag("composer_model_pill").performClick()
         composeRule.onNodeWithTag("model_picker_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("thinking_chip_default").assertIsDisplayed()
+        composeRule.onNodeWithText("Hermes default: Medium").assertIsDisplayed()
+        composeRule.onNodeWithTag("thinking_chip_off").performClick()
+        assertEquals("none", selectedReasoning)
+        composeRule.onNodeWithTag("thinking_chip_default").performClick()
+        assertEquals(null, selectedReasoning)
         composeRule.onNodeWithTag("thinking_chip_high").performClick()
         assertEquals("high", selectedReasoning)
         composeRule.onNodeWithTag("model_option_gpt-5").performClick()

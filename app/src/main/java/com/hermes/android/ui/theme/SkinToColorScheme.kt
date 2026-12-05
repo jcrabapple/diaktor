@@ -74,6 +74,33 @@ object SkinToColorScheme {
     private val DEFAULT_DARK_BG = Color(0xFF0E1015)
     private val DEFAULT_LIGHT_BG = Color(0xFFFAF9F6)
 
+    /**
+     * Remaps any dark theme bundle onto a true `#000000` OLED canvas while keeping stepped tonal
+     * surfaces crisp and preserving WCAG AA foreground contrast. No-op in Light mode.
+     */
+    fun applyPureBlackOled(bundle: SkinThemeBundle): SkinThemeBundle {
+        if (!bundle.isDark) return bundle
+        val cs = bundle.colorScheme
+        val ext = bundle.extendedColors
+        return bundle.copy(
+            colorScheme = cs.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color(0xFF07070A),
+                surfaceContainer = Color(0xFF0E0E12),
+                surfaceContainerHigh = Color(0xFF15151B),
+                surfaceContainerHighest = Color(0xFF1D1D25),
+                surfaceVariant = Color(0xFF14141A),
+            ),
+            extendedColors = ext.copy(
+                voiceStageBg = Color.Black,
+                voiceStageSurface = Color(0xFF101014),
+                privacyCurtainScrim = Color(0xFC000000),
+            ),
+        )
+    }
+
     fun convert(skin: SkinPayload, darkTheme: Boolean): SkinThemeBundle {
         val merged = LinkedHashMap<String, String>(skin.colors)
         if (darkTheme) {

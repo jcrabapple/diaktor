@@ -72,6 +72,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -178,11 +179,22 @@ fun InstrumentDeckShell(
     onSelectAudioRoute: (String) -> Unit,
     onOpenWorkspaceHub: (Boolean) -> Unit,
     onNavigateWorkspace: (WorkspaceDestination?) -> Unit,
+    onNavigateBackWorkspace: (() -> Unit)? = null,
     onToggleRightContextPane: () -> Unit,
     onSelectContextPaneTab: (ContextPaneTab) -> Unit,
     onSelectThemeSource: (ThemeSource) -> Unit,
     onSelectThemePolarity: (ThemePolarity) -> Unit,
     onSelectPreviewSkin: (SkinPayload) -> Unit,
+    pureBlackOled: Boolean = false,
+    flatNoGlow: Boolean = false,
+    onTogglePureBlackOled: (Boolean) -> Unit = {},
+    onToggleFlatNoGlow: (Boolean) -> Unit = {},
+    hideComposerMic: Boolean = false,
+    onToggleHideComposerMic: (Boolean) -> Unit = {},
+    notifyChatTurnEnd: Boolean = true,
+    cronNotificationMode: com.hermes.android.data.repository.CronNotificationMode = com.hermes.android.data.repository.CronNotificationMode.OFF,
+    onToggleNotifyChatTurnEnd: (Boolean) -> Unit = {},
+    onSelectCronNotificationMode: (com.hermes.android.data.repository.CronNotificationMode) -> Unit = {},
     onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
     onLoginWithPassword: suspend (url: String, username: String, password: String, deviceName: String, allowLan: Boolean) -> PairOutcome = { _, _, _, _, _ ->
         PairOutcome.Failure(null, "Password login unavailable")
@@ -229,6 +241,7 @@ fun InstrumentDeckShell(
     onReadAloud: ((String) -> Unit)? = null,
     onBranchMessage: ((com.hermes.android.database.entity.TimelineItemEntity) -> Unit)? = null,
     onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)? = null,
+    onPinSession: ((sessionId: String, pinned: Boolean) -> Unit)? = null,
     onDeleteSession: ((sessionId: String) -> Unit)? = null,
     onCompressSession: (() -> Unit)? = null,
     onOpenUsageModal: (() -> Unit)? = null,
@@ -259,9 +272,11 @@ fun InstrumentDeckShell(
     thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
     toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
     toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    toolCallsExpandedByDefault: Boolean = false,
     onSelectThinkingVerbosity: (ThinkingVerbosity) -> Unit = {},
     onSelectToolCallVerbosity: (ToolCallVerbosity) -> Unit = {},
     onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
+    onSelectToolCallsExpandedByDefault: (Boolean) -> Unit = {},
     onToggleDictation: (() -> Unit)? = null,
     onToggleReadAloudPause: (() -> Unit)? = null,
     onStopReadAloud: (() -> Unit)? = null,
@@ -301,6 +316,30 @@ fun InstrumentDeckShell(
     onInstallSmartRepliesPlugin: (() -> Unit)? = null,
     onUseSmartReply: () -> Unit = {},
     onDismissSmartReply: () -> Unit = {},
+    // Tier 2 callbacks
+    onAddPassageComment: ((quote: String, sourceLabel: String, note: String) -> Unit)? = null,
+    onRemovePassageComment: (String) -> Unit = {},
+    onClearPassageComments: () -> Unit = {},
+    onExplainPassage: ((quote: String) -> Unit)? = null,
+    onAskAsidePassage: ((quote: String, question: String) -> Unit)? = null,
+    onDismissAsideCard: () -> Unit = {},
+    onDismissBackgroundTask: (String) -> Unit = {},
+    onUpdateSessionControl: (action: String, subgoals: List<String>?) -> Unit = { _, _ -> },
+    onRefreshRollbacks: (() -> Unit)? = null,
+    onOpenRollbackDiff: ((String) -> Unit)? = null,
+    onRestoreRollback: ((checkpointId: String, restoreConversation: Boolean) -> Unit)? = null,
+    onDismissRollbackDiff: (() -> Unit)? = null,
+    onRefreshCronRuns: (() -> Unit)? = null,
+    onAskAboutCronRun: ((com.hermes.android.ui.state.CronRunEntry) -> Unit)? = null,
+    onContinueCronRun: ((com.hermes.android.ui.state.CronRunEntry) -> Unit)? = null,
+    onReactMessage: ((messageId: String, preset: com.hermes.android.ui.state.QuickReactionPreset) -> Unit)? = null,
+    onSaveCloudflareAccess: ((clientId: String, clientSecret: String) -> Unit)? = null,
+    onImportClientCert: (() -> Unit)? = null,
+    onClearTransportAuth: (() -> Unit)? = null,
+    onExportEncryptedBackup: ((passphrase: String) -> Unit)? = null,
+    onImportEncryptedBackup: (() -> Unit)? = null,
+    canUndoBackupRestore: Boolean = false,
+    onUndoBackupRestore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -397,12 +436,15 @@ fun InstrumentDeckShell(
             }
         }
 
+        val navigateBack: () -> Unit = onNavigateBackWorkspace ?: { onNavigateWorkspace(null) }
+
         // Layered Android Back-button ergonomics:
-        // 1. Voice stage -> collapse to mini bar
-        // 2. Open in-chat search -> close search bar cleanly
-        // 3. Workspace hub / sub-destinations -> return cleanly
-        // 4. Open chat on phone with drawer closed -> open session drawer (left-edge swipe feels natural!)
-        // 5. Resting on drawer / Home -> leave unhandled for native Android predictive-back exit.
+        // 1. Open drawer -> close drawer cleanly
+        // 2. Voice stage -> collapse to mini bar
+        // 3. Open in-chat search -> close search bar cleanly
+        // 4. Workspace hub / sub-destinations -> return to previous destination cleanly
+        // 5. Open chat on phone with drawer closed -> open session drawer
+        // 6. Resting on Home -> leave unhandled for native Android predictive-back exit.
         BackHandler(enabled = state.dockState == LiveDockState.FULL_VOICE_STAGE) {
             onCollapseVoiceStage()
         }
@@ -420,7 +462,7 @@ fun InstrumentDeckShell(
                 state.activeWorkspaceDestination != null &&
                 state.activeWorkspaceDestination != WorkspaceDestination.HOME,
         ) {
-            onNavigateWorkspace(null)
+            navigateBack()
         }
         BackHandler(
             enabled = !isTablet &&
@@ -432,6 +474,12 @@ fun InstrumentDeckShell(
         ) {
             onDrawerOpened?.invoke()
             drawerScope.launch { drawerState.open() }
+        }
+        // Highest priority whenever the modal drawer is open (declared last among sibling BackHandlers).
+        BackHandler(
+            enabled = state.dockState != LiveDockState.FULL_VOICE_STAGE && drawerState.isOpen,
+        ) {
+            drawerScope.launch { drawerState.close() }
         }
 
         val drawerBody: @Composable () -> Unit = {
@@ -473,16 +521,18 @@ fun InstrumentDeckShell(
                     drawerScope.launch { drawerState.close() }
                 },
                 onArchiveSession = onArchiveSession,
+                onPinSession = onPinSession,
                 onDeleteSession = onDeleteSession,
                 draftSessionIds = state.draftSessionIds,
             )
         }
 
-        val hasOwnTopBar = state.activeWorkspaceDestination != null &&
+        val hasOwnTopBar = state.workspaceHubOpen || (
+            state.activeWorkspaceDestination != null &&
             state.activeWorkspaceDestination != WorkspaceDestination.HOME &&
             state.activeWorkspaceDestination != WorkspaceDestination.PAIRING &&
-            !state.showPairingScreen &&
-            !state.workspaceHubOpen
+            !state.showPairingScreen
+        )
 
         val centerStageWithDock: @Composable (Modifier) -> Unit = { stageModifier ->
             Column(
@@ -724,7 +774,7 @@ fun InstrumentDeckShell(
                                 onAddComment = onAddKanbanComment,
                                 onReclaimTask = onReclaimKanbanTask,
                                 onDeleteTask = onDeleteKanbanTask,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -738,17 +788,29 @@ fun InstrumentDeckShell(
                                 onSelectThemeSource = onSelectThemeSource,
                                 onSelectThemePolarity = onSelectThemePolarity,
                                 onSelectPreviewSkin = onSelectPreviewSkin,
+                                pureBlackOled = pureBlackOled,
+                                flatNoGlow = flatNoGlow,
+                                onTogglePureBlackOled = onTogglePureBlackOled,
+                                onToggleFlatNoGlow = onToggleFlatNoGlow,
+                                hideComposerMic = hideComposerMic,
+                                onToggleHideComposerMic = onToggleHideComposerMic,
+                                notifyChatTurnEnd = notifyChatTurnEnd,
+                                cronNotificationMode = cronNotificationMode,
+                                onToggleNotifyChatTurnEnd = onToggleNotifyChatTurnEnd,
+                                onSelectCronNotificationMode = onSelectCronNotificationMode,
                                 onRegisterPushEndpoint = onRegisterPushEndpoint,
                                 onRequestUnifiedPushDistributor = onRequestUnifiedPushDistributor,
                                 onOpenDestination = { dest -> onNavigateWorkspace(dest) },
                                 onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 thinkingVerbosity = thinkingVerbosity,
                                 toolCallVerbosity = toolCallVerbosity,
                                 toolCallLayout = toolCallLayout,
+                                toolCallsExpandedByDefault = toolCallsExpandedByDefault,
                                 onSelectThinkingVerbosity = onSelectThinkingVerbosity,
                                 onSelectToolCallVerbosity = onSelectToolCallVerbosity,
                                 onSelectToolCallLayout = onSelectToolCallLayout,
+                                onSelectToolCallsExpandedByDefault = onSelectToolCallsExpandedByDefault,
                                 connectionDiagnostics = state.connectionDiagnostics,
                                 onRunConnectionDiagnostics = onRunConnectionDiagnostics,
                                 serverName = state.activeServer?.serverName ?: "Hermes",
@@ -773,6 +835,14 @@ fun InstrumentDeckShell(
                                 smartRepliesStatusNote = state.smartRepliesStatusNote,
                                 onToggleSmartReplies = onToggleSmartReplies,
                                 onInstallSmartRepliesPlugin = onInstallSmartRepliesPlugin,
+                                transportAuthSummary = state.tier2.transportAuthSummary,
+                                onSaveCloudflareAccess = onSaveCloudflareAccess,
+                                onImportClientCert = onImportClientCert,
+                                onClearTransportAuth = onClearTransportAuth,
+                                onExportEncryptedBackup = onExportEncryptedBackup,
+                                onImportEncryptedBackup = onImportEncryptedBackup,
+                                canUndoBackupRestore = canUndoBackupRestore,
+                                onUndoBackupRestore = onUndoBackupRestore,
                                 modifier = contentModifier,
                             )
                         }
@@ -782,7 +852,7 @@ fun InstrumentDeckShell(
                                 graph = state.controlPlane.starmap,
                                 isLoading = state.controlPlane.isLoading,
                                 onRefresh = onRefreshStarmap,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -796,7 +866,12 @@ fun InstrumentDeckShell(
                                 onCreateCronJob = onCreateCronJob,
                                 onUpdateCronJob = onUpdateCronJob,
                                 onDeleteCronJob = onDeleteCronJob,
-                                onBack = { onNavigateWorkspace(null) },
+                                cronRuns = state.tier2.cronRuns,
+                                isLoadingRuns = state.tier2.isLoadingCronRuns,
+                                onRefreshRuns = onRefreshCronRuns,
+                                onAskAboutCronRun = onAskAboutCronRun,
+                                onContinueCronRun = onContinueCronRun,
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -824,7 +899,7 @@ fun InstrumentDeckShell(
                                 onToggleMcp = onToggleMcp,
                                 onTestMcp = onTestMcp,
                                 onTogglePlugin = onTogglePlugin,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -837,7 +912,7 @@ fun InstrumentDeckShell(
                                 onRefresh = onRefreshMemory,
                                 onSelectProvider = onSelectMemoryProvider,
                                 onResetMemory = onResetMemory,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -848,7 +923,7 @@ fun InstrumentDeckShell(
                                 isLoading = state.controlPlane.isLoading,
                                 onRefresh = onRefreshConnectors,
                                 onToggleWebhook = onToggleWebhook,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -858,7 +933,7 @@ fun InstrumentDeckShell(
                                 selectedDays = state.controlPlane.analyticsDays,
                                 onSelectDays = onRefreshAnalytics,
                                 onRefresh = { onRefreshAnalytics(state.controlPlane.analyticsDays) },
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -873,7 +948,7 @@ fun InstrumentDeckShell(
                                 onSelectLevel = { level -> onRefreshHostLogs(state.controlPlane.hostLogFile, level) },
                                 onRefresh = { onRefreshHostLogs(state.controlPlane.hostLogFile, state.controlPlane.hostLogLevel) },
                                 onCopyText = onCopyText,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -885,7 +960,7 @@ fun InstrumentDeckShell(
                                 onSteerSubagent = onSteerSubagent,
                                 onInterruptSubagent = onInterruptSubagent,
                                 onKillProcess = onKillProcess,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -900,7 +975,12 @@ fun InstrumentDeckShell(
                                 onToggleSoftWrap = onToggleSoftWrapDiffs,
                                 onCopyText = onCopyText,
                                 onDismissDiffOrPreview = onDismissDiffOrPreview,
-                                onBack = { onNavigateWorkspace(null) },
+                                rollbackState = state.tier2.rollback,
+                                onRefreshRollbacks = onRefreshRollbacks,
+                                onOpenRollbackDiff = onOpenRollbackDiff,
+                                onRestoreRollback = onRestoreRollback,
+                                onDismissRollbackDiff = onDismissRollbackDiff,
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -913,7 +993,7 @@ fun InstrumentDeckShell(
                                 onToggleSoftWrap = onToggleSoftWrapDiffs,
                                 onCopyText = onCopyText,
                                 onCloseArtifact = { onOpenArtifact(null) },
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -921,44 +1001,55 @@ fun InstrumentDeckShell(
                             TerminalOutputScreen(
                                 streams = state.terminalStreams,
                                 onCopy = onCopyText,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
                         state.activeWorkspaceDestination != null -> {
                             WorkspacePlaceholderDestination(
                                 destination = state.activeWorkspaceDestination,
-                                onBack = { onNavigateWorkspace(null) },
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
                         else -> {
-                            InstrumentDeckTimeline(
-                                items = state.timeline,
-                                activeModel = state.activeModelLabel,
-                                activeProfile = state.activeProfile?.displayName ?: state.activeProfileName,
-                                horizontalPadding = horizontalPadding,
-                                onStarterPrompt = { prompt ->
-                                    onDraftChange(prompt)
-                                    onSendDraft()
-                                },
-                                onStartVoice = onStartVoice,
-                                onCopyText = onCopyText,
-                                onReadAloud = onReadAloud,
-                                onBranchMessage = onBranchMessage,
-                                outboundStatusBySubmissionId = state.outboundStatusBySubmissionId,
-                                onCheckUndelivered = onCheckUndelivered,
-                                onResendUndelivered = onResendUndelivered,
-                                onEditUndelivered = onEditUndelivered,
-                                thinkingVerbosity = thinkingVerbosity,
-                                toolCallVerbosity = toolCallVerbosity,
-                                toolCallLayout = toolCallLayout,
-                                searchQuery = if (chatSearchOpen) chatSearchQuery else "",
-                                activeSearchItemId = if (chatSearchOpen) activeSearchItemId else null,
-                                activeSearchScrollToken = chatSearchScrollToken,
-                                onDownloadHostMedia = onDownloadHostMedia,
-                                modifier = contentModifier,
-                            )
+                            key(state.activeSessionId) {
+                                InstrumentDeckTimeline(
+                                    items = state.timeline,
+                                    activeModel = state.activeModelLabel,
+                                    activeProfile = state.activeProfile?.displayName ?: state.activeProfileName,
+                                    horizontalPadding = horizontalPadding,
+                                    onStarterPrompt = { prompt ->
+                                        onDraftChange(prompt)
+                                        onSendDraft()
+                                    },
+                                    onStartVoice = onStartVoice,
+                                    onCopyText = onCopyText,
+                                    onReadAloud = onReadAloud,
+                                    onBranchMessage = onBranchMessage,
+                                    outboundStatusBySubmissionId = state.outboundStatusBySubmissionId,
+                                    onCheckUndelivered = onCheckUndelivered,
+                                    onResendUndelivered = onResendUndelivered,
+                                    onEditUndelivered = onEditUndelivered,
+                                    thinkingVerbosity = thinkingVerbosity,
+                                    toolCallVerbosity = toolCallVerbosity,
+                                    toolCallLayout = toolCallLayout,
+                                    toolCallsExpandedByDefault = toolCallsExpandedByDefault,
+                                    searchQuery = if (chatSearchOpen) chatSearchQuery else "",
+                                    activeSearchItemId = if (chatSearchOpen) activeSearchItemId else null,
+                                    activeSearchScrollToken = chatSearchScrollToken,
+                                    isHistoryLoading = state.isHistoryLoading,
+                                    unreadDividerItemId = state.unreadDividerItemId,
+                                    onAddPassageComment = onAddPassageComment,
+                                    onExplainPassage = onExplainPassage,
+                                    onAskAsidePassage = onAskAsidePassage,
+                                    reactionsByMessageId = state.tier2.reactionsByMessageId,
+                                    userReactionsByMessageId = state.tier2.userReactionsByMessageId,
+                                    onReactMessage = onReactMessage,
+                                    onDownloadHostMedia = onDownloadHostMedia,
+                                    modifier = contentModifier,
+                                )
+                            }
                         }
                     }
                 }
@@ -1019,16 +1110,45 @@ fun InstrumentDeckShell(
                     )
                 }
 
-                // Live Working Status Card pinned directly above composer while Hermes is generating/running tools
-                val runningTool = state.timeline.lastOrNull {
-                    (it.itemKind == "tool_call" || it.role == "tool") && it.status == "streaming"
-                }
-                if ((state.isGenerating || runningTool != null) && !hasBlockingLaneA && !state.showPairingScreen && state.activeWorkspaceDestination == null) {
-                    LiveWorkingStatusCard(
-                        activeToolName = runningTool?.toolName,
-                        activeToolSummary = runningTool?.toolResultSummary ?: runningTool?.content,
-                        onStopGenerating = onStopGenerating,
-                    )
+                // Tier 2 Chat Overlays above composer: Aside (/btw), Background tasks (/bg),
+                // Goal/Loop/Heartbeat control strip, and numbered Passage Comment chips.
+                if (isInChatTimeline && !hasBlockingLaneA && state.dockState == LiveDockState.TEXT_COMPOSER) {
+                    state.tier2.asideCard?.let { aside ->
+                        com.hermes.android.ui.chat.AsideOverlayCard(
+                            aside = aside,
+                            onCopy = onCopyText,
+                            onInsertIntoComposer = { answer ->
+                                val sep = if (state.composerDraft.isBlank()) "" else "\n\n"
+                                onDraftChange(state.composerDraft + sep + answer)
+                                onDismissAsideCard()
+                            },
+                            onDismiss = onDismissAsideCard,
+                        )
+                    }
+                    if (state.tier2.backgroundTasks.isNotEmpty()) {
+                        com.hermes.android.ui.chat.BackgroundTasksStrip(
+                            tasks = state.tier2.backgroundTasks,
+                            onCopy = onCopyText,
+                            onInsertIntoComposer = { out ->
+                                val sep = if (state.composerDraft.isBlank()) "" else "\n\n"
+                                onDraftChange(state.composerDraft + sep + out)
+                            },
+                            onDismissTask = onDismissBackgroundTask,
+                        )
+                    }
+                    state.tier2.sessionControl?.let { ctrl ->
+                        com.hermes.android.ui.chat.SessionControlStrip(
+                            control = ctrl,
+                            onAction = onUpdateSessionControl,
+                        )
+                    }
+                    if (state.tier2.passageComments.isNotEmpty()) {
+                        com.hermes.android.ui.chat.PassageCommentsStrip(
+                            comments = state.tier2.passageComments,
+                            onRemove = onRemovePassageComment,
+                            onClearAll = onClearPassageComments,
+                        )
+                    }
                 }
 
                 // Smart Replies chip: shown only above an empty composer when idle, enabled, and no Lane A card is blocking.
@@ -1080,6 +1200,7 @@ fun InstrumentDeckShell(
                         dictationState = state.dictationState,
                         readAloudState = state.readAloudState,
                         inlineKeyboardOpen = state.inlineVoiceKeyboardOpen,
+                        hideComposerMic = hideComposerMic,
                         onDraftChange = onDraftChange,
                         onSelectCompletion = onSelectCompletion,
                         onRemoveAttachment = onRemoveAttachment,
@@ -1233,7 +1354,11 @@ fun InstrumentDeckShell(
             modifier = Modifier.fillMaxSize(),
         ) {
             FullScreenVoiceStage(
-                sessionTitle = state.activeSession?.title ?: "New Chat",
+                sessionTitle = if (state.activeProfileName == state.effectiveVoiceProfileName) {
+                    state.activeSession?.title ?: "Voice Chat"
+                } else {
+                    "Voice Chat"
+                },
                 profileName = state.effectiveVoiceProfile?.displayName?.ifBlank { state.effectiveVoiceProfileName }
                     ?: state.effectiveVoiceProfileName,
                 voiceState = state.voiceState,
@@ -1309,6 +1434,7 @@ fun InstrumentDeckShell(
                 activeModel = state.activeModelLabel,
                 activeProvider = state.activeProviderName,
                 activeReasoningWire = state.reasoningEffortWire,
+                defaultReasoningEffort = state.defaultReasoningEffort,
                 models = state.availableModelOptions,
                 starredModels = state.starredModels,
                 isLoading = state.isLoadingModels,
@@ -1542,8 +1668,14 @@ private fun InstrumentDeckTopBar(
             ) {
                 Column(modifier = Modifier.weight(1f, fill = false)) {
                     if (isHomeScreen) {
-                        val isOnline = state.connectionState is ConnectionState.Connected
                         val srvName = state.activeServer?.serverName?.ifBlank { "Hermes" } ?: "Hermes"
+                        val (statusColor, statusLabel) = when (state.connectionState) {
+                            is ConnectionState.Connected -> hermesColors.ok to "online"
+                            is ConnectionState.Reconnecting -> hermesColors.warn to "reconnecting"
+                            is ConnectionState.Connecting,
+                            is ConnectionState.ProbingEndpoints -> hermesColors.warn to "connecting"
+                            else -> cs.error to "offline"
+                        }
                         Text(
                             text = "Diaktor",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -1559,10 +1691,10 @@ private fun InstrumentDeckTopBar(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (isOnline) hermesColors.ok else cs.error),
+                                    .background(statusColor),
                             )
                             Text(
-                                text = "${if (isOnline) "online" else "offline"} · $srvName",
+                                text = "$statusLabel · $srvName",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onSurfaceVariant,
                                 maxLines = 1,
@@ -1801,7 +1933,11 @@ private fun InstrumentDeckTopBar(
                         .testTag(if (isTablet) "top_bar_pane_toggle" else "top_bar_hub_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ViewSidebar,
+                        imageVector = if (isTablet) {
+                            Icons.AutoMirrored.Outlined.ViewSidebar
+                        } else {
+                            Icons.Outlined.GridView
+                        },
                         contentDescription = if (isTablet) "Toggle context pane" else "Session Workspace",
                         tint = if (state.workspaceHubOpen) cs.primary else cs.onSurfaceVariant,
                     )

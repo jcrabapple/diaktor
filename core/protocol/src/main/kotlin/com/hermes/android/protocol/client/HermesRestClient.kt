@@ -603,6 +603,7 @@ class HermesRestClient(
             .connectTimeout(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
             .readTimeout(0L, java.util.concurrent.TimeUnit.MILLISECONDS)
             .writeTimeout(15_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .pingInterval(20_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
         return client to request
     }
@@ -1607,6 +1608,29 @@ class HermesRestClient(
         },
         allowInsecureLan = allowInsecureLan,
     ) { HermesJson.decodeFromString(SessionListResponse.serializer(), it) }
+
+    suspend fun listCronRunSessions(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        limit: Int = 60,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): SessionListResponse {
+        val all = listSessions(
+            serverId = serverId,
+            endpoint = endpoint,
+            limit = limit,
+            profile = profile,
+            archived = "include",
+            excludeSources = null,
+            allowInsecureLan = allowInsecureLan,
+        )
+        val cronOnly = all.sessions.filter { row ->
+            row.source.equals("cron", ignoreCase = true) ||
+                row.source?.startsWith("cron:", ignoreCase = true) == true
+        }
+        return all.copy(sessions = cronOnly, total = cronOnly.size)
+    }
 
     suspend fun getSessionDetail(
         serverId: String,

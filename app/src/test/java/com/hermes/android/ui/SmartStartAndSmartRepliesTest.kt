@@ -172,7 +172,7 @@ class SmartStartAndSmartRepliesTest {
         composeRule.onNodeWithTag("settings_category_CHAT").performClick()
 
         // Smart Start card with description, toggle, input, and preset chip.
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_smart_start_section"))
+        composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("settings_smart_start_section"))
         composeRule.onNodeWithTag("settings_smart_start_section").assertIsDisplayed()
         composeRule.onNodeWithText("Automatically sends a hidden standing instruction", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("settings_smart_start_toggle").performClick()
@@ -182,7 +182,7 @@ class SmartStartAndSmartRepliesTest {
         assertTrue(smartStartInstructionChanged.orEmpty().contains("Be direct"))
 
         // Smart Replies card with description, toggle, and plugin install button.
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_smart_replies_section"))
+        composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("settings_smart_replies_section"))
         composeRule.onNodeWithTag("settings_smart_replies_section").assertIsDisplayed()
         composeRule.onNodeWithText("Suggests a likely follow-up reply", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("settings_smart_replies_toggle").performClick()

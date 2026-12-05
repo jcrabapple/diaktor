@@ -169,6 +169,49 @@ class AndroidOsIntegrationTest {
         val inflated = views.apply(context, LinearLayout(context))
         assertEquals("DIAKTOR · JARVIS", inflated.findViewById<TextView>(R.id.widget_eyebrow).text.toString())
         assertEquals("Continue · Deploy checklist", inflated.findViewById<TextView>(R.id.widget_title).text.toString())
+        assertNotNull(inflated.findViewById<android.widget.ListView>(R.id.widget_session_list))
+        assertNotNull(inflated.findViewById<TextView>(R.id.widget_empty_view))
+    }
+
+    @Test
+    fun widgetStoresUpToTenRecentSessionsAndFactoryRendersScrollableRows() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val candidates = (1..12).map { idx ->
+            ShortcutSessionCandidate(
+                sessionId = "srv-$idx",
+                title = "Session $idx\nwith newline",
+                profileName = "jarvis",
+                isArchived = false,
+                isHidden = false,
+                lastActiveAt = idx * 1_000L,
+            )
+        }
+        DiaktorShortcuts.publishRecentChats(
+            context = context,
+            profileDisplayName = "Jarvis",
+            profileName = "jarvis",
+            sessions = candidates,
+        )
+
+        val stored = DiaktorLauncherWidget.loadRecentSessions(context)
+        assertEquals(DiaktorLauncherWidget.MAX_RECENT_SESSIONS, stored.size)
+        assertEquals("srv-12", stored.first().sessionId)
+        assertEquals("srv-3", stored.last().sessionId)
+        assertEquals("Session 12 with newline", stored.first().title)
+
+        val factory = DiaktorWidgetSessionsFactory(context)
+        factory.onCreate()
+        factory.onDataSetChanged()
+        assertEquals(10, factory.count)
+        assertTrue(factory.hasStableIds())
+
+        val firstRowViews = factory.getViewAt(0)
+        assertNotNull(firstRowViews)
+        val firstRow = firstRowViews!!.apply(context, LinearLayout(context))
+        assertEquals(
+            "Session 12 with newline",
+            firstRow.findViewById<TextView>(R.id.widget_session_row_title).text.toString(),
+        )
     }
 
     @Test

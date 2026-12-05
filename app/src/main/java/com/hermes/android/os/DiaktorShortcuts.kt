@@ -50,16 +50,24 @@ object DiaktorShortcuts {
         profileName: String,
         sessions: List<ShortcutSessionCandidate>,
     ) {
-        val recent = selectRecentShortcutSessions(sessions)
-        val latest = recent.firstOrNull()
-        DiaktorLauncherWidget.updateRecent(
+        val widgetSessions = selectRecentShortcutSessions(
+            sessions = sessions,
+            maxCount = DiaktorLauncherWidget.MAX_RECENT_SESSIONS,
+        )
+        DiaktorLauncherWidget.updateRecentSessions(
             context = context,
             profileDisplayName = profileDisplayName,
             profileName = profileName,
-            sessionId = latest?.sessionId,
-            sessionTitle = latest?.title,
+            sessions = widgetSessions.map { session ->
+                DiaktorLauncherWidget.WidgetSessionItem(
+                    sessionId = session.sessionId,
+                    profileName = session.profileName,
+                    title = session.title,
+                )
+            },
         )
 
+        val recent = widgetSessions.take(MAX_DYNAMIC_CHAT_SHORTCUTS)
         runCatching {
             val icon = IconCompat.createWithResource(context, R.mipmap.ic_launcher)
             val shortcuts = recent.mapIndexed { index, session ->

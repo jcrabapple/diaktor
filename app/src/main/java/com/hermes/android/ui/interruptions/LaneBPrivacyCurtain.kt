@@ -2,11 +2,15 @@ package com.hermes.android.ui.interruptions
 
 import android.app.Activity
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,17 +23,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.protocol.model.ServerRequestPayload
@@ -64,6 +73,7 @@ import kotlinx.serialization.json.put
  * - Copies secret input into a mutable [CharArray] that is immediately overwritten with `\u0000`
  *   upon submit or cancel.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LaneBPrivacyCurtainOverlay(
     prompt: GatewaySessionCoordinator.VolatileLaneBPrompt,
@@ -120,6 +130,31 @@ fun LaneBPrivacyCurtainOverlay(
     }
 
     val stageInk = Color(0xFFF2F4F8)
+    val stageMuted = Color(0xFFA7B0BE)
+    val stageAccent = Color(0xFF7AA2F7)
+    val stageBorder = Color(0xFF2D3340)
+    val stageWarnBorder = Color(0xFFE0AF68)
+    var subtitleExpanded by remember(prompt.requestId) { mutableStateOf(false) }
+
+    val darkFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = stageInk,
+        unfocusedTextColor = stageInk,
+        cursorColor = stageAccent,
+        focusedBorderColor = stageAccent,
+        unfocusedBorderColor = stageBorder,
+        focusedLabelColor = stageAccent,
+        unfocusedLabelColor = stageMuted,
+        focusedTrailingIconColor = stageInk,
+        unfocusedTrailingIconColor = stageMuted,
+        focusedContainerColor = Color(0xFF0E1118),
+        unfocusedContainerColor = Color(0xFF0E1118),
+    )
+
+    BackHandler {
+        secretValue = ""
+        identifierValue = ""
+        onCancel(prompt.requestId)
+    }
 
     Box(
         modifier = modifier
@@ -135,7 +170,7 @@ fun LaneBPrivacyCurtainOverlay(
         Surface(
             color = Color(0xFF141820),
             shape = MaterialTheme.shapes.large,
-            border = BorderStroke(1.dp, hermesColors.warn),
+            border = BorderStroke(1.dp, stageWarnBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 460.dp),
@@ -143,12 +178,13 @@ fun LaneBPrivacyCurtainOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Security Status Banner
                 Surface(
-                    color = hermesColors.warnContainer,
+                    color = Color(0xFF2B2214),
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -162,12 +198,12 @@ fun LaneBPrivacyCurtainOverlay(
                         Icon(
                             imageVector = Icons.Outlined.Lock,
                             contentDescription = null,
-                            tint = hermesColors.onWarnContainer,
+                            tint = stageWarnBorder,
                         )
                         Text(
                             text = "Privacy Curtain · Mic Muted · Screen Capture Blocked",
                             style = MaterialTheme.typography.labelSmall,
-                            color = hermesColors.onWarnContainer,
+                            color = stageInk,
                         )
                     }
                 }
@@ -182,13 +218,17 @@ fun LaneBPrivacyCurtainOverlay(
                     Surface(
                         color = Color(0xFF0B0D12),
                         shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, Color(0xFF2D3340)),
-                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, stageBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { subtitleExpanded = !subtitleExpanded },
                     ) {
                         Text(
                             text = subtitleText,
                             style = MaterialTheme.typography.bodySmall,
                             color = stageInk,
+                            maxLines = if (subtitleExpanded) Int.MAX_VALUE else 4,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(10.dp),
                         )
                     }
@@ -200,6 +240,7 @@ fun LaneBPrivacyCurtainOverlay(
                         onValueChange = { identifierValue = it },
                         singleLine = true,
                         label = { Text("Identifier / Username") },
+                        colors = darkFieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("lane_b_identifier_input"),
@@ -215,6 +256,7 @@ fun LaneBPrivacyCurtainOverlay(
                             if (payload is ServerRequestPayload.VaultCode) "Verification Code" else "Secret / Password"
                         )
                     },
+                    colors = darkFieldColors,
                     visualTransformation = if (revealSecret) {
                         VisualTransformation.None
                     } else {
@@ -236,6 +278,7 @@ fun LaneBPrivacyCurtainOverlay(
                             Icon(
                                 imageVector = if (revealSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                 contentDescription = if (revealSecret) "Hide secret" else "Show secret",
+                                tint = stageInk,
                             )
                         }
                     },
@@ -246,9 +289,10 @@ fun LaneBPrivacyCurtainOverlay(
 
                 Spacer(Modifier.height(4.dp))
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
                         onClick = {
@@ -256,6 +300,8 @@ fun LaneBPrivacyCurtainOverlay(
                             identifierValue = ""
                             onCancel(prompt.requestId)
                         },
+                        border = BorderStroke(1.dp, stageBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = stageInk),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("lane_b_cancel_button"),
@@ -279,6 +325,12 @@ fun LaneBPrivacyCurtainOverlay(
                             onSubmitSecret(prompt.requestId, chars)
                         },
                         enabled = secretValue.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = stageAccent,
+                            contentColor = Color(0xFF0B0D12),
+                            disabledContainerColor = stageBorder,
+                            disabledContentColor = stageMuted,
+                        ),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("lane_b_submit_button"),

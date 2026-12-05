@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -62,6 +64,7 @@ import com.hermes.android.ui.theme.LocalHermesColors
 import kotlinx.coroutines.delay
 
 internal const val APPROVAL_ARM_DELAY_MS = 700L
+private val ALWAYS_CHOICES = setOf("always", "allow_always", "allow_permanent", "permanent")
 
 /**
  * Lane A pinned `CardStack` host (`docs/DESIGN.md` §7.1):
@@ -312,7 +315,7 @@ private fun ApprovalCard(
                     IconButton(
                         onClick = onMinimize,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .semantics { contentDescription = "Minimize approval to read chat" }
                             .testTag("lane_a_minimize_button"),
                     ) {
@@ -325,84 +328,92 @@ private fun ApprovalCard(
                     }
                 }
 
-                if (parsed.description.isNotBlank()) {
-                    Text(
-                        text = parsed.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurface,
-                    )
-                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (parsed.description.isNotBlank()) {
+                        Text(
+                            text = parsed.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurface,
+                        )
+                    }
 
-                if (parsed.detailBoxText.isNotBlank()) {
-                    // Wrap command text instead of horizontal scrolling so dangerous flags (--force, rm -rf)
-                    // are never hidden off-screen!
-                    Surface(
-                        color = cs.surfaceContainerLowest,
-                        shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "$ ${parsed.detailBoxText}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = cs.onSurface,
-                                    maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                    onTextLayout = { layout ->
-                                        if (!commandExpanded) {
-                                            commandHasOverflow = layout.hasVisualOverflow
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = { onCopyText(parsed.detailBoxText) },
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("approval_copy_command_button"),
+                    if (parsed.detailBoxText.isNotBlank()) {
+                        // Wrap command text instead of horizontal scrolling so dangerous flags (--force, rm -rf)
+                        // are never hidden off-screen!
+                        Surface(
+                            color = cs.surfaceContainerLowest,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = "Copy command",
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
+                                    Text(
+                                        text = "$ ${parsed.detailBoxText}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = cs.onSurface,
+                                        maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        onTextLayout = { layout ->
+                                            if (!commandExpanded) {
+                                                commandHasOverflow = layout.hasVisualOverflow
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    IconButton(
+                                        onClick = { onCopyText(parsed.detailBoxText) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("approval_copy_command_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ContentCopy,
+                                            contentDescription = "Copy command",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
-                            }
-                            if (commandHasOverflow || commandExpanded) {
-                                TextButton(
-                                    onClick = { commandExpanded = !commandExpanded },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(if (commandExpanded) "Collapse" else "Show full command")
+                                if (commandHasOverflow || commandExpanded) {
+                                    TextButton(
+                                        onClick = { commandExpanded = !commandExpanded },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(if (commandExpanded) "Collapse" else "Show full command")
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if (parsed.kind == ApprovalKind.ACCESS || parsed.kind == ApprovalKind.NETWORK) {
-                    if (!showReasonInput) {
-                        TextButton(
-                            onClick = { showReasonInput = true },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text("Add reason (optional)")
+                    if (parsed.kind == ApprovalKind.ACCESS || parsed.kind == ApprovalKind.NETWORK) {
+                        if (!showReasonInput) {
+                            TextButton(
+                                onClick = { showReasonInput = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Add reason (optional)")
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = denialReason,
+                                onValueChange = { denialReason = it },
+                                singleLine = true,
+                                placeholder = { Text("Reason for denial") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                    } else {
-                        OutlinedTextField(
-                            value = denialReason,
-                            onValueChange = { denialReason = it },
-                            singleLine = true,
-                            placeholder = { Text("Reason for denial") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
 
@@ -415,28 +426,31 @@ private fun ApprovalCard(
                 ) {
                     for (choice in parsed.choices) {
                         val label = formatChoiceLabel(choice)
-                        val tag = "approval_choice_${choice.lowercase()}"
-                        when (choice.lowercase()) {
-                            "deny", "no", "reject" -> {
+                        val normalized = choice.lowercase()
+                        val tag = "approval_choice_$normalized"
+                        when {
+                            normalized in setOf("deny", "no", "reject") -> {
                                 OutlinedButton(
                                     onClick = {
                                         if (!armed) return@OutlinedButton
                                         onRespond(choice, denialReason.takeIf { it.isNotBlank() })
                                     },
-                                    border = BorderStroke(1.dp, cs.error),
+                                    enabled = armed,
+                                    border = BorderStroke(1.dp, if (armed) cs.error else cs.outlineVariant),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
                                 ) {
-                                    Text(label, color = cs.error)
+                                    Text(label, color = if (armed) cs.error else cs.onSurfaceVariant)
                                 }
                             }
-                            "once", "allow_once", "approve" -> {
+                            normalized in setOf("once", "allow_once", "approve") -> {
                                 Button(
                                     onClick = {
                                         if (!armed) return@Button
                                         onRespond(choice, null)
                                     },
+                                    enabled = armed,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -444,12 +458,13 @@ private fun ApprovalCard(
                                     Text(label)
                                 }
                             }
-                            "session", "allow_session" -> {
+                            normalized in setOf("session", "allow_session") -> {
                                 FilledTonalButton(
                                     onClick = {
                                         if (!armed) return@FilledTonalButton
                                         onRespond(choice, null)
                                     },
+                                    enabled = armed,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -457,12 +472,13 @@ private fun ApprovalCard(
                                     Text(label)
                                 }
                             }
-                            "always", "allow_always" -> {
+                            normalized in ALWAYS_CHOICES -> {
                                 OutlinedButton(
                                     onClick = {
                                         if (!armed) return@OutlinedButton
                                         pendingAlwaysChoice = choice
                                     },
+                                    enabled = armed,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -476,6 +492,7 @@ private fun ApprovalCard(
                                         if (!armed) return@OutlinedButton
                                         onRespond(choice, null)
                                     },
+                                    enabled = armed,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag(tag),
@@ -553,7 +570,7 @@ private fun ClarifyCard(
                 IconButton(
                     onClick = onMinimize,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .semantics { contentDescription = "Minimize question to read chat" }
                         .testTag("lane_a_minimize_button"),
                 ) {
@@ -641,6 +658,7 @@ private fun ClarifyCard(
                 }
                 Button(
                     onClick = {
+                        if (!armed) return@Button
                         val answer = when {
                             customAnswer.isNotBlank() -> customAnswer.trim()
                             multiSelect && selectedMulti.isNotEmpty() -> selectedMulti.joinToString(", ")
@@ -649,6 +667,7 @@ private fun ClarifyCard(
                         }
                         if (answer.isNotEmpty()) onSubmit(answer)
                     },
+                    enabled = armed,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Lock Answer")
@@ -698,10 +717,10 @@ private fun parseApprovalCardModel(entity: PendingServerRequestEntity): Approval
     )
 }
 
-private fun formatChoiceLabel(raw: String): String = when (raw.lowercase()) {
+private fun formatChoiceLabel(raw: String): String = when (val normalized = raw.lowercase()) {
     "deny", "no", "reject" -> "Deny"
     "once", "allow_once", "approve" -> "Allow Once"
     "session", "allow_session" -> "Session"
-    "always", "allow_permanent", "permanent" -> "Always"
+    in ALWAYS_CHOICES -> "Always"
     else -> raw.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
 }

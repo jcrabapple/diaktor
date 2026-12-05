@@ -1,30 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tokyo Night Home-Screen Widget (RemoteViews-safe classes only: LinearLayout, FrameLayout, TextView, ImageView). -->
+<!-- Tokyo Night Home-Screen Widget (RemoteViews-safe classes only: LinearLayout, FrameLayout, ListView, TextView, ImageView). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_diaktor_bg"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:id="@+id/widget_head"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="top"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <ImageView
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
             android:contentDescription="@string/app_name"
             android:src="@mipmap/ic_launcher" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -45,15 +44,46 @@
                 android:id="@+id/widget_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="1dp"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif"
-                android:maxLines="2"
+                android:maxLines="1"
                 android:text="@string/widget_default_subtitle"
-                android:textColor="@color/tokyo_text"
-                android:textSize="16sp" />
+                android:textColor="@color/tokyo_muted"
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="10dp"
+        android:layout_weight="1">
+
+        <ListView
+            android:id="@+id/widget_session_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:cacheColorHint="@android:color/transparent"
+            android:clipToPadding="false"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="6dp"
+            android:fadingEdgeLength="10dp"
+            android:listSelector="@android:color/transparent"
+            android:requiresFadingEdge="vertical"
+            android:scrollbars="vertical" />
+
+        <TextView
+            android:id="@+id/widget_empty_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:text="@string/widget_empty_sessions"
+            android:textColor="@color/tokyo_muted"
+            android:textSize="13sp"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -65,7 +95,7 @@
         <TextView
             android:id="@+id/widget_new_chat"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_secondary"
             android:fontFamily="sans-serif-medium"
@@ -74,7 +104,7 @@
             android:paddingHorizontal="12dp"
             android:text="@string/shortcut_new_chat"
             android:textColor="@color/tokyo_text"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <FrameLayout
             android:layout_width="10dp"
@@ -83,7 +113,7 @@
         <TextView
             android:id="@+id/widget_voice"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_primary"
             android:fontFamily="sans-serif-medium"
@@ -92,6 +122,6 @@
             android:paddingHorizontal="12dp"
             android:text="@string/shortcut_voice"
             android:textColor="@color/tokyo_canvas"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

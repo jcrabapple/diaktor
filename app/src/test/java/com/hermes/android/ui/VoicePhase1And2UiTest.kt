@@ -3,14 +3,19 @@ package com.hermes.android.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import com.hermes.android.audio.VoicePhase
 import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.audio.chained.VadSpeedPreset
@@ -157,6 +162,63 @@ class VoicePhase1And2UiTest {
 
         composeRule.onNodeWithTag("voice_stage_earcons_toggle").assertIsDisplayed().performClick()
         assertTrue(earconsToggled)
+    }
+
+    @Test
+    fun voiceStageToolCallsRenderCenteredBelowOrbWithoutShiftingOrbPosition() {
+        var tools by mutableStateOf<List<String>>(emptyList())
+
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK) {
+                FullScreenVoiceStage(
+                    sessionTitle = "Voice Chat",
+                    profileName = "voice",
+                    voiceState = VoiceSessionState(
+                        phase = VoicePhase.THINKING,
+                        chainedMode = true,
+                        activeTools = tools,
+                        assistantCaption = "Working on it…",
+                    ),
+                    needsManualConnectButton = false,
+                    laneASlot = null,
+                    onCollapseToMiniBar = {},
+                    onSelectAudioRoute = {},
+                    onConnectNow = {},
+                    onToggleMute = {},
+                    onEndVoice = {},
+                    onSwitchToType = {},
+                )
+            }
+        }
+
+        val orbBoundsBefore = composeRule.onNodeWithTag("voice_stage_interactive_ring").getUnclippedBoundsInRoot()
+        val stageBounds = composeRule.onNodeWithTag("full_voice_stage").getUnclippedBoundsInRoot()
+
+        composeRule.runOnUiThread {
+            tools = listOf("web search")
+        }
+        composeRule.waitForIdle()
+
+        val orbBoundsAfter = composeRule.onNodeWithTag("voice_stage_interactive_ring", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val toolsStripBounds = composeRule.onNodeWithTag("voice_stage_active_tools_strip", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val chipBounds = composeRule.onNodeWithText("web search", useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+        assertEquals(
+            "Orb vertical position must not shift when tool calls appear",
+            orbBoundsBefore.top.value,
+            orbBoundsAfter.top.value,
+            0.5f,
+        )
+        assertTrue(
+            "Tool calls strip (${toolsStripBounds.top}) must render below the orb (${orbBoundsAfter.bottom})",
+            toolsStripBounds.top >= orbBoundsAfter.bottom,
+        )
+        val stageCenterX = (stageBounds.left.value + stageBounds.right.value) / 2f
+        val chipCenterX = (chipBounds.left.value + chipBounds.right.value) / 2f
+        assertTrue(
+            "Tool chip center ($chipCenterX) should be horizontally centered with stage ($stageCenterX)",
+            abs(chipCenterX - stageCenterX) <= 4f,
+        )
     }
 
     @Test

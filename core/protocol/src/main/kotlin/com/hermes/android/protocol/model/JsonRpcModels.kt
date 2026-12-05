@@ -104,7 +104,12 @@ class JsonRpcGatewayException(
 ) : Exception(SecretRedactor.redact(rawMessage)) {
 
     val isNotFound: Boolean
-        get() = code == JsonRpcErrorCodes.AUTHORITY_REFUSAL && reason == "not_found"
+        get() = reason.equals("not_found", ignoreCase = true)
+
+    val isPermissionDenied: Boolean
+        get() = reason.equals("permission_denied", ignoreCase = true) ||
+            message.orEmpty().contains("permission_denied", ignoreCase = true) ||
+            message.orEmpty().contains("permission denied", ignoreCase = true)
 
     val isSessionBusy: Boolean
         get() = code == JsonRpcErrorCodes.AUTHORITY_REFUSAL && reason == "session_busy"

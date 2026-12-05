@@ -148,6 +148,7 @@ data class HermesShellUiState(
     val modelOverrideActive: Boolean = false,
     val reasoningEffort: String? = null,
     val reasoningEffortWire: String? = null,
+    val defaultReasoningEffort: String? = null,
     val contextUsedTokens: Long = 0L,
     val contextMaxTokens: Long = 0L,
     val availableModelOptions: List<ModelChoiceItem> = emptyList(),
@@ -157,6 +158,8 @@ data class HermesShellUiState(
     val usageModalOpen: Boolean = false,
     val sessionUsage: SessionUsageSnapshot = SessionUsageSnapshot(),
     val isCompressing: Boolean = false,
+    val isHistoryLoading: Boolean = false,
+    val unreadDividerItemId: String? = null,
     val chatActionBanner: String? = null,
     val composerDraft: String = "",
     val attachments: List<ComposerAttachmentChip> = emptyList(),
@@ -198,6 +201,7 @@ data class HermesShellUiState(
     val showPairingScreen: Boolean = false,
     val launchedFromVoiceShortcut: Boolean = false,
     val micPermissionGranted: Boolean = false,
+    val tier2: Tier2SessionState = Tier2SessionState(),
 ) {
     val activeProfile: ProfileEntity?
         get() = profiles.firstOrNull { it.name == activeProfileName } ?: profiles.firstOrNull()

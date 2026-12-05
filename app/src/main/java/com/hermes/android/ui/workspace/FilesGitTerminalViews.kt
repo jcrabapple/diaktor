@@ -1,8 +1,10 @@
 package com.hermes.android.ui.workspace
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,23 +19,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,16 +53,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.GitStatusResponse
+import com.hermes.android.protocol.model.RollbackCheckpoint
 import com.hermes.android.protocol.model.WorkspaceFileEntry
+import com.hermes.android.ui.state.RollbackUiState
 import com.hermes.android.ui.theme.LocalHermesColors
 
 enum class FilesGitTab {
     FILES,
     GIT,
+    CHECKPOINTS,
 }
 
 data class FilesGitUiState(
@@ -85,6 +100,11 @@ fun FilesAndGitScreen(
     onToggleSoftWrap: () -> Unit,
     onCopyText: (String) -> Unit,
     onDismissDiffOrPreview: () -> Unit,
+    rollbackState: RollbackUiState = RollbackUiState(),
+    onRefreshRollbacks: (() -> Unit)? = null,
+    onOpenRollbackDiff: ((String) -> Unit)? = null,
+    onRestoreRollback: ((checkpointId: String, restoreConversation: Boolean) -> Unit)? = null,
+    onDismissRollbackDiff: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -92,6 +112,21 @@ fun FilesAndGitScreen(
     val hermesColors = LocalHermesColors.current
     var selectedTab by remember { mutableStateOf(FilesGitTab.FILES) }
     var diffFullHeight by remember { mutableStateOf(true) }
+    var pendingRestoreCheckpoint by remember { mutableStateOf<RollbackCheckpoint?>(null) }
+    var restoreConversationChecked by remember { mutableStateOf(false) }
+    val hasRollbackDiff = rollbackState.activeDiffCheckpointId != null && rollbackState.activeDiffContent != null
+    val hasActiveOverlay = hasRollbackDiff ||
+        (state.activeDiffPath != null && state.activeDiffContent != null) ||
+        (state.previewFilePath != null && state.previewFileContent != null)
+    val parentPath = remember(state.currentPath) { parentDirectoryPath(state.currentPath) }
+
+    BackHandler(enabled = hasActiveOverlay || (selectedTab == FilesGitTab.FILES && parentPath != null)) {
+        when {
+            hasRollbackDiff -> onDismissRollbackDiff?.invoke()
+            hasActiveOverlay -> onDismissDiffOrPreview()
+            selectedTab == FilesGitTab.FILES && parentPath != null -> onOpenDirectory(parentPath)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -135,6 +170,24 @@ fun FilesAndGitScreen(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+        }
+
+        // Active Shadow Checkpoint Diff overlay
+        if (rollbackState.activeDiffCheckpointId != null && rollbackState.activeDiffContent != null) {
+            UnifiedDiffSheet(
+                filePath = rollbackState.activeDiffTitle ?: rollbackState.activeDiffCheckpointId,
+                rawDiff = rollbackState.activeDiffContent,
+                softWrap = softWrapDiffs,
+                expandedFullHeight = diffFullHeight,
+                onToggleSoftWrap = onToggleSoftWrap,
+                onToggleHeightDetent = { diffFullHeight = !diffFullHeight },
+                onCopy = onCopyText,
+                onClose = { onDismissRollbackDiff?.invoke() },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(8.dp),
+            )
+            return
         }
 
         // Active Unified Diff Sheet overlay
@@ -214,40 +267,122 @@ fun FilesAndGitScreen(
             SegmentedButton(
                 selected = selectedTab == FilesGitTab.FILES,
                 onClick = { selectedTab = FilesGitTab.FILES },
-                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                shape = SegmentedButtonDefaults.itemShape(0, 3),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("files_git_tab_files"),
             ) {
-                Text("Files")
+                Text("Files", maxLines = 1)
             }
             SegmentedButton(
                 selected = selectedTab == FilesGitTab.GIT,
                 onClick = { selectedTab = FilesGitTab.GIT },
-                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                shape = SegmentedButtonDefaults.itemShape(1, 3),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("files_git_tab_git"),
             ) {
-                Text("Git (${state.gitStatus.files.size})")
+                Text("Git (${state.gitStatus.files.size})", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = selectedTab == FilesGitTab.CHECKPOINTS,
+                onClick = {
+                    selectedTab = FilesGitTab.CHECKPOINTS
+                    onRefreshRollbacks?.invoke()
+                },
+                shape = SegmentedButtonDefaults.itemShape(2, 3),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("files_git_tab_checkpoints"),
+            ) {
+                Text("Rollback (${rollbackState.checkpoints.size})", maxLines = 1)
             }
         }
 
         if (selectedTab == FilesGitTab.FILES) {
-            Text(
-                text = formatPathStartEllipsis(state.currentPath),
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
-            if (state.entries.isEmpty()) {
+            val breadcrumbs = remember(state.currentPath) { buildPathBreadcrumbs(state.currentPath) }
+            val breadcrumbScroll = rememberScrollState()
+            LaunchedEffect(state.currentPath) {
+                breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(breadcrumbScroll)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                breadcrumbs.forEachIndexed { idx, (label, path) ->
+                    if (idx > 0) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    val isLast = idx == breadcrumbs.lastIndex
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isLast) cs.onSurface else cs.primary,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isLast) { onOpenDirectory(path) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            if (state.entries.isEmpty() && parentPath == null) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("No files in this directory.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
             } else {
                 LazyColumn(modifier = Modifier.weight(1f)) {
+                    if (parentPath != null) {
+                        item(key = "__parent_dir__") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onOpenDirectory(parentPath) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("file_row_parent"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowUpward,
+                                    contentDescription = "Parent folder",
+                                    tint = cs.primary,
+                                )
+                                Text(
+                                    text = "..",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.primary,
+                                )
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                        }
+                    }
+                    if (state.entries.isEmpty()) {
+                        item(key = "__empty_dir__") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "No files in this directory.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     items(state.entries, key = { it.path }) { entry ->
                         Row(
                             modifier = Modifier
@@ -286,7 +421,7 @@ fun FilesAndGitScreen(
                     }
                 }
             }
-        } else {
+        } else if (selectedTab == FilesGitTab.GIT) {
             // Git tab
             Row(
                 modifier = Modifier
@@ -365,7 +500,170 @@ fun FilesAndGitScreen(
                     }
                 }
             }
+        } else {
+            // Shadow Checkpoints / File Rollback tab (`rollback.list`, `rollback.diff`, `rollback.restore`)
+            if (rollbackState.isLoading || rollbackState.isRestoring) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            rollbackState.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                Surface(
+                    color = cs.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            if (rollbackState.checkpoints.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (rollbackState.isLoading) {
+                            "Loading shadow checkpoints…"
+                        } else {
+                            "No shadow checkpoints recorded for this session yet."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("rollback_checkpoints_list"),
+                ) {
+                    items(rollbackState.checkpoints, key = { it.effectiveId }) { cp ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("rollback_row_${cp.effectiveId}"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = cp.effectiveTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${cp.effectiveFileCount} file${if (cp.effectiveFileCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                )
+                            }
+                            cp.createdAtText?.let { ts ->
+                                Text(
+                                    text = ts,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                            if (cp.files.isNotEmpty()) {
+                                Text(
+                                    text = cp.files.take(3).joinToString(", ") + if (cp.files.size > 3) " +${cp.files.size - 3}" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onOpenRollbackDiff?.invoke(cp.effectiveId) },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("rollback_diff_${cp.effectiveId}"),
+                                ) {
+                                    Text("Preview Diff")
+                                }
+                                Button(
+                                    onClick = {
+                                        restoreConversationChecked = false
+                                        pendingRestoreCheckpoint = cp
+                                    },
+                                    enabled = !rollbackState.isRestoring,
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("rollback_restore_${cp.effectiveId}"),
+                                ) {
+                                    Text("Restore")
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                    }
+                }
+            }
         }
+    }
+
+    pendingRestoreCheckpoint?.let { cp ->
+        AlertDialog(
+            onDismissRequest = { pendingRestoreCheckpoint = null },
+            title = { Text("Restore checkpoint?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Roll back workspace files to \"${cp.effectiveTitle}\" (${cp.effectiveFileCount} file${if (cp.effectiveFileCount == 1) "" else "s"})?",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { restoreConversationChecked = !restoreConversationChecked },
+                    ) {
+                        Checkbox(
+                            checked = restoreConversationChecked,
+                            onCheckedChange = { restoreConversationChecked = it },
+                        )
+                        Text(
+                            text = "Also rewind chat turns to this checkpoint",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val id = cp.effectiveId
+                        val rewindChat = restoreConversationChecked
+                        pendingRestoreCheckpoint = null
+                        onRestoreRollback?.invoke(id, rewindChat)
+                    },
+                    modifier = Modifier.testTag("confirm_rollback_restore_button"),
+                ) {
+                    Text("Restore Files")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreCheckpoint = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -467,4 +765,39 @@ private fun formatBytes(bytes: Long): String = when {
     bytes >= 1_048_576L -> "${bytes / 1_048_576L} MB"
     bytes >= 1_024L -> "${bytes / 1_024L} KB"
     else -> "$bytes B"
+}
+
+internal fun parentDirectoryPath(currentPath: String): String? {
+    val trimmed = currentPath.trim().trimEnd('/')
+    if (trimmed.isEmpty() || trimmed == ".") return null
+    val isAbsolute = currentPath.trim().startsWith("/")
+    val cleaned = trimmed.removePrefix("./").trimStart('/')
+    if (cleaned.isEmpty()) return null
+    val lastSlash = cleaned.lastIndexOf('/')
+    return if (lastSlash < 0) {
+        if (isAbsolute) "/" else "."
+    } else {
+        val parent = cleaned.substring(0, lastSlash)
+        if (isAbsolute) "/$parent" else parent
+    }
+}
+
+internal fun buildPathBreadcrumbs(currentPath: String): List<Pair<String, String>> {
+    val raw = currentPath.trim()
+    val isAbsolute = raw.startsWith("/")
+    val root = if (isAbsolute) ("/" to "/") else ("Workspace" to ".")
+    val cleaned = raw.trimEnd('/').removePrefix("./").trimStart('/')
+    if (cleaned.isEmpty() || cleaned == ".") return listOf(root)
+    val segments = cleaned.split('/').filter { it.isNotEmpty() && it != "." }
+    val out = mutableListOf(root)
+    var acc = ""
+    for (seg in segments) {
+        acc = if (acc.isEmpty()) {
+            if (isAbsolute) "/$seg" else seg
+        } else {
+            "$acc/$seg"
+        }
+        out += seg to acc
+    }
+    return out
 }

@@ -79,6 +79,7 @@ class HermesApplication : Application() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
     }
     val credentialStore by lazy { AndroidKeystoreTokenStore(this) }
+    val serverTransportAuthStore by lazy { com.hermes.android.security.ServerTransportAuthStore(this) }
     val pushKeyManager by lazy { PushKeyManager(this) }
     val restClient by lazy { HermesRestClient(credentialStore) }
     val gatewayClient by lazy {
@@ -195,6 +196,40 @@ class HermesApplication : Application() {
     @Volatile
     var activeVoiceSessionId: String = "live"
 
+    @Volatile
+    var activeVoiceStoredSessionId: String? = null
+
+    @Volatile
+    var onVoiceSessionAttachedListener: ((profile: String, runtimeSessionId: String, storedSessionId: String) -> Unit)? = null
+
+    val chainedVoiceTurnRunner: com.hermes.android.data.repository.ChainedVoiceTurnRunner by lazy {
+        com.hermes.android.data.repository.ChainedVoiceTurnRunner(
+            scope = appScope,
+            gateway = com.hermes.android.data.repository.JsonRpcChainedVoiceGatewayAdapter(gatewayClient),
+        )
+    }
+
+    /**
+     * Resets active voice-session state so a newly started voice call always creates a fresh
+     * Hermes session instead of resuming the previously open text chat or a prior voice call.
+     */
+    fun prepareNewVoiceCall(profileName: String) {
+        activeVoiceProfile = profileName
+        activeVoiceSessionId = "live"
+        activeVoiceStoredSessionId = null
+        chainedVoiceTurnRunner.resetSession(profileName)
+    }
+
+    private fun onVoiceSessionResolved(
+        profile: String,
+        runtimeSessionId: String,
+        storedSessionId: String,
+    ) {
+        activeVoiceSessionId = runtimeSessionId
+        activeVoiceStoredSessionId = storedSessionId
+        onVoiceSessionAttachedListener?.invoke(profile, runtimeSessionId, storedSessionId)
+    }
+
     private val pendingSharedDraftRef = java.util.concurrent.atomic.AtomicReference<com.hermes.android.os.SharedDraft?>(null)
 
     fun stageSharedDraft(draft: com.hermes.android.os.SharedDraft) {
@@ -248,27 +283,28 @@ class HermesApplication : Application() {
         val bridge = HermesVoiceBridge(
             gateway = JsonRpcGatewayVoiceAdapter(gatewayClient),
             targetProvider = {
+                val profile = activeVoiceProfile
+                val attached = try {
+                    chainedVoiceTurnRunner.ensureAttachedSession(
+                        profile = profile,
+                        preferredSessionId = activeVoiceStoredSessionId ?: activeVoiceSessionId,
+                        forceCreateNew = false,
+                        onSessionResolved = { runtimeSid, storedSid ->
+                            onVoiceSessionResolved(profile, runtimeSid, storedSid)
+                        },
+                    )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
                 VoiceBridgeSessionTarget(
-                    sessionId = activeVoiceSessionId,
-                    profile = activeVoiceProfile,
+                    sessionId = attached?.runtimeSessionId ?: activeVoiceSessionId,
+                    profile = profile,
                 )
             },
         )
         val chainedBackend = object : ChainedVoiceBackend {
-            // Keyed by profileName -> subscribed server sessionId on the current WS connection.
-            private val attachedServerSessions = ConcurrentHashMap<String, String>()
-
-            init {
-                // Whenever the WS drops/reconnects, server-side subscriptions reset — clear cache!
-                appScope.launch {
-                    gatewayClient.state.collect { st ->
-                        if (st !is com.hermes.android.protocol.ws.ConnectionState.Connected) {
-                            attachedServerSessions.clear()
-                        }
-                    }
-                }
-            }
-
             private suspend fun activeEndpoint(): Triple<String, EndpointDescriptor, Boolean> {
                 val server = database.serverDao().getActiveServer()
                     ?: database.serverDao().listServers().firstOrNull()
@@ -280,36 +316,6 @@ class HermesApplication : Application() {
                     EndpointDescriptor(epEntity.url, EndpointKind(epEntity.kind), epEntity.spkiSha256),
                     epEntity.allowInsecureLan,
                 )
-            }
-
-            private suspend fun ensureAttachedSession(profile: String, forceCreateNew: Boolean = false): String {
-                if (!forceCreateNew) {
-                    val current = activeVoiceSessionId.takeIf {
-                        it.isNotBlank() && it != "live" &&
-                            !com.hermes.android.database.LocalSessionIds.isOfflinePlaceholder(it)
-                    }
-                    val cachedForProfile = attachedServerSessions[profile]
-                    if (current != null && cachedForProfile == current) {
-                        return current
-                    }
-                    if (current != null) {
-                        val resumed = runCatching {
-                            gatewayClient.resumeSession(current, profile = profile)
-                        }.getOrNull()
-                        if (resumed != null) {
-                            attachedServerSessions[profile] = resumed.sessionId
-                            activeVoiceSessionId = resumed.sessionId
-                            return resumed.sessionId
-                        }
-                    }
-                    if (cachedForProfile != null) {
-                        return cachedForProfile
-                    }
-                }
-                val created = gatewayClient.createSession(profile = profile, title = "Voice Chat")
-                attachedServerSessions[profile] = created.sessionId
-                activeVoiceSessionId = created.sessionId
-                return created.sessionId
             }
 
             override suspend fun transcribeWav(wavBytes: ByteArray): String {
@@ -332,134 +338,17 @@ class HermesApplication : Application() {
                 onToolActivity: (List<String>) -> Unit,
                 onDelta: (delta: String, fullSoFar: String) -> Unit,
             ): String {
-                if (gatewayClient.state.value !is com.hermes.android.protocol.ws.ConnectionState.Connected) {
-                    withTimeoutOrNull(8_000L) {
-                        gatewayClient.state.first { it is com.hermes.android.protocol.ws.ConnectionState.Connected }
-                    }
-                }
                 val profile = activeVoiceProfile
-                var sid = try {
-                    ensureAttachedSession(profile = profile, forceCreateNew = false)
-                } catch (t: Throwable) {
-                    Log.w("HermesVoice", "Failed to attach session for profile '$profile': ${t.message}", t)
-                    throw t
-                }
-                val replyDeferred = CompletableDeferred<String>()
-                val partialBuilder = StringBuilder()
-                val lastActivityMs = AtomicLong(System.currentTimeMillis())
-                val runningTools = LinkedHashMap<String, String>()
-                val promptSubmitted = java.util.concurrent.atomic.AtomicBoolean(false)
-
-                // P1-8: Start collector UNDISPATCHED so it subscribes to SharedFlow BEFORE submitPrompt fires!
-                val collector = appScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    gatewayClient.events.collect { ev ->
-                        when (ev) {
-                            is GatewayEvent.MessageDelta -> {
-                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
-                                    lastActivityMs.set(System.currentTimeMillis())
-                                    val chunk = ev.payload.text ?: ev.payload.rendered.orEmpty()
-                                    if (chunk.isNotEmpty()) {
-                                        partialBuilder.append(chunk)
-                                        onDelta(chunk, partialBuilder.toString())
-                                    }
-                                }
-                            }
-                            is GatewayEvent.ToolStart -> {
-                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
-                                    lastActivityMs.set(System.currentTimeMillis())
-                                    val label = ev.payload.name.replace('_', ' ').trim().ifBlank { "tool" }
-                                    runningTools[ev.payload.toolId] = label
-                                    onToolActivity(runningTools.values.toList())
-                                }
-                            }
-                            is GatewayEvent.ToolComplete -> {
-                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
-                                    lastActivityMs.set(System.currentTimeMillis())
-                                    runningTools.remove(ev.payload.toolId)
-                                    onToolActivity(runningTools.values.toList())
-                                }
-                            }
-                            is GatewayEvent.ReasoningDelta,
-                            is GatewayEvent.ThinkingDelta,
-                            is GatewayEvent.ToolProgress -> {
-                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
-                                    lastActivityMs.set(System.currentTimeMillis())
-                                }
-                            }
-                            is GatewayEvent.MessageComplete -> {
-                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
-                                    lastActivityMs.set(System.currentTimeMillis())
-                                    val payloadText = (ev.payload.text as? JsonPrimitive)?.contentOrNull
-                                        ?: ev.payload.rendered
-                                        ?: ev.payload.error
-                                        ?: ""
-                                    val finalText = payloadText.ifBlank { partialBuilder.toString() }
-                                    if (!replyDeferred.isCompleted) {
-                                        replyDeferred.complete(finalText)
-                                    }
-                                }
-                            }
-                            is GatewayEvent.ErrorEvent -> {
-                                // Only match errors strictly scoped to this active voice session (P1-8).
-                                if (promptSubmitted.get() && ev.meta.sessionId == sid) {
-                                    if (!replyDeferred.isCompleted) {
-                                        replyDeferred.complete(ev.payload.message.ifBlank { "Agent returned an error." })
-                                    }
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                }
-                // Sliding 60s inactivity watchdog: interrupts server-side turn if Hermes stalls
-                // instead of silently speaking a truncated partial sentence (P1-8).
-                val watchdog = appScope.launch {
-                    while (!replyDeferred.isCompleted) {
-                        delay(2_000L)
-                        if (System.currentTimeMillis() - lastActivityMs.get() >= 60_000L) {
-                            if (!replyDeferred.isCompleted) {
-                                runCatching { gatewayClient.interruptSession(sid, profile = profile) }
-                                replyDeferred.complete(
-                                    "I lost connection to Hermes while waiting for a reply. Please try again."
-                                )
-                            }
-                        }
-                    }
-                }
-                return try {
-                    suspend fun submitFor(targetSid: String) {
-                        promptSubmitted.set(true)
-                        gatewayClient.submitPrompt(
-                            PromptSubmitParams(
-                                sessionId = targetSid,
-                                profile = profile,
-                                text = transcript,
-                                submissionId = "voice-${UUID.randomUUID()}",
-                                surface = "voice-live",
-                                voiceTurn = true,
-                            )
-                        )
-                    }
-                    try {
-                        submitFor(sid)
-                    } catch (e: Exception) {
-                        val msg = e.message.orEmpty()
-                        if (msg.contains("permission_denied", ignoreCase = true) ||
-                            msg.contains("not_found", ignoreCase = true)
-                        ) {
-                            Log.i("HermesVoice", "Voice session $sid not subscribed on profile '$profile'; creating fresh session")
-                            attachedServerSessions.remove(profile)
-                            sid = ensureAttachedSession(profile = profile, forceCreateNew = true)
-                            submitFor(sid)
-                        } else {
-                            throw e
-                        }
-                    }
-                    replyDeferred.await()
-                } finally {
-                    watchdog.cancel()
-                    collector.cancel()
-                }
+                return chainedVoiceTurnRunner.streamAgentReply(
+                    profile = profile,
+                    preferredSessionId = activeVoiceStoredSessionId ?: activeVoiceSessionId,
+                    transcript = transcript,
+                    onSessionResolved = { runtimeSid, storedSid ->
+                        onVoiceSessionResolved(profile, runtimeSid, storedSid)
+                    },
+                    onToolActivity = onToolActivity,
+                    onDelta = onDelta,
+                )
             }
 
             override suspend fun synthesizeSpeech(text: String): SynthesizedAudio? {
@@ -691,6 +580,12 @@ class HermesApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.hermes.android.protocol.network.HermesOkHttpFactory.setTransportAuthProvider(
+            serverTransportAuthStore::resolveForEndpoint
+        )
+        appScope.launch {
+            runCatching { serverTransportAuthStore.hydrateAllFromDisk() }
+        }
         // PERF-H4: keep voice/audio/network runtime lazy until voice call starts (`ensureVoiceRuntimeAttached`).
     }
 

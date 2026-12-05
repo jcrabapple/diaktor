@@ -19,6 +19,13 @@ import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.data.repository.GatewaySessionCoordinator
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.data.repository.SlashUsageStore
+import com.hermes.android.data.repository.ThinkingVerbosity
+import com.hermes.android.data.repository.ToolCallLayout
+import com.hermes.android.data.repository.ToolCallVerbosity
+import com.hermes.android.ui.theme.ThemePolarity
+import com.hermes.android.ui.theme.ThemeSource
+import kotlinx.coroutines.flow.first
+import com.hermes.android.os.ImageAttachmentEncoder
 import com.hermes.android.os.SharedAttachment
 import com.hermes.android.protocol.client.DownloadedHostFile
 import com.hermes.android.database.HermesDatabaseStore
@@ -37,12 +44,14 @@ import com.hermes.android.protocol.client.HermesRestClient
 import com.hermes.android.protocol.client.PairOutcome
 import com.hermes.android.protocol.client.RestApiException
 import com.hermes.android.protocol.model.ApprovalRespondParams
+import com.hermes.android.protocol.model.CanonicalAttachment
 import com.hermes.android.protocol.model.CanonicalModelOverride
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.model.EndpointKind
 import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.GeminiLiveTokenRequest
+import com.hermes.android.protocol.model.JsonRpcGatewayException
 import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.ProfileCreateRequest
@@ -116,6 +125,7 @@ class HermesShellViewModel(
     private val draftStore: DraftStore? = null,
     private val slashUsageStore: SlashUsageStore? = null,
     private val profileLockStore: ProfileLockStore? = null,
+    private val serverTransportAuthStore: com.hermes.android.security.ServerTransportAuthStore? = null,
     private val onBackgroundApprovalArrived: ((requestId: String, profileName: String, sessionId: String?, title: String, preview: String) -> Unit)? = null,
     private val onBackgroundReplyArrived: ((profileName: String, sessionId: String, title: String, preview: String) -> Unit)? = null,
 ) : ViewModel() {
@@ -152,6 +162,11 @@ class HermesShellViewModel(
     private val perSessionAttachments = ConcurrentHashMap<String, List<ComposerAttachmentChip>>()
     // Preserves measured context window & usage snapshots per session across chat/profile switches.
     private val perSessionUsage = ConcurrentHashMap<String, SessionUsageSnapshot>()
+    // Tracks the last seen timeline itemId per session so opening an unread chat places a "New messages" watermark accurately.
+    private val lastReadItemIdBySession = ConcurrentHashMap<String, String>()
+    private val pendingUnreadWatermarkForSession = ConcurrentHashMap<String, Boolean>()
+    // Snapshot of pre-restore settings so the user can Undo an encrypted backup restore in one tap.
+    private var previousBackupSettingsSnapshot: com.hermes.android.security.EncryptedBackupCodec.BackupSettingsSnapshot? = null
     // Retains failed / SESSION_NOT_OWNED pending entries per session for the Pending Messages rescue sheet.
     private val failedPendingBySession = ConcurrentHashMap<String, ConcurrentHashMap<String, PendingMessageEntry>>()
     // Tracks whether Room has emitted the initial server list so cold-start Direct Share waits for real serverId.
@@ -164,6 +179,8 @@ class HermesShellViewModel(
     private var profileSwitchJob: Job? = null
     private var sessionsRefreshJob: Job? = null
     private var sessionsChangedDebounceJob: Job? = null
+    // Lightweight destination history so Home -> Settings -> Back returns to Home, and Settings -> Pairing -> Back returns to Settings.
+    private val workspaceBackStack = ArrayDeque<WorkspaceDestination?>()
     // Tombstones for sessions currently being deleted (value = Long.MAX_VALUE) or recently deleted
     // (value = grace expiry epoch ms) so in-flight list/profile refreshes cannot resurrect them.
     private val pendingDeletedSessions = ConcurrentHashMap<String, Long>()
@@ -171,6 +188,27 @@ class HermesShellViewModel(
     // ephemeral WS runtime `session_id`s minted by `session.resume` / `session.create`.
     private val runtimeToStoredSessionId = ConcurrentHashMap<String, String>()
     private val storedToRuntimeSessionId = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var lastConnectedGeneration: Long = -1L
+
+    private fun clearGatewaySessionCaches() {
+        subscribedServerSessions.clear()
+        runtimeToStoredSessionId.clear()
+        storedToRuntimeSessionId.clear()
+    }
+
+    private fun evictSessionAttachment(profileName: String, sessionId: String) {
+        subscribedServerSessions[profileName]?.remove(sessionId)
+        val removedRuntime = storedToRuntimeSessionId.remove(sessionId)
+        if (removedRuntime != null) {
+            runtimeToStoredSessionId.remove(removedRuntime)
+        }
+        val removedStored = runtimeToStoredSessionId.remove(sessionId)
+        if (removedStored != null) {
+            subscribedServerSessions[profileName]?.remove(removedStored)
+            storedToRuntimeSessionId.remove(removedStored)
+        }
+    }
 
     private fun recordSessionIdAlias(storedId: String, runtimeId: String) {
         if (storedId.isBlank() || runtimeId.isBlank()) return
@@ -356,6 +394,10 @@ class HermesShellViewModel(
                     )
                 }
                 if (conn is ConnectionState.Connected) {
+                    if (conn.connectionGeneration != lastConnectedGeneration) {
+                        lastConnectedGeneration = conn.connectionGeneration
+                        clearGatewaySessionCaches()
+                    }
                     refreshProfilesAndFlushOutbox(conn.serverId)
                     refreshRecentSessionsForActiveProfile()
                     refreshActiveModelInfo()
@@ -371,9 +413,8 @@ class HermesShellViewModel(
                         )
                     }
                 } else {
-                    subscribedServerSessions.clear()
-                    runtimeToStoredSessionId.clear()
-                    storedToRuntimeSessionId.clear()
+                    lastConnectedGeneration = -1L
+                    clearGatewaySessionCaches()
                     // P0-A: drop stale channel request handles on disconnect so both in-app and
                     // notification shade replies fall back to `approval.respond` RPC instead of
                     // writing to a dead queue!
@@ -444,6 +485,69 @@ class HermesShellViewModel(
                     )
                 }
             }
+            is GatewayEvent.BackgroundTaskEvent -> {
+                val payload = event.payload
+                val taskId = payload.effectiveTaskId.ifBlank { "bg-${System.currentTimeMillis()}" }
+                val nextStatus = when (event.eventType) {
+                    "background.start" -> "running"
+                    "background.failed" -> "failed"
+                    else -> if (!payload.error.isNullOrBlank()) "failed" else "completed"
+                }
+                _uiState.update { cur ->
+                    val existing = cur.tier2.backgroundTasks
+                    val idx = existing.indexOfFirst { it.taskId == taskId }
+                    val updated = if (idx >= 0) {
+                        existing.toMutableList().apply {
+                            val old = this[idx]
+                            this[idx] = old.copy(
+                                prompt = payload.prompt?.takeIf { it.isNotBlank() } ?: old.prompt,
+                                status = nextStatus,
+                                output = payload.effectiveOutput.ifBlank { old.output },
+                                error = payload.error ?: old.error,
+                            )
+                        }
+                    } else {
+                        (existing + BackgroundTaskUiItem(
+                            taskId = taskId,
+                            prompt = payload.prompt?.takeIf { it.isNotBlank() } ?: "Background task",
+                            status = nextStatus,
+                            output = payload.effectiveOutput,
+                            error = payload.error,
+                        )).takeLast(8)
+                    }
+                    cur.copy(tier2 = cur.tier2.copy(backgroundTasks = updated))
+                }
+            }
+            is GatewayEvent.SessionControlUpdated -> {
+                val activeSid = _uiState.value.activeSessionId
+                val eventSid = event.meta.sessionId
+                if (activeSid == null || eventSid.isBlank() || eventSid == activeSid || eventSid == resolveRuntimeSessionId(activeSid)) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            tier2 = cur.tier2.copy(
+                                sessionControl = event.payload.takeIf { it.isVisible }
+                            )
+                        )
+                    }
+                }
+            }
+            is GatewayEvent.MessageReaction -> {
+                val msgId = event.payload.effectiveMessageId
+                val emoji = event.payload.emoji.trim()
+                if (msgId.isNotBlank() && emoji.isNotEmpty()) {
+                    _uiState.update { cur ->
+                        val currentList = cur.tier2.reactionsByMessageId[msgId].orEmpty()
+                        val nextList = if (event.payload.removed) {
+                            currentList.filterNot { it == emoji }
+                        } else {
+                            (currentList + emoji).distinct()
+                        }
+                        val nextMap = cur.tier2.reactionsByMessageId.toMutableMap()
+                        if (nextList.isEmpty()) nextMap.remove(msgId) else nextMap[msgId] = nextList
+                        cur.copy(tier2 = cur.tier2.copy(reactionsByMessageId = nextMap))
+                    }
+                }
+            }
             is GatewayEvent.ToolComplete -> {
                 val diff = event.payload.inlineDiff?.takeIf { it.isNotBlank() } ?: return
                 val artifact = ArtifactItem(
@@ -493,11 +597,16 @@ class HermesShellViewModel(
                         ?: (event.payload.text as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                     if (!sid.isNullOrBlank() && preview != null) {
                         val sessionMatch = _uiState.value.sessions.firstOrNull { it.sessionId == sid }
-                        val profile = sessionMatch?.profileName?.takeIf { it.isNotBlank() }
-                            ?: sessionProfileIndex[sid]
-                            ?: _uiState.value.activeProfileName
-                        val title = sessionMatch?.title?.takeIf { it.isNotBlank() } ?: "Hermes"
-                        onBackgroundReplyArrived?.invoke(profile, sid, title, preview.take(280))
+                        val isCronSession = sessionMatch?.source?.startsWith("cron", ignoreCase = true) == true ||
+                            sid.startsWith("cron", ignoreCase = true)
+                        // Never route scheduled cron job completions through live-chat reply notifications!
+                        if (!isCronSession) {
+                            val profile = sessionMatch?.profileName?.takeIf { it.isNotBlank() }
+                                ?: sessionProfileIndex[sid]
+                                ?: _uiState.value.activeProfileName
+                            val title = sessionMatch?.title?.takeIf { it.isNotBlank() } ?: "Hermes"
+                            onBackgroundReplyArrived?.invoke(profile, sid, title, preview.take(280))
+                        }
                     }
                 }
                 val completedSid = canonicalSid ?: _uiState.value.activeSessionId
@@ -824,7 +933,32 @@ class HermesShellViewModel(
         timelineJob = viewModelScope.launch {
             store.observeTimeline(key).collect { items ->
                 val streaming = items.any { it.status == "streaming" }
-                _uiState.update { it.copy(timeline = items, isGenerating = streaming) }
+                var resolvedDivider: String? = null
+                var updateDivider = false
+                if (items.isNotEmpty() && pendingUnreadWatermarkForSession.remove(key.sessionId) == true) {
+                    updateDivider = true
+                    val prevReadId = lastReadItemIdBySession[key.sessionId]
+                    resolvedDivider = if (prevReadId != null) {
+                        val idx = items.indexOfFirst { it.itemId == prevReadId }
+                        if (idx >= 0) items.getOrNull(idx + 1)?.itemId else null
+                    } else {
+                        val lastUserIdx = items.indexOfLast { it.role == "user" }
+                        items.drop(lastUserIdx + 1)
+                            .firstOrNull { it.role == "assistant" && it.itemKind != "reasoning" }
+                            ?.itemId
+                    }
+                }
+                if (items.isNotEmpty()) {
+                    lastReadItemIdBySession[key.sessionId] = items.last().itemId
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        timeline = items,
+                        isGenerating = streaming,
+                        isHistoryLoading = if (items.isNotEmpty()) false else cur.isHistoryLoading,
+                        unreadDividerItemId = if (updateDivider) resolvedDivider else cur.unreadDividerItemId,
+                    )
+                }
             }
         }
         outboundObserverJob?.cancel()
@@ -917,14 +1051,36 @@ class HermesShellViewModel(
     }
 
     fun updateComposerDraft(draft: String) {
-        dictationDraftMerger.onUserDraftChanged(draft)
         val cur = _uiState.value
-        _uiState.update { it.copy(composerDraft = draft) }
+        val previousDraft = cur.composerDraft
+
+        // 1. Long-paste auto-collapse: large pasted logs/stack traces (>= 3,000 chars) become a paste.txt chip
+        // while keeping the user's instructions clean in the composer.
+        val longPaste = com.hermes.android.ui.dock.ComposerTextTransforms.detectLongPaste(
+            previous = previousDraft,
+            incoming = draft,
+        )
+        val effectiveDraft = if (longPaste != null) {
+            val attachedName = stageLongPasteAttachment(longPaste.pastedText, cur.attachments)
+            if (attachedName != null) {
+                longPaste.remainingDraft
+            } else {
+                draft
+            }
+        } else {
+            com.hermes.android.ui.dock.ComposerTextTransforms.applyMarkdownListAutoContinue(
+                previous = previousDraft,
+                incoming = draft,
+            )
+        }
+
+        dictationDraftMerger.onUserDraftChanged(effectiveDraft)
+        _uiState.update { it.copy(composerDraft = effectiveDraft) }
         val serverId = cur.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
-        savePersistedDraft(serverId, cur.activeProfileName, cur.activeSessionId, draft)
+        savePersistedDraft(serverId, cur.activeProfileName, cur.activeSessionId, effectiveDraft)
         completionJob?.cancel()
         completionJob = null
-        when (val trigger = ComposerTriggerDetector.detect(draft)) {
+        when (val trigger = ComposerTriggerDetector.detect(effectiveDraft)) {
             is ActiveComposerTrigger.Slash -> {
                 val query = trigger.query
                 val localMatches = ComposerTriggerDetector.defaultBuiltinSlashItems.filter {
@@ -941,7 +1097,7 @@ class HermesShellViewModel(
                                 profile = _uiState.value.activeProfileName,
                             )
                         }.onSuccess { result ->
-                            if (_uiState.value.composerDraft == draft && result.items.isNotEmpty()) {
+                            if (_uiState.value.composerDraft == effectiveDraft && result.items.isNotEmpty()) {
                                 val ranked = slashUsageStore?.rankCompletions(result.items) ?: result.items
                                 _uiState.update { it.copy(slashCompletions = ranked) }
                             }
@@ -960,7 +1116,7 @@ class HermesShellViewModel(
                                 profile = _uiState.value.activeProfileName,
                             )
                         }.onSuccess { result ->
-                            if (_uiState.value.composerDraft == draft) {
+                            if (_uiState.value.composerDraft == effectiveDraft) {
                                 _uiState.update { it.copy(pathCompletions = result.items) }
                             }
                         }
@@ -988,21 +1144,9 @@ class HermesShellViewModel(
             is ActiveComposerTrigger.Slash -> {
                 val cmd = item.text.trim()
                 slashUsageStore?.recordUse(cmd)
-                val sessionId = _uiState.value.activeSessionId
-                if (_uiState.value.connectionState is ConnectionState.Connected && sessionId != null) {
-                    _uiState.update { it.copy(composerDraft = "") }
-                    viewModelScope.launch {
-                        runCatching {
-                            gatewayClient.slashExec(
-                                sessionId = sessionId,
-                                command = cmd,
-                                profile = _uiState.value.activeProfileName,
-                            )
-                        }
-                    }
-                } else {
-                    _uiState.update { it.copy(composerDraft = "$cmd ") }
-                }
+                // Insert command + trailing space into composer so user can add arguments (e.g. /model <id>)
+                // or tap Send immediately without silently discarding errors or args.
+                _uiState.update { it.copy(composerDraft = "$cmd ") }
             }
             is ActiveComposerTrigger.AtRef -> {
                 val prefix = currentDraft.substring(0, trigger.tokenStartIndex)
@@ -1069,6 +1213,38 @@ class HermesShellViewModel(
                 file.delete()
             }
         }
+    }
+
+    private fun stageLongPasteAttachment(
+        pastedText: String,
+        existingAttachments: List<ComposerAttachmentChip>,
+    ): String? {
+        return runCatching {
+            val tmpRoot = File(System.getProperty("java.io.tmpdir") ?: ".")
+            val sharedDir = File(tmpRoot, "shared").apply { mkdirs() }
+            val existingLabels = existingAttachments.map { it.label }.toSet()
+            var index = 1
+            var displayName = "paste.txt"
+            while (displayName in existingLabels) {
+                index++
+                displayName = "paste-$index.txt"
+            }
+            val file = File(sharedDir, "paste_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.txt")
+            val bytes = pastedText.toByteArray(Charsets.UTF_8)
+            file.writeBytes(bytes)
+            attachLocalFiles(
+                attachments = listOf(
+                    SharedAttachment(
+                        localPath = file.absolutePath,
+                        displayName = displayName,
+                        mimeType = "text/plain",
+                        sizeBytes = bytes.size.toLong(),
+                    )
+                ),
+                bannerMessage = "Long paste (${pastedText.length} chars) attached as $displayName",
+            )
+            displayName
+        }.getOrNull()
     }
 
     /**
@@ -1407,26 +1583,36 @@ class HermesShellViewModel(
         titleHint: String,
         forceCreateNew: Boolean = false,
     ): String {
+        val connectGenAtStart = (gatewayClient.state.value as? ConnectionState.Connected)?.connectionGeneration
         val profileSet = subscribedServerSessions.computeIfAbsent(profileName) {
             java.util.Collections.newSetFromMap(ConcurrentHashMap())
         }
         if (!forceCreateNew &&
             !LocalSessionIds.isOfflinePlaceholder(localOrServerSessionId) &&
-            profileSet.contains(localOrServerSessionId)
+            profileSet.contains(localOrServerSessionId) &&
+            connectGenAtStart != null &&
+            connectGenAtStart == lastConnectedGeneration
         ) {
             return localOrServerSessionId
         }
         if (!forceCreateNew && !LocalSessionIds.isOfflinePlaceholder(localOrServerSessionId)) {
-            val resumed = runCatching {
+            val resumedResult = runCatching {
                 gatewayClient.resumeSession(localOrServerSessionId, profile = profileName)
-            }.getOrNull()
+            }
+            resumedResult.onFailure { err ->
+                logSendFailure("session.resume", profileName, localOrServerSessionId, err)
+            }
+            val resumed = resumedResult.getOrNull()
             if (resumed != null) {
                 val canonicalStoredId = localOrServerSessionId
-                recordSessionIdAlias(canonicalStoredId, resumed.sessionId)
-                if (resumed.canonicalStoredSessionId != canonicalStoredId) {
-                    recordSessionIdAlias(resumed.canonicalStoredSessionId, resumed.sessionId)
+                val currentGen = (gatewayClient.state.value as? ConnectionState.Connected)?.connectionGeneration
+                if (currentGen != null && currentGen == connectGenAtStart) {
+                    recordSessionIdAlias(canonicalStoredId, resumed.sessionId)
+                    if (resumed.canonicalStoredSessionId != canonicalStoredId) {
+                        recordSessionIdAlias(resumed.canonicalStoredSessionId, resumed.sessionId)
+                    }
+                    profileSet.add(canonicalStoredId)
                 }
-                profileSet.add(canonicalStoredId)
                 sessionProfileIndex[canonicalStoredId] = profileName
                 return canonicalStoredId
             }
@@ -1435,14 +1621,32 @@ class HermesShellViewModel(
             enabled = _uiState.value.smartStartEnabled,
             instruction = _uiState.value.smartStartInstruction,
         )
-        val created = gatewayClient.createSession(
-            profile = profileName,
-            title = titleHint.take(48),
-            seedMessages = seedMessages,
-        )
+        val created = try {
+            gatewayClient.createSession(
+                profile = profileName,
+                title = titleHint.take(48),
+                seedMessages = seedMessages,
+            )
+        } catch (err: Throwable) {
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            logSendFailure("session.create(seed=${seedMessages != null})", profileName, localOrServerSessionId, err)
+            if (seedMessages != null) {
+                // Retry without Smart Start seed messages in case the host gateway rejects `messages` on `session.create`.
+                gatewayClient.createSession(
+                    profile = profileName,
+                    title = titleHint.take(48),
+                    seedMessages = null,
+                )
+            } else {
+                throw err
+            }
+        }
         val canonicalStoredId = created.canonicalStoredSessionId
-        recordSessionIdAlias(canonicalStoredId, created.sessionId)
-        profileSet.add(canonicalStoredId)
+        val currentGen = (gatewayClient.state.value as? ConnectionState.Connected)?.connectionGeneration
+        if (currentGen != null && currentGen == connectGenAtStart) {
+            recordSessionIdAlias(canonicalStoredId, created.sessionId)
+            profileSet.add(canonicalStoredId)
+        }
         sessionProfileIndex[canonicalStoredId] = profileName
         val now = System.currentTimeMillis()
         store.upsertSession(
@@ -1459,9 +1663,129 @@ class HermesShellViewModel(
         return canonicalStoredId
     }
 
+    private fun logSendFailure(
+        stage: String,
+        profileName: String,
+        sessionId: String?,
+        err: Throwable,
+    ) {
+        val gwErr = err as? JsonRpcGatewayException
+        val safeMsg = com.hermes.android.protocol.security.SecretRedactor.redact(err.message.orEmpty())
+        val safeDetail = gwErr?.detail?.let(com.hermes.android.protocol.security.SecretRedactor::redact)
+        runCatching {
+            android.util.Log.w(
+                "DiaktorSend",
+                "stage=$stage profile=$profileName sid=$sessionId code=${gwErr?.code} reason=${gwErr?.reason} field=${gwErr?.field} msg=$safeMsg detail=$safeDetail",
+            )
+        }
+    }
+
+    /**
+     * Recovers from a `permission_denied` refusal on `prompt.submit`:
+     * 1. Evicts stale WS subscription / runtime alias state for `(profileName, sessionId)`.
+     * 2. First attempts `session.resume` on the EXISTING session so chat continuity is preserved
+     *    whenever the WS socket simply lost or had not yet registered its subscription.
+     * 3. Only if re-attaching the existing session fails or is still denied (and
+     *    [allowFreshSessionFallback] is enabled), attaches a brand-new session and retries once.
+     */
+    private suspend fun recoverPromptAfterPermissionDenied(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+        params: PromptSubmitParams,
+        finalText: String,
+        submissionId: String,
+        nowMs: Long,
+        allowFreshSessionFallback: Boolean = true,
+    ): Boolean {
+        evictSessionAttachment(profileName, sessionId)
+
+        if (!LocalSessionIds.isOfflinePlaceholder(sessionId)) {
+            val reattachedAndSent = runCatching {
+                val resumed = gatewayClient.resumeSession(
+                    sessionId = sessionId,
+                    profile = profileName,
+                    omitMessages = true,
+                )
+                recordSessionIdAlias(sessionId, resumed.sessionId)
+                if (resumed.canonicalStoredSessionId != sessionId) {
+                    recordSessionIdAlias(resumed.canonicalStoredSessionId, resumed.sessionId)
+                }
+                subscribedServerSessions
+                    .computeIfAbsent(profileName) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
+                    .add(sessionId)
+                sessionProfileIndex[sessionId] = profileName
+                gatewayClient.submitPrompt(params.copy(sessionId = resumed.sessionId))
+            }
+            if (reattachedAndSent.isSuccess) {
+                return true
+            }
+            reattachedAndSent.exceptionOrNull()?.let { err ->
+                logSendFailure("recover.resume+submit", profileName, sessionId, err)
+            }
+            evictSessionAttachment(profileName, sessionId)
+        }
+
+        if (!allowFreshSessionFallback) {
+            return false
+        }
+
+        val freshResult = runCatching {
+            val freshSid = ensureServerSessionAttached(
+                serverId = serverId,
+                profileName = profileName,
+                localOrServerSessionId = sessionId,
+                titleHint = finalText.take(48),
+                forceCreateNew = true,
+            )
+            store.commitUserMessage(
+                key = SessionKey(serverId, profileName, freshSid),
+                itemId = "user:$submissionId",
+                content = finalText,
+                submissionId = submissionId,
+                nowMs = nowMs,
+            )
+            if (_uiState.value.activeProfileName == profileName && _uiState.value.activeSessionId == sessionId) {
+                _uiState.update { it.copy(activeSessionId = freshSid) }
+                observeTimelineFor(SessionKey(serverId, profileName, freshSid))
+            }
+            gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(freshSid)))
+        }
+        freshResult.exceptionOrNull()?.let { err ->
+            logSendFailure("recover.create+submit", profileName, sessionId, err)
+        }
+        return freshResult.isSuccess
+    }
+
     fun sendCurrentDraft(queued: Boolean = false) {
         val state = _uiState.value
-        val text = state.composerDraft.trim()
+        val rawText = state.composerDraft.trim()
+        val passageComments = state.tier2.passageComments
+
+        // Intercept `/bg <prompt>` -> submit via `prompt.background` into a dismissible side-task card!
+        if (rawText.startsWith("/bg ", ignoreCase = true) && passageComments.isEmpty() && state.attachments.isEmpty()) {
+            val bgPrompt = rawText.substring(4).trim()
+            if (bgPrompt.isNotEmpty()) {
+                _uiState.update { it.copy(composerDraft = "") }
+                submitBackgroundPrompt(bgPrompt)
+                return
+            }
+        }
+        // Intercept `/btw <question>` -> submit via `prompt.btw` into a dismissible inline aside card!
+        if (rawText.startsWith("/btw ", ignoreCase = true) && passageComments.isEmpty() && state.attachments.isEmpty()) {
+            val btwQuestion = rawText.substring(5).trim()
+            if (btwQuestion.isNotEmpty()) {
+                _uiState.update { it.copy(composerDraft = "") }
+                askAsideBtw(quote = null, question = btwQuestion)
+                return
+            }
+        }
+
+        val text = if (passageComments.isNotEmpty()) {
+            PassageCommentFormatter.composePrompt(passageComments, rawText)
+        } else {
+            rawText
+        }
         val nonLocalAttachments = state.attachments.filter { it.localPath.isNullOrBlank() }
         val localAttachments = state.attachments.filter { !it.localPath.isNullOrBlank() }
         if (text.isEmpty() && localAttachments.isEmpty()) return
@@ -1478,7 +1802,15 @@ class HermesShellViewModel(
         // Clear composer state synchronously before launching async uploads/submission so a rapid
         // double-tap cannot re-enter with the same draft or local files.
         state.activeSessionId?.let { perSessionAttachments.remove(it) }
-        _uiState.update { it.copy(composerDraft = "", attachments = emptyList(), goneSessionRescue = null) }
+        _uiState.update {
+            it.copy(
+                composerDraft = "",
+                attachments = emptyList(),
+                goneSessionRescue = null,
+                unreadDividerItemId = null,
+                tier2 = it.tier2.copy(passageComments = emptyList()),
+            )
+        }
 
         viewModelScope.launch {
             try {
@@ -1492,9 +1824,10 @@ class HermesShellViewModel(
                 }.take(48)
 
                 var sessionId: String
+                var attachError: Throwable? = null
                 val existingSid = state.activeSessionId
                 if (isConnected) {
-                    val attached = runCatching {
+                    val attachedResult = runCatching {
                         ensureServerSessionAttached(
                             serverId = serverId,
                             profileName = profileName,
@@ -1502,8 +1835,14 @@ class HermesShellViewModel(
                             titleHint = titleHint,
                             forceCreateNew = existingSid == null,
                         )
-                    }.getOrNull()
-                    sessionId = attached ?: existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
+                    }
+                    attachedResult.onFailure { err ->
+                        attachError = err
+                        logSendFailure("send.attach", profileName, existingSid, err)
+                    }
+                    sessionId = attachedResult.getOrNull()
+                        ?: existingSid
+                        ?: createNewSessionInternal(serverId, profileName, title = titleHint)
                 } else {
                     sessionId = existingSid ?: createNewSessionInternal(serverId, profileName, title = titleHint)
                 }
@@ -1518,7 +1857,34 @@ class HermesShellViewModel(
 
                 // Stage any shared image/file attachments via Hermes RPCs before prompt.submit.
                 var finalText = text
+                val uploadedAttachments = mutableListOf<CanonicalAttachment>()
+                val uploadedImageMediaPaths = mutableListOf<String>()
                 if (localAttachments.isNotEmpty()) {
+                    if (LocalSessionIds.isOfflinePlaceholder(sessionId)) {
+                        val restoredChips = nonLocalAttachments + localAttachments
+                        perSessionAttachments[sessionId] = restoredChips
+                        val stillOnSession = _uiState.value.activeProfileName == profileName &&
+                            _uiState.value.activeSessionId == sessionId
+                        if (stillOnSession) {
+                            _uiState.update { cur ->
+                                cur.copy(
+                                    composerDraft = SharePayloadExtractor.mergeDraftText(cur.composerDraft, text),
+                                    attachments = restoredChips + cur.attachments,
+                                )
+                            }
+                        } else {
+                            savePersistedDraft(
+                                serverId,
+                                profileName,
+                                sessionId,
+                                SharePayloadExtractor.mergeDraftText(loadPersistedDraft(serverId, profileName, sessionId), text),
+                            )
+                        }
+                        val errMsg = attachError?.message?.take(64)?.ifBlank { null } ?: "could not start session"
+                        showTransientChatBanner("Could not upload attachment: $errMsg")
+                        return@launch
+                    }
+
                     val uploadedRefs = mutableListOf<String>()
                     val remainingAttachments = localAttachments.toMutableList()
                     var uploadedImages = 0
@@ -1527,45 +1893,158 @@ class HermesShellViewModel(
                     for (chip in localAttachments) {
                         val path = chip.localPath ?: continue
                         val uploadResult = runCatching {
-                            val bytes = withContext(Dispatchers.IO) {
-                                val file = File(path)
-                                if (!file.isFile) {
-                                    throw IllegalStateException("File unavailable")
+                            val file = File(path)
+                            if (!file.isFile) {
+                                throw IllegalStateException("File unavailable")
+                            }
+                            val isImageChip = chip.kind == "image" ||
+                                chip.mimeType?.startsWith("image/", ignoreCase = true) == true
+                            val encodedPayload = if (isImageChip) {
+                                withContext(Dispatchers.IO) {
+                                    ImageAttachmentEncoder.encodeForUpload(
+                                        file = file,
+                                        originalFilename = chip.label,
+                                        originalMimeType = chip.mimeType,
+                                    )
                                 }
-                                file.readBytes()
+                            } else {
+                                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                                com.hermes.android.os.EncodedImageAttachment(
+                                    bytes = bytes,
+                                    mimeType = chip.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream",
+                                    filename = chip.label,
+                                )
                             }
                             val encoded = withContext(Dispatchers.Default) {
-                                Base64.getEncoder().encodeToString(bytes)
+                                Base64.getEncoder().encodeToString(encodedPayload.bytes)
                             }
-                            val wireSessionId = resolveRuntimeSessionId(sessionId)
-                            if (chip.kind == "image") {
-                                gatewayClient.attachImageBytes(
-                                    sessionId = wireSessionId,
-                                    contentBase64 = encoded,
-                                    filename = chip.label,
-                                    profile = profileName,
-                                )
-                                uploadedImages++
-                                null
-                            } else {
-                                val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                                val res = gatewayClient.attachFileDataUrl(
-                                    sessionId = wireSessionId,
-                                    dataUrl = "data:$mime;base64,$encoded",
-                                    name = chip.label,
-                                    path = "",
-                                    profile = profileName,
-                                )
-                                res.refText?.takeIf { it.startsWith("@file:") }
-                                    ?: res.path?.takeIf { it.isNotBlank() }?.let { "@file:$it" }
+
+                            data class UploadedItemOutcome(
+                                val refText: String? = null,
+                                val attachment: CanonicalAttachment? = null,
+                                val mediaPath: String? = null,
+                                val isImage: Boolean = false,
+                            )
+
+                            fun extractImageAttachment(
+                                obj: JsonObject,
+                                fallbackMime: String,
+                            ): Pair<CanonicalAttachment?, String?> {
+                                fun JsonObject.str(key: String): String? =
+                                    (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                                val nested = obj["attachment"] as? JsonObject
+                                    ?: (obj["image"] as? JsonObject)
+                                val hostPath = nested?.str("path")
+                                    ?: obj.str("path")
+                                    ?: obj.str("file_path")
+                                    ?: obj.str("image_path")
+                                val mime = nested?.str("mime")
+                                    ?: nested?.str("mime_type")
+                                    ?: obj.str("mime")
+                                    ?: obj.str("mime_type")
+                                    ?: fallbackMime
+                                val ref = obj.str("ref_text")
+                                val canonical = hostPath?.let { CanonicalAttachment(path = it, mime = mime) }
+                                return canonical to ref
+                            }
+
+                            suspend fun uploadWithSession(targetSid: String): UploadedItemOutcome {
+                                val wireSessionId = resolveRuntimeSessionId(targetSid)
+                                return if (isImageChip) {
+                                    try {
+                                        val resObj = gatewayClient.attachImageBytes(
+                                            sessionId = wireSessionId,
+                                            contentBase64 = encoded,
+                                            filename = encodedPayload.filename,
+                                            profile = profileName,
+                                        )
+                                        val (canonical, ref) = extractImageAttachment(resObj, encodedPayload.mimeType)
+                                        if (canonical != null) {
+                                            com.hermes.android.ui.chat.HostMediaCache.decodeDownsampled(encodedPayload.bytes)
+                                                ?.let { bmp ->
+                                                    com.hermes.android.ui.chat.HostMediaCache.putBitmap(canonical.path, bmp)
+                                                }
+                                        }
+                                        UploadedItemOutcome(
+                                            refText = ref,
+                                            attachment = canonical,
+                                            mediaPath = canonical?.path,
+                                            isImage = true,
+                                        )
+                                    } catch (imgErr: JsonRpcGatewayException) {
+                                        // Older/alternative gateways may only expose `file.attach`.
+                                        if (imgErr.code == -32601 || imgErr.code == 4000) {
+                                            val res = gatewayClient.attachFileDataUrl(
+                                                sessionId = wireSessionId,
+                                                dataUrl = "data:${encodedPayload.mimeType};base64,$encoded",
+                                                name = encodedPayload.filename,
+                                                path = "",
+                                                profile = profileName,
+                                            )
+                                            val hostPath = res.path?.takeIf { it.isNotBlank() }
+                                            val canonical = hostPath?.let {
+                                                CanonicalAttachment(path = it, mime = encodedPayload.mimeType)
+                                            }
+                                            if (canonical != null) {
+                                                com.hermes.android.ui.chat.HostMediaCache.decodeDownsampled(encodedPayload.bytes)
+                                                    ?.let { bmp ->
+                                                        com.hermes.android.ui.chat.HostMediaCache.putBitmap(canonical.path, bmp)
+                                                    }
+                                            }
+                                            val ref = res.refText?.takeIf { it.startsWith("@file:") }
+                                                ?: hostPath?.let { "@file:$it" }
+                                            UploadedItemOutcome(
+                                                refText = if (canonical == null) ref else null,
+                                                attachment = canonical,
+                                                mediaPath = canonical?.path,
+                                                isImage = true,
+                                            )
+                                        } else {
+                                            throw imgErr
+                                        }
+                                    }
+                                } else {
+                                    val res = gatewayClient.attachFileDataUrl(
+                                        sessionId = wireSessionId,
+                                        dataUrl = "data:${encodedPayload.mimeType};base64,$encoded",
+                                        name = encodedPayload.filename,
+                                        path = "",
+                                        profile = profileName,
+                                    )
+                                    val ref = res.refText?.takeIf { it.startsWith("@file:") }
+                                        ?: res.path?.takeIf { it.isNotBlank() }?.let { "@file:$it" }
+                                    UploadedItemOutcome(refText = ref, isImage = false)
+                                }
+                            }
+                            try {
+                                uploadWithSession(sessionId)
+                            } catch (uploadErr: Throwable) {
+                                if (isPermissionDeniedError(uploadErr)) {
+                                    evictSessionAttachment(profileName, sessionId)
+                                    val reattachedSid = ensureServerSessionAttached(
+                                        serverId = serverId,
+                                        profileName = profileName,
+                                        localOrServerSessionId = sessionId,
+                                        titleHint = titleHint,
+                                        forceCreateNew = LocalSessionIds.isOfflinePlaceholder(sessionId),
+                                    )
+                                    sessionId = reattachedSid
+                                    uploadWithSession(reattachedSid)
+                                } else {
+                                    throw uploadErr
+                                }
                             }
                         }
-                        uploadResult.onSuccess { ref ->
-                            if (!ref.isNullOrBlank()) uploadedRefs += ref
+                        uploadResult.onSuccess { outcome ->
+                            if (!outcome.refText.isNullOrBlank()) uploadedRefs += outcome.refText
+                            outcome.attachment?.let { uploadedAttachments += it }
+                            outcome.mediaPath?.let { uploadedImageMediaPaths += it }
+                            if (outcome.isImage) uploadedImages++
                             uploadedCount++
                             remainingAttachments.remove(chip)
                             deleteSharedTempFile(chip.localPath)
                         }.onFailure { err ->
+                            logSendFailure("send.upload(${chip.kind})", profileName, sessionId, err)
                             val reason = err.message?.take(64)?.ifBlank { null } ?: "upload failed"
                             val restoredDraftBase = (listOf(text) + uploadedRefs)
                                 .filter { it.isNotBlank() }
@@ -1610,11 +2089,22 @@ class HermesShellViewModel(
                 val key = SessionKey(serverId, profileName, sessionId)
                 val submissionId = "sub-${UUID.randomUUID()}"
                 val nowMs = System.currentTimeMillis()
+                val localBubbleContent = if (uploadedImageMediaPaths.isNotEmpty()) {
+                    val mediaLines = uploadedImageMediaPaths.joinToString("\n") { "MEDIA:$it" }
+                    val captionText = if (text.isBlank() && (finalText == "Shared image" || finalText.startsWith("Shared ") && finalText.endsWith(" images"))) {
+                        ""
+                    } else {
+                        finalText
+                    }
+                    listOf(captionText, mediaLines).filter { it.isNotBlank() }.joinToString("\n")
+                } else {
+                    finalText
+                }
 
                 store.commitUserMessage(
                     key = key,
                     itemId = "user:$submissionId",
-                    content = finalText,
+                    content = localBubbleContent,
                     submissionId = submissionId,
                     nowMs = nowMs,
                 )
@@ -1634,6 +2124,7 @@ class HermesShellViewModel(
                     text = finalText,
                     submissionId = submissionId,
                     queued = if (queued) true else null,
+                    attachments = uploadedAttachments.takeIf { it.isNotEmpty() },
                     modelOverride = modelOverride,
                 )
                 savePersistedDraft(serverId, profileName, sessionId, "")
@@ -1666,47 +2157,63 @@ class HermesShellViewModel(
                     outboxMutex.withLock {
                         val currentStatus = store.database.outboundActionDao().getAction(submissionId)?.status
                         if (currentStatus == "acked" || currentStatus == "failed") return@withLock
+                        if (LocalSessionIds.isOfflinePlaceholder(sessionId)) {
+                            // Never submit an offline placeholder `local-...` ID to the live server
+                            // (it would always fail with misleading `permission_denied`); surface the
+                            // real session-creation failure instead.
+                            val errDetail = attachError?.let {
+                                val gw = it as? JsonRpcGatewayException
+                                listOfNotNull(gw?.reason, it.message?.takeIf { m -> m.isNotBlank() })
+                                    .distinct()
+                                    .joinToString(": ")
+                            }?.take(80)
+                            store.database.outboundActionDao().updateStatus(
+                                idempotencyKey = submissionId,
+                                status = "queued",
+                                attemptIncrement = 0,
+                                attemptAt = System.currentTimeMillis(),
+                            )
+                            _uiState.update {
+                                it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"))
+                            }
+                            if (!errDetail.isNullOrBlank()) {
+                                showTransientChatBanner("Could not start session: $errDetail")
+                            }
+                            return@withLock
+                        }
                         store.markOutboundActionInFlight(submissionId)
+                        val wireSid = resolveRuntimeSessionId(sessionId)
                         runCatching {
-                            gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(sessionId)))
+                            gatewayClient.submitPrompt(params.copy(sessionId = wireSid))
                         }.onSuccess {
                             store.ackOutboundAction(submissionId)
                         }.onFailure { err ->
-                            val msg = err.message.orEmpty()
-                            if (msg.contains("permission_denied", ignoreCase = true)) {
-                                // Subscription may have expired or belonged to another profile — attach a fresh session and retry once.
-                                subscribedServerSessions[profileName]?.remove(sessionId)
-                                runCatching {
-                                    val freshSid = ensureServerSessionAttached(
-                                        serverId = serverId,
-                                        profileName = profileName,
-                                        localOrServerSessionId = sessionId,
-                                        titleHint = finalText.take(48),
-                                        forceCreateNew = true,
-                                    )
-                                    store.commitUserMessage(
-                                        key = SessionKey(serverId, profileName, freshSid),
-                                        itemId = "user:$submissionId",
-                                        content = finalText,
-                                        submissionId = submissionId,
-                                        nowMs = nowMs,
-                                    )
-                                    if (_uiState.value.activeProfileName == profileName && _uiState.value.activeSessionId == sessionId) {
-                                        _uiState.update { it.copy(activeSessionId = freshSid) }
-                                        observeTimelineFor(SessionKey(serverId, profileName, freshSid))
-                                    }
-                                    gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(freshSid)))
-                                }.onSuccess {
+                            logSendFailure("send.submit(wire=$wireSid)", profileName, sessionId, err)
+                            if (isPermissionDeniedError(err)) {
+                                val recovered = recoverPromptAfterPermissionDenied(
+                                    serverId = serverId,
+                                    profileName = profileName,
+                                    sessionId = sessionId,
+                                    params = params,
+                                    finalText = finalText,
+                                    submissionId = submissionId,
+                                    nowMs = nowMs,
+                                    allowFreshSessionFallback = true,
+                                )
+                                if (recovered) {
                                     store.ackOutboundAction(submissionId)
-                                }.onFailure {
+                                } else {
                                     store.database.outboundActionDao().updateStatus(
                                         idempotencyKey = submissionId,
                                         status = "queued",
                                         attemptIncrement = 0,
                                         attemptAt = System.currentTimeMillis(),
                                     )
+                                    _uiState.update {
+                                        it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId + (submissionId to "failed"))
+                                    }
                                 }
-                            } else if (isSessionNotOwnedError(msg)) {
+                            } else if (isSessionNotOwnedError(err)) {
                                 store.markOutboundActionFailed(submissionId)
                                 val conflictEntry = PendingMessageEntry(
                                     idempotencyKey = submissionId,
@@ -1728,7 +2235,7 @@ class HermesShellViewModel(
                                         pendingSessionMessages = updatedPending,
                                     )
                                 }
-                            } else if (msg.contains("not_found", ignoreCase = true) || msg.contains("404")) {
+                            } else if (isNotFoundError(err)) {
                                 // Mark stale outbox row failed so re-sending after draft restore never duplicates it.
                                 store.markOutboundActionFailed(submissionId)
                                 val stillOnSession = _uiState.value.activeProfileName == profileName &&
@@ -1816,7 +2323,31 @@ class HermesShellViewModel(
                     showTransientChatBanner("Pending message sent")
                 }.onFailure { err ->
                     val msg = err.message.orEmpty()
-                    if (isSessionNotOwnedError(msg)) {
+                    if (isPermissionDeniedError(err)) {
+                        val recovered = recoverPromptAfterPermissionDenied(
+                            serverId = serverId,
+                            profileName = entry.profileName,
+                            sessionId = params.sessionId,
+                            params = params,
+                            finalText = entry.text,
+                            submissionId = idempotencyKey,
+                            nowMs = entry.createdAt,
+                            allowFreshSessionFallback = true,
+                        )
+                        if (recovered) {
+                            store.ackOutboundAction(idempotencyKey)
+                            failedPendingBySession[entry.sessionId]?.remove(idempotencyKey)
+                            _uiState.update { cur ->
+                                cur.copy(
+                                    pendingSessionMessages = cur.pendingSessionMessages.filterNot { it.idempotencyKey == idempotencyKey },
+                                    outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - idempotencyKey,
+                                )
+                            }
+                            showTransientChatBanner("Pending message sent")
+                        } else {
+                            showTransientChatBanner("Retry failed: ${msg.take(64).ifBlank { "error" }}")
+                        }
+                    } else if (isSessionNotOwnedError(err)) {
                         val updated = entry.copy(
                             status = "failed",
                             isSessionNotOwned = true,
@@ -1873,6 +2404,8 @@ class HermesShellViewModel(
                 pendingSessionMessages = emptyList(),
                 outboundStatusBySubmissionId = emptyMap(),
                 activeWorkspaceDestination = null,
+                reasoningEffort = null,
+                reasoningEffortWire = null,
                 composerDraft = carryDraft ?: "",
                 attachments = emptyList(),
                 contextUsedTokens = 0L,
@@ -2139,6 +2672,74 @@ class HermesShellViewModel(
                     !serverOk -> "Could not sync archive status with server"
                     archived -> "Chat archived"
                     else -> "Chat restored"
+                }
+            )
+        }
+    }
+
+    fun pinSession(sessionId: String, pinned: Boolean) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val serverId = state.activeServer?.serverId ?: LOCAL_OFFLINE_SERVER_ID
+            val profileName = store.database.sessionDao().findProfileForSession(serverId, sessionId)
+                ?: state.activeProfileName
+            store.database.sessionDao().setPinned(
+                serverId = serverId,
+                profileName = profileName,
+                sessionId = sessionId,
+                pinned = pinned,
+            )
+            var serverOk = true
+            if (!LocalSessionIds.isOfflinePlaceholder(sessionId)) {
+                val ctx = activeEndpointContext()
+                if (ctx != null) {
+                    suspend fun attemptPatch(): Result<Unit> = runCatching {
+                        val snapResult = runCatching {
+                            restClient.getSessionMutationSnapshot(
+                                serverId = ctx.serverId,
+                                endpoint = ctx.endpoint,
+                                sessionId = sessionId,
+                                profile = profileName,
+                                allowInsecureLan = ctx.allowInsecureLan,
+                            )
+                        }
+                        val snap = snapResult.getOrElse { err ->
+                            if (isMissingMutationSnapshotRoute(err)) null else throw err
+                        }
+                        restClient.patchSession(
+                            serverId = ctx.serverId,
+                            endpoint = ctx.endpoint,
+                            sessionId = sessionId,
+                            patch = SessionPatchRequest(
+                                requestId = snap?.let { UUID.randomUUID().toString().replace("-", "") },
+                                expectedRevision = snap?.runtimeRevision,
+                                expectedGeneration = snap?.runtimeGeneration,
+                                pinned = pinned,
+                                profile = profileName,
+                            ),
+                            profile = profileName,
+                            allowInsecureLan = ctx.allowInsecureLan,
+                        )
+                        Unit
+                    }
+                    var result = attemptPatch()
+                    val firstErr = result.exceptionOrNull()
+                    if (firstErr is RestApiException && firstErr.statusCode == 409) {
+                        delay(200L)
+                        result = attemptPatch()
+                    }
+                    result.onFailure { err ->
+                        serverOk = false
+                        android.util.Log.w("DiaktorSessions", "pinSession($sessionId) failed: ${err.message}")
+                        refreshRecentSessionsForActiveProfile()
+                    }
+                }
+            }
+            showTransientChatBanner(
+                when {
+                    !serverOk -> "Could not sync pin status with server"
+                    pinned -> "Chat pinned"
+                    else -> "Chat unpinned"
                 }
             )
         }
@@ -2511,6 +3112,24 @@ class HermesShellViewModel(
         val serverId = current.activeServer?.serverId ?: return
         val profileName = current.activeProfileName
         val sameSession = current.activeSessionId == sessionId
+        val targetWasUnread = !sameSession && current.sessions.firstOrNull { it.sessionId == sessionId }?.unread == true
+        if (!sameSession) {
+            current.activeSessionId?.let { prevSid ->
+                current.timeline.lastOrNull()?.itemId?.let { lastId ->
+                    lastReadItemIdBySession[prevSid] = lastId
+                }
+            }
+            if (targetWasUnread) {
+                pendingUnreadWatermarkForSession[sessionId] = true
+                viewModelScope.launch {
+                    runCatching {
+                        store.database.sessionDao().setUnread(serverId, profileName, sessionId, false)
+                    }
+                }
+            } else {
+                pendingUnreadWatermarkForSession.remove(sessionId)
+            }
+        }
         inEphemeralNewChat = false
         saveSessionUsageSnapshot(current)
         savePersistedDraft(serverId, profileName, current.activeSessionId, current.composerDraft)
@@ -2519,12 +3138,15 @@ class HermesShellViewModel(
         }
         val restoredDraft = loadPersistedDraft(serverId, profileName, sessionId)
         val restoredAttachments = if (sameSession) current.attachments else restoreSessionAttachments(sessionId)
+        val shouldShowSkeleton = !sameSession && !LocalSessionIds.isOfflinePlaceholder(sessionId)
         _uiState.update { cur ->
             val restoredUsage = restoredUsageFor(sessionId, cur)
             cur.copy(
                 activeSessionId = sessionId,
                 activeWorkspaceDestination = null,
                 goneSessionRescue = null,
+                isHistoryLoading = shouldShowSkeleton,
+                unreadDividerItemId = null,
                 composerDraft = restoredDraft,
                 attachments = restoredAttachments,
                 outboundStatusBySubmissionId = emptyMap(),
@@ -2622,6 +3244,9 @@ class HermesShellViewModel(
                     activeModelLabel = profile.model?.takeIf { m -> m.isNotBlank() } ?: cur.activeModelLabel,
                     activeProviderName = profile.provider?.takeIf { p -> p.isNotBlank() } ?: cur.activeProviderName,
                     modelOverrideActive = false,
+                    reasoningEffort = null,
+                    reasoningEffortWire = null,
+                    defaultReasoningEffort = null,
                     activeWorkspaceDestination = null,
                     goneSessionRescue = null,
                     composerDraft = restoredDraft,
@@ -2679,8 +3304,14 @@ class HermesShellViewModel(
         profileName: String,
         sessionId: String,
     ) {
-        if (LocalSessionIds.isOfflinePlaceholder(sessionId)) return
+        if (LocalSessionIds.isOfflinePlaceholder(sessionId)) {
+            if (_uiState.value.activeSessionId == sessionId) {
+                _uiState.update { it.copy(isHistoryLoading = false) }
+            }
+            return
+        }
         viewModelScope.launch {
+            try {
             // 1. Read-only bounded REST transcript (`GET /api/sessions/{id}/messages`) loads older,
             //    compressed, archived, and large chats immediately without minting a runtime session.
             var restIngestedCount = 0
@@ -2712,7 +3343,8 @@ class HermesShellViewModel(
             // 2. When the WS gateway is connected, attach via `session.resume` to capture the
             //    runtime<->stored session ID mapping, live `running` state, model/usage metadata,
             //    and (only if REST returned nothing) fallback transcript rows.
-            if (_uiState.value.connectionState !is ConnectionState.Connected) return@launch
+            val connectGenAtStart = (gatewayClient.state.value as? ConnectionState.Connected)?.connectionGeneration
+                ?: return@launch
             val snapshot = runCatching {
                 gatewayClient.resumeSession(
                     sessionId = sessionId,
@@ -2721,13 +3353,16 @@ class HermesShellViewModel(
                 )
             }.getOrNull() ?: return@launch
 
-            recordSessionIdAlias(sessionId, snapshot.sessionId)
-            if (snapshot.canonicalStoredSessionId != sessionId) {
-                recordSessionIdAlias(snapshot.canonicalStoredSessionId, snapshot.sessionId)
+            val currentGen = (gatewayClient.state.value as? ConnectionState.Connected)?.connectionGeneration
+            if (currentGen == connectGenAtStart) {
+                recordSessionIdAlias(sessionId, snapshot.sessionId)
+                if (snapshot.canonicalStoredSessionId != sessionId) {
+                    recordSessionIdAlias(snapshot.canonicalStoredSessionId, snapshot.sessionId)
+                }
+                subscribedServerSessions
+                    .computeIfAbsent(profileName) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
+                    .add(sessionId)
             }
-            subscribedServerSessions
-                .computeIfAbsent(profileName) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
-                .add(sessionId)
             sessionProfileIndex[sessionId] = profileName
 
             snapshot.info?.let { info ->
@@ -2758,6 +3393,12 @@ class HermesShellViewModel(
                 sessionId = sessionId,
                 profileName = profileName,
             )
+            refreshSessionControl(sessionId, profileName)
+            } finally {
+                if (_uiState.value.activeSessionId == sessionId) {
+                    _uiState.update { it.copy(isHistoryLoading = false) }
+                }
+            }
         }
     }
 
@@ -3459,15 +4100,44 @@ class HermesShellViewModel(
             val ctx = activeEndpointContext() ?: return@launch
             val info = runCatching {
                 restClient.getModelInfo(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan)
-            }.getOrNull() ?: return@launch
+            }.getOrNull()
+            val profileConfig = runCatching {
+                restClient.getProfileConfig(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    profile = ctx.profile,
+                    includeDefaults = true,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.getOrNull()
+            val hostDefaultReasoning = extractDefaultReasoningEffort(profileConfig)
+            if (info == null && hostDefaultReasoning == null) return@launch
             _uiState.update { cur ->
                 cur.copy(
-                    activeModelLabel = if (!cur.modelOverrideActive && info.model.isNotBlank()) info.model else cur.activeModelLabel,
-                    activeProviderName = if (!cur.modelOverrideActive && info.provider.isNotBlank()) info.provider else cur.activeProviderName,
-                    contextMaxTokens = info.effectiveContextLength.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                    activeModelLabel = if (!cur.modelOverrideActive && info != null && info.model.isNotBlank()) {
+                        info.model
+                    } else {
+                        cur.activeModelLabel
+                    },
+                    activeProviderName = if (!cur.modelOverrideActive && info != null && info.provider.isNotBlank()) {
+                        info.provider
+                    } else {
+                        cur.activeProviderName
+                    },
+                    contextMaxTokens = info?.effectiveContextLength?.takeIf { it > 0L } ?: cur.contextMaxTokens,
+                    defaultReasoningEffort = hostDefaultReasoning ?: cur.defaultReasoningEffort,
                 )
             }
         }
+    }
+
+    private fun extractDefaultReasoningEffort(profileConfig: JsonObject?): String? {
+        if (profileConfig == null) return null
+        fun JsonObject.str(key: String): String? =
+            (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return (profileConfig["agent"] as? JsonObject)?.str("reasoning_effort")
+            ?: (profileConfig["model"] as? JsonObject)?.str("reasoning_effort")
+            ?: profileConfig.str("reasoning_effort")
     }
 
     fun refreshModelOptionsCatalog() {
@@ -3636,7 +4306,16 @@ class HermesShellViewModel(
         _uiState.update { it.copy(workspaceHubOpen = open) }
     }
 
-    fun navigateToWorkspace(destination: WorkspaceDestination?) {
+    fun navigateToWorkspace(destination: WorkspaceDestination?, pushHistory: Boolean = true) {
+        val previous = _uiState.value.activeWorkspaceDestination
+        if (pushHistory && previous != destination) {
+            if (destination == WorkspaceDestination.HOME || destination == null) {
+                workspaceBackStack.clear()
+            } else {
+                if (workspaceBackStack.size >= 16) workspaceBackStack.removeFirst()
+                workspaceBackStack.addLast(previous)
+            }
+        }
         _uiState.update {
             it.copy(
                 activeWorkspaceDestination = destination,
@@ -3649,17 +4328,35 @@ class HermesShellViewModel(
             WorkspaceDestination.HOME -> refreshHomeOverview()
             WorkspaceDestination.KANBAN -> refreshKanban()
             WorkspaceDestination.COMMAND_CENTER -> refreshCommandCenter()
-            WorkspaceDestination.FILES_GIT -> refreshFilesAndGit()
+            WorkspaceDestination.FILES_GIT -> {
+                refreshFilesAndGit()
+                refreshRollbackCheckpoints()
+            }
             WorkspaceDestination.STARMAP -> refreshStarmap()
-            WorkspaceDestination.CRON -> refreshCronJobs()
+            WorkspaceDestination.CRON -> {
+                refreshCronJobs()
+                refreshCronRuns()
+            }
             WorkspaceDestination.SKILLS_MCP -> refreshSkillsMcpPlugins()
             WorkspaceDestination.MEMORY -> refreshMemoryStatus()
             WorkspaceDestination.CONNECTORS -> refreshConnectorsAndWebhooks()
             WorkspaceDestination.ANALYTICS -> refreshAnalytics()
             WorkspaceDestination.LOGS -> refreshHostLogs()
-            WorkspaceDestination.SETTINGS -> refreshSmartRepliesPluginStatus()
+            WorkspaceDestination.SETTINGS -> {
+                refreshSmartRepliesPluginStatus()
+                refreshTransportAuthSummary()
+            }
             else -> Unit
         }
+    }
+
+    fun navigateBackWorkspace() {
+        val target = if (workspaceBackStack.isNotEmpty()) {
+            workspaceBackStack.removeLast()
+        } else {
+            null
+        }
+        navigateToWorkspace(target, pushHistory = false)
     }
 
     // ── Console Home & Mobile Kanban Actions ────────────────────────────────
@@ -4910,15 +5607,27 @@ class HermesShellViewModel(
         val sid = cur.activeSessionId ?: return
         viewModelScope.launch {
             outboxMutex.withLock {
-                val targetSid = if (LocalSessionIds.isOfflinePlaceholder(sid)) {
-                    runCatching {
-                        ensureServerSessionAttached(serverId, profile, sid, item.content.take(48), forceCreateNew = true)
-                    }.getOrNull() ?: sid
-                } else {
-                    sid
+                val attachResult = runCatching {
+                    ensureServerSessionAttached(
+                        serverId = serverId,
+                        profileName = profile,
+                        localOrServerSessionId = sid,
+                        titleHint = item.content.take(48),
+                        forceCreateNew = LocalSessionIds.isOfflinePlaceholder(sid),
+                    )
                 }
+                attachResult.onFailure { err ->
+                    logSendFailure("resend.attach", profile, sid, err)
+                }
+                val targetSid = attachResult.getOrNull() ?: sid
+                if (LocalSessionIds.isOfflinePlaceholder(targetSid)) {
+                    val cause = attachResult.exceptionOrNull()?.message?.take(64) ?: "could not create session"
+                    showTransientChatBanner("Resend failed: $cause")
+                    return@withLock
+                }
+                val wireSid = resolveRuntimeSessionId(targetSid)
                 val params = PromptSubmitParams(
-                    sessionId = resolveRuntimeSessionId(targetSid),
+                    sessionId = wireSid,
                     profile = profile,
                     text = item.content,
                     submissionId = subId,
@@ -4932,6 +5641,27 @@ class HermesShellViewModel(
                         showTransientChatBanner("Prompt resent")
                     }
                     .onFailure { err ->
+                        logSendFailure("resend.submit(wire=$wireSid)", profile, targetSid, err)
+                        if (isPermissionDeniedError(err)) {
+                            val recovered = recoverPromptAfterPermissionDenied(
+                                serverId = serverId,
+                                profileName = profile,
+                                sessionId = targetSid,
+                                params = params,
+                                finalText = item.content,
+                                submissionId = subId,
+                                nowMs = item.createdAt,
+                                allowFreshSessionFallback = true,
+                            )
+                            if (recovered) {
+                                store.ackOutboundAction(subId)
+                                _uiState.update {
+                                    it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId - subId)
+                                }
+                                showTransientChatBanner("Prompt resent")
+                                return@onFailure
+                            }
+                        }
                         showTransientChatBanner("Resend failed: ${err.message ?: "offline"}")
                     }
             }
@@ -4959,6 +5689,7 @@ class HermesShellViewModel(
     }
 
     fun updateVoiceState(voiceState: VoiceSessionState) {
+        val wasActive = _uiState.value.voiceState.isActive
         _uiState.update { current ->
             val justEndedOrErrored = (current.voiceState.isActive && !voiceState.isActive) ||
                 voiceState.phase == VoicePhase.ERROR
@@ -4977,6 +5708,81 @@ class HermesShellViewModel(
                 dockState = nextDock,
                 voiceDisconnectedBanner = nextBanner,
             )
+        }
+        if (wasActive && !voiceState.isActive) {
+            val st = _uiState.value
+            val serverId = st.activeServer?.serverId
+            val sid = st.activeSessionId
+            if (serverId != null && !sid.isNullOrBlank()) {
+                hydrateServerSessionHistoryIfConnected(serverId, st.activeProfileName, sid)
+            }
+            refreshRecentSessionsForActiveProfile()
+        }
+    }
+
+    /**
+     * Prepares chat UI state for a brand-new voice call so the Voice Stage and underlying chat
+     * do not inherit or resume the previously open text session.
+     */
+    fun prepareForNewVoiceCall(profileName: String) {
+        if (profileName == _uiState.value.activeProfileName) {
+            createNewChat()
+        }
+    }
+
+    /**
+     * Registers a freshly created or re-attached voice session synchronously for event routing
+     * and attaches it to the active chat UI when it belongs to the active profile.
+     */
+    fun onVoiceSessionAttached(
+        profileName: String,
+        runtimeSessionId: String,
+        storedSessionId: String,
+    ) {
+        val canonicalStoredId = storedSessionId.ifBlank { runtimeSessionId }
+        if (canonicalStoredId.isBlank()) return
+        recordSessionIdAlias(canonicalStoredId, runtimeSessionId)
+        sessionProfileIndex[canonicalStoredId] = profileName
+        subscribedServerSessions
+            .computeIfAbsent(profileName) { ConcurrentHashMap.newKeySet() }
+            .add(canonicalStoredId)
+
+        viewModelScope.launch {
+            val current = _uiState.value
+            val serverId = current.activeServer?.serverId ?: return@launch
+            val existing = runCatching {
+                store.database.sessionDao().getSession(serverId, profileName, canonicalStoredId)
+            }.getOrNull()
+            if (existing == null) {
+                val now = System.currentTimeMillis()
+                runCatching {
+                    store.upsertSession(
+                        SessionEntity(
+                            serverId = serverId,
+                            profileName = profileName,
+                            sessionId = canonicalStoredId,
+                            storedSessionId = canonicalStoredId,
+                            title = "Voice Chat",
+                            startedAt = now,
+                            lastActiveAt = now,
+                        )
+                    )
+                }
+            }
+            val latest = _uiState.value
+            if (profileName == latest.activeProfileName &&
+                (latest.activeSessionId == null || inEphemeralNewChat)
+            ) {
+                inEphemeralNewChat = false
+                pendingHydratingSessionId = canonicalStoredId
+                _uiState.update { cur ->
+                    cur.copy(
+                        activeSessionId = canonicalStoredId,
+                        goneSessionRescue = null,
+                    )
+                }
+                observeTimelineFor(SessionKey(serverId, profileName, canonicalStoredId))
+            }
         }
     }
 
@@ -5525,8 +6331,28 @@ class HermesShellViewModel(
                 runCatching { gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(targetSid))) }
                     .onSuccess { store.ackOutboundAction(action.idempotencyKey) }
                     .onFailure { err ->
-                        val msg = err.message.orEmpty()
-                        if (isSessionNotOwnedError(msg)) {
+                        if (isPermissionDeniedError(err)) {
+                            val recovered = recoverPromptAfterPermissionDenied(
+                                serverId = serverId,
+                                profileName = action.profileName,
+                                sessionId = targetSid,
+                                params = params,
+                                finalText = params.text,
+                                submissionId = action.idempotencyKey,
+                                nowMs = action.createdAt,
+                                allowFreshSessionFallback = true,
+                            )
+                            if (recovered) {
+                                store.ackOutboundAction(action.idempotencyKey)
+                            } else {
+                                store.database.outboundActionDao().updateStatus(
+                                    idempotencyKey = action.idempotencyKey,
+                                    status = if (action.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS) "failed" else "queued",
+                                    attemptIncrement = 0,
+                                    attemptAt = System.currentTimeMillis(),
+                                )
+                            }
+                        } else if (isSessionNotOwnedError(err)) {
                             store.markOutboundActionFailed(action.idempotencyKey)
                             val conflictEntry = PendingMessageEntry(
                                 idempotencyKey = action.idempotencyKey,
@@ -5551,8 +6377,7 @@ class HermesShellViewModel(
                                 }
                             }
                         } else {
-                            val permanent = msg.contains("not_found", ignoreCase = true) ||
-                                msg.contains("404") ||
+                            val permanent = isNotFoundError(err) ||
                                 action.attemptCount + 1 >= MAX_OUTBOX_ATTEMPTS
                             if (permanent) {
                                 store.markOutboundActionFailed(action.idempotencyKey)
@@ -5625,6 +6450,691 @@ class HermesShellViewModel(
                 message.contains("not owned", ignoreCase = true) ||
                 message.contains("owned by another", ignoreCase = true) ||
                 message.contains("open in another", ignoreCase = true)
+
+        fun isSessionNotOwnedError(err: Throwable): Boolean {
+            if (err is JsonRpcGatewayException) {
+                val r = err.reason.orEmpty()
+                if (r.equals("session_not_owned", ignoreCase = true) ||
+                    r.equals("not_owned", ignoreCase = true)
+                ) {
+                    return true
+                }
+                if (isSessionNotOwnedError(err.detail.orEmpty())) return true
+            }
+            return isSessionNotOwnedError(err.message.orEmpty())
+        }
+
+        fun isPermissionDeniedError(err: Throwable): Boolean {
+            if (err is JsonRpcGatewayException) {
+                if (err.isPermissionDenied || err.isProfileMismatch) return true
+                val detail = err.detail.orEmpty()
+                if (detail.contains("permission_denied", ignoreCase = true) ||
+                    detail.contains("permission denied", ignoreCase = true) ||
+                    detail.contains("not subscribed", ignoreCase = true)
+                ) {
+                    return true
+                }
+            }
+            val msg = err.message.orEmpty()
+            return msg.contains("permission_denied", ignoreCase = true) ||
+                msg.contains("permission denied", ignoreCase = true) ||
+                msg.contains("not subscribed", ignoreCase = true)
+        }
+
+        fun isNotFoundError(err: Throwable): Boolean {
+            if (err is JsonRpcGatewayException && err.isNotFound) return true
+            val msg = err.message.orEmpty()
+            return msg.contains("not_found", ignoreCase = true) || msg.contains("404")
+        }
+    }
+
+    // ── Tier 2: Passage Actions (Comment / Explain / Ask Aside /btw) ────────
+
+    fun addPassageComment(quote: String, sourceLabel: String = "Reply", note: String = "") {
+        val cleanQuote = quote.trim()
+        if (cleanQuote.isEmpty()) return
+        _uiState.update { cur ->
+            val existing = cur.tier2.passageComments
+            val nextNum = (existing.maxOfOrNull { it.number } ?: 0) + 1
+            val chip = PassageComment(
+                id = "pc:${UUID.randomUUID()}",
+                number = nextNum,
+                quote = cleanQuote.take(600),
+                sourceLabel = sourceLabel,
+                note = note.trim(),
+            )
+            cur.copy(tier2 = cur.tier2.copy(passageComments = existing + chip))
+        }
+    }
+
+    fun removePassageComment(id: String) {
+        _uiState.update { cur ->
+            val remaining = cur.tier2.passageComments
+                .filterNot { it.id == id }
+                .mapIndexed { idx, c -> c.copy(number = idx + 1) }
+            cur.copy(tier2 = cur.tier2.copy(passageComments = remaining))
+        }
+    }
+
+    fun clearPassageComments() {
+        _uiState.update { cur ->
+            cur.copy(tier2 = cur.tier2.copy(passageComments = emptyList()))
+        }
+    }
+
+    fun explainPassage(quote: String) {
+        val cleanQuote = quote.trim()
+        if (cleanQuote.isEmpty()) return
+        val formatted = "Explain this passage clearly:\n> ${cleanQuote.take(800).replace("\n", "\n> ")}"
+        if (_uiState.value.isGenerating) {
+            updateComposerDraft(formatted)
+            showTransientChatBanner("Explanation draft ready in composer")
+        } else {
+            _uiState.update { it.copy(composerDraft = formatted) }
+            sendCurrentDraft()
+        }
+    }
+
+    fun askAsideBtw(quote: String?, question: String) {
+        val cleanQ = question.trim()
+        if (cleanQ.isEmpty()) return
+        val state = _uiState.value
+        val sid = state.activeSessionId
+        if (state.connectionState !is ConnectionState.Connected || sid == null || LocalSessionIds.isOfflinePlaceholder(sid)) {
+            _uiState.update { cur ->
+                cur.copy(
+                    tier2 = cur.tier2.copy(
+                        asideCard = AsideCardState(
+                            quote = quote,
+                            question = cleanQ,
+                            error = "Connect to an active chat session to use /btw.",
+                        )
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                tier2 = cur.tier2.copy(
+                    asideCard = AsideCardState(quote = quote, question = cleanQ, isLoading = true)
+                )
+            )
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                gatewayClient.promptBtw(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    text = cleanQ,
+                    quote = quote?.take(800),
+                    profile = state.activeProfileName,
+                )
+            }
+            _uiState.update { cur ->
+                val card = result.fold(
+                    onSuccess = { res ->
+                        AsideCardState(
+                            quote = quote,
+                            question = cleanQ,
+                            answer = res.effectiveText.ifBlank { "No answer returned." },
+                            error = res.error,
+                            isLoading = false,
+                        )
+                    },
+                    onFailure = { err ->
+                        val unsupported = err is JsonRpcGatewayException && err.code == -32601
+                        AsideCardState(
+                            quote = quote,
+                            question = cleanQ,
+                            error = if (unsupported) {
+                                "Your Hermes host does not support prompt.btw yet. Update Hermes to use inline asides."
+                            } else {
+                                err.message ?: "Aside request failed."
+                            },
+                            isLoading = false,
+                        )
+                    },
+                )
+                cur.copy(tier2 = cur.tier2.copy(asideCard = card))
+            }
+        }
+    }
+
+    fun dismissAsideCard() {
+        _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(asideCard = null)) }
+    }
+
+    // ── Tier 2: Background Prompts (/bg) ────────────────────────────────────
+
+    fun submitBackgroundPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        val state = _uiState.value
+        val sid = state.activeSessionId
+        if (state.connectionState !is ConnectionState.Connected || sid == null || LocalSessionIds.isOfflinePlaceholder(sid)) {
+            showTransientChatBanner("Connect to an active chat session to run /bg tasks")
+            return
+        }
+        val localTempId = "bg-${UUID.randomUUID().toString().take(8)}"
+        _uiState.update { cur ->
+            cur.copy(
+                tier2 = cur.tier2.copy(
+                    backgroundTasks = (cur.tier2.backgroundTasks + BackgroundTaskUiItem(
+                        taskId = localTempId,
+                        prompt = clean,
+                        status = "running",
+                    )).takeLast(8)
+                )
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.submitBackgroundPrompt(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    text = clean,
+                    profile = state.activeProfileName,
+                )
+            }.onSuccess { res ->
+                val realId = res.effectiveTaskId.ifBlank { localTempId }
+                _uiState.update { cur ->
+                    val updated = cur.tier2.backgroundTasks.map { item ->
+                        if (item.taskId == localTempId) {
+                            item.copy(
+                                taskId = realId,
+                                status = if (res.status.equals("completed", ignoreCase = true)) "completed" else "running",
+                                output = res.summary.orEmpty(),
+                            )
+                        } else item
+                    }
+                    cur.copy(tier2 = cur.tier2.copy(backgroundTasks = updated))
+                }
+            }.onFailure { err ->
+                val unsupported = err is JsonRpcGatewayException && err.code == -32601
+                val msg = if (unsupported) {
+                    "Host does not support prompt.background (/bg) yet."
+                } else {
+                    err.message ?: "Background task failed."
+                }
+                _uiState.update { cur ->
+                    val updated = cur.tier2.backgroundTasks.map { item ->
+                        if (item.taskId == localTempId) item.copy(status = "failed", error = msg) else item
+                    }
+                    cur.copy(tier2 = cur.tier2.copy(backgroundTasks = updated))
+                }
+            }
+        }
+    }
+
+    fun dismissBackgroundTask(taskId: String) {
+        _uiState.update { cur ->
+            cur.copy(
+                tier2 = cur.tier2.copy(
+                    backgroundTasks = cur.tier2.backgroundTasks.filterNot { it.taskId == taskId }
+                )
+            )
+        }
+    }
+
+    // ── Tier 2: Session Control (Goal / Loop / Heartbeat) ───────────────────
+
+    fun refreshSessionControl(
+        sessionId: String? = _uiState.value.activeSessionId,
+        profileName: String = _uiState.value.activeProfileName,
+    ) {
+        val sid = sessionId ?: return
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || _uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.readSessionControl(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    profile = profileName,
+                )
+            }.onSuccess { snap ->
+                if (_uiState.value.activeSessionId == sid) {
+                    _uiState.update { cur ->
+                        cur.copy(tier2 = cur.tier2.copy(sessionControl = snap.takeIf { it.isVisible }))
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateSessionControl(action: String, subgoals: List<String>? = null) {
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || state.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.updateSessionControl(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    action = action,
+                    subgoals = subgoals,
+                    profile = state.activeProfileName,
+                )
+            }.onSuccess { snap ->
+                _uiState.update { cur ->
+                    cur.copy(tier2 = cur.tier2.copy(sessionControl = snap.takeIf { it.isVisible }))
+                }
+                showTransientChatBanner("Updated control: $action")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Could not update session control")
+            }
+        }
+    }
+
+    // ── Tier 2: Shadow Checkpoints / File Rollback ──────────────────────────
+
+    fun refreshRollbackCheckpoints() {
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || state.connectionState !is ConnectionState.Connected) return
+        _uiState.update { cur ->
+            cur.copy(tier2 = cur.tier2.copy(rollback = cur.tier2.rollback.copy(isLoading = true, statusMessage = null)))
+        }
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.listRollbackCheckpoints(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    profile = state.activeProfileName,
+                )
+            }.onSuccess { res ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        tier2 = cur.tier2.copy(
+                            rollback = cur.tier2.rollback.copy(
+                                checkpoints = res.effectiveCheckpoints,
+                                isLoading = false,
+                            )
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                val unsupported = err is JsonRpcGatewayException && err.code == -32601
+                _uiState.update { cur ->
+                    cur.copy(
+                        tier2 = cur.tier2.copy(
+                            rollback = cur.tier2.rollback.copy(
+                                isLoading = false,
+                                statusMessage = if (unsupported) {
+                                    "Shadow checkpoints (rollback.*) are not enabled on this Hermes host."
+                                } else {
+                                    err.message ?: "Failed to load checkpoints."
+                                },
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun openRollbackDiff(checkpointId: String) {
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || state.connectionState !is ConnectionState.Connected) return
+        val title = state.tier2.rollback.checkpoints.firstOrNull { it.effectiveId == checkpointId }?.effectiveTitle ?: checkpointId
+        _uiState.update { cur ->
+            cur.copy(tier2 = cur.tier2.copy(rollback = cur.tier2.rollback.copy(isLoading = true, statusMessage = null)))
+        }
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.getRollbackDiff(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    checkpointId = checkpointId,
+                    profile = state.activeProfileName,
+                )
+            }.onSuccess { res ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        tier2 = cur.tier2.copy(
+                            rollback = cur.tier2.rollback.copy(
+                                isLoading = false,
+                                activeDiffCheckpointId = checkpointId,
+                                activeDiffTitle = title,
+                                activeDiffContent = res.diff.ifBlank { "No file changes in this checkpoint." },
+                            )
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        tier2 = cur.tier2.copy(
+                            rollback = cur.tier2.rollback.copy(
+                                isLoading = false,
+                                statusMessage = err.message ?: "Failed to load checkpoint diff.",
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissRollbackDiff() {
+        _uiState.update { cur ->
+            cur.copy(
+                tier2 = cur.tier2.copy(
+                    rollback = cur.tier2.rollback.copy(
+                        activeDiffCheckpointId = null,
+                        activeDiffTitle = null,
+                        activeDiffContent = null,
+                    )
+                )
+            )
+        }
+    }
+
+    fun restoreRollbackCheckpoint(checkpointId: String, restoreConversation: Boolean = false) {
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        if (LocalSessionIds.isOfflinePlaceholder(sid) || state.connectionState !is ConnectionState.Connected) return
+        _uiState.update { cur ->
+            cur.copy(tier2 = cur.tier2.copy(rollback = cur.tier2.rollback.copy(isRestoring = true, statusMessage = null)))
+        }
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.restoreRollbackCheckpoint(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    checkpointId = checkpointId,
+                    restoreConversation = restoreConversation,
+                    profile = state.activeProfileName,
+                )
+            }.onSuccess { res ->
+                val count = res.restoredFiles.size
+                val msg = res.message?.takeIf { it.isNotBlank() }
+                    ?: "Restored $count file${if (count == 1) "" else "s"} from checkpoint."
+                _uiState.update { cur ->
+                    cur.copy(
+                        tier2 = cur.tier2.copy(
+                            rollback = cur.tier2.rollback.copy(
+                                isRestoring = false,
+                                activeDiffCheckpointId = null,
+                                activeDiffTitle = null,
+                                activeDiffContent = null,
+                                statusMessage = msg,
+                            )
+                        )
+                    )
+                }
+                refreshFilesAndGit()
+                refreshRollbackCheckpoints()
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        tier2 = cur.tier2.copy(
+                            rollback = cur.tier2.rollback.copy(
+                                isRestoring = false,
+                                statusMessage = err.message ?: "Restore failed.",
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // ── Tier 2: Cron Runs Inbox ─────────────────────────────────────────────
+
+    fun refreshCronRuns() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(isLoadingCronRuns = true)) }
+            runCatching {
+                restClient.listCronRunSessions(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    limit = 60,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess { resp ->
+                val entries = resp.sessions.map { row ->
+                    val startedMs = ((row.lastActive ?: row.startedAt ?: 0.0) * 1000.0).toLong()
+                    val previewText = row.preview.orEmpty()
+                    val titleText = row.title?.takeIf { it.isNotBlank() } ?: "Scheduled run"
+                    val isErr = previewText.contains("error", ignoreCase = true) ||
+                        previewText.contains("failed", ignoreCase = true) ||
+                        titleText.contains("failed", ignoreCase = true)
+                    val jobName = titleText.substringBefore(" ·").substringBefore(" -").trim().ifBlank { "Cron" }
+                    CronRunEntry(
+                        sessionId = row.id,
+                        jobName = jobName,
+                        title = titleText,
+                        preview = previewText,
+                        isError = isErr,
+                        unread = row.unread,
+                        startedAtMs = startedMs,
+                        dayBucket = CronRunEntry.computeDayBucket(startedMs),
+                    )
+                }.sortedByDescending { it.startedAtMs }
+                _uiState.update { cur ->
+                    cur.copy(tier2 = cur.tier2.copy(cronRuns = entries, isLoadingCronRuns = false))
+                }
+            }.onFailure {
+                _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(isLoadingCronRuns = false)) }
+            }
+        }
+    }
+
+    fun askAboutCronRun(run: CronRunEntry) {
+        val snippet = buildString {
+            append("Regarding the scheduled cron run \"${run.title}\" (${run.dayBucket}):\n")
+            if (run.preview.isNotBlank()) {
+                append("> ${run.preview.take(600).replace("\n", "\n> ")}\n\n")
+            }
+            append("Can you summarize what happened and flag anything that needs attention?")
+        }
+        createNewChat(carryDraft = snippet)
+    }
+
+    fun continueCronRunChat(run: CronRunEntry) {
+        selectSession(run.sessionId)
+    }
+
+    // ── Tier 2: Message Reactions ───────────────────────────────────────────
+
+    fun reactToAssistantMessage(messageId: String, preset: QuickReactionPreset) {
+        val state = _uiState.value
+        val sid = state.activeSessionId
+        _uiState.update { cur ->
+            val currentSet = cur.tier2.userReactionsByMessageId[messageId].orEmpty()
+            val nextSet = currentSet + preset.emoji
+            val nextMap = cur.tier2.userReactionsByMessageId.toMutableMap()
+            nextMap[messageId] = nextSet
+            cur.copy(tier2 = cur.tier2.copy(userReactionsByMessageId = nextMap))
+        }
+        if (state.connectionState is ConnectionState.Connected && sid != null && !LocalSessionIds.isOfflinePlaceholder(sid)) {
+            viewModelScope.launch {
+                runCatching {
+                    gatewayClient.reactToMessage(
+                        sessionId = resolveRuntimeSessionId(sid),
+                        messageId = messageId,
+                        emoji = preset.emoji,
+                        label = preset.label,
+                        profile = state.activeProfileName,
+                    )
+                }
+            }
+        }
+        val followUp = preset.followUpPrompt
+        if (!followUp.isNullOrBlank() && !state.isGenerating) {
+            _uiState.update { it.copy(composerDraft = followUp) }
+            sendCurrentDraft()
+        } else if (followUp == null) {
+            showTransientChatBanner("Reacted ${preset.emoji} ${preset.label}")
+        }
+    }
+
+    // ── Tier 2: mTLS & Cloudflare Access + Encrypted Backup / Restore ───────
+
+    fun refreshTransportAuthSummary() {
+        val server = _uiState.value.activeServer ?: return
+        val storeRef = serverTransportAuthStore ?: return
+        viewModelScope.launch {
+            val endpoints = store.database.serverDao().getEndpoints(server.serverId)
+            storeRef.registerServerOrigins(server.serverId, endpoints.map { it.url })
+            val summary = storeRef.summaryFor(server.serverId)
+            _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
+        }
+    }
+
+    fun saveCloudflareAccess(clientId: String, clientSecret: String) {
+        val server = _uiState.value.activeServer ?: return
+        val storeRef = serverTransportAuthStore ?: return
+        viewModelScope.launch {
+            val endpoints = store.database.serverDao().getEndpoints(server.serverId)
+            storeRef.registerServerOrigins(server.serverId, endpoints.map { it.url })
+            storeRef.saveCloudflareAccess(server.serverId, clientId, clientSecret)
+            val summary = storeRef.summaryFor(server.serverId)
+            _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
+            showTransientChatBanner("Saved Cloudflare Access headers for ${server.serverName}")
+            retryConnection()
+        }
+    }
+
+    fun saveClientCertificate(pkcs12Bytes: ByteArray, passphrase: String, label: String) {
+        val server = _uiState.value.activeServer ?: return
+        val storeRef = serverTransportAuthStore ?: return
+        viewModelScope.launch {
+            val validated = runCatching {
+                com.hermes.android.protocol.network.HermesOkHttpFactory.buildPkcs12KeyManagers(pkcs12Bytes, passphrase)
+            }
+            if (validated.isFailure) {
+                showTransientChatBanner("Could not unlock client certificate: check passphrase")
+                return@launch
+            }
+            val endpoints = store.database.serverDao().getEndpoints(server.serverId)
+            storeRef.registerServerOrigins(server.serverId, endpoints.map { it.url })
+            storeRef.saveClientCertificate(server.serverId, pkcs12Bytes, passphrase, label)
+            val summary = storeRef.summaryFor(server.serverId)
+            _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
+            showTransientChatBanner("Imported mTLS certificate ($label)")
+            retryConnection()
+        }
+    }
+
+    fun clearServerTransportAuth() {
+        val server = _uiState.value.activeServer ?: return
+        val storeRef = serverTransportAuthStore ?: return
+        viewModelScope.launch {
+            storeRef.clearForServer(server.serverId)
+            val summary = storeRef.summaryFor(server.serverId)
+            _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
+            showTransientChatBanner("Cleared mTLS & Cloudflare Access credentials")
+            retryConnection()
+        }
+    }
+
+    suspend fun exportEncryptedBackup(passphrase: String): Result<ByteArray> = runCatching {
+        val servers = store.database.serverDao().listServers()
+        val serverProfiles = servers.map { srv ->
+            val eps = store.database.serverDao().getEndpoints(srv.serverId).map { ep ->
+                EndpointDescriptor(url = ep.url, kind = EndpointKind(ep.kind), spkiSha256 = ep.spkiSha256)
+            }
+            com.hermes.android.security.EncryptedBackupCodec.BackupServerProfile(
+                serverId = srv.serverId,
+                serverName = srv.serverName,
+                defaultProfile = srv.defaultProfile,
+                profileScope = srv.profileScope,
+                endpoints = eps,
+            )
+        }
+        val currentSettings = settingsRepository.settings.first()
+        val payload = com.hermes.android.security.EncryptedBackupCodec.DiaktorBackupPayload(
+            servers = serverProfiles,
+            settings = com.hermes.android.security.EncryptedBackupCodec.BackupSettingsSnapshot.fromSettings(currentSettings),
+        )
+        com.hermes.android.security.EncryptedBackupCodec.encrypt(payload, passphrase)
+    }
+
+    suspend fun previewEncryptedBackup(
+        encryptedBytes: ByteArray,
+        passphrase: String,
+    ): Result<com.hermes.android.security.EncryptedBackupCodec.BackupDiffPreview> {
+        val decoded = com.hermes.android.security.EncryptedBackupCodec.decrypt(encryptedBytes, passphrase)
+        return decoded.map { payload ->
+            val existingIds = store.database.serverDao().listServers().map { it.serverId }.toSet()
+            val currentSettings = com.hermes.android.security.EncryptedBackupCodec.BackupSettingsSnapshot.fromSettings(
+                settingsRepository.settings.first()
+            )
+            com.hermes.android.security.EncryptedBackupCodec.computeDiff(payload, existingIds, currentSettings)
+        }
+    }
+
+    suspend fun applyEncryptedBackup(
+        payload: com.hermes.android.security.EncryptedBackupCodec.DiaktorBackupPayload,
+    ): Result<Unit> = runCatching {
+        previousBackupSettingsSnapshot = com.hermes.android.security.EncryptedBackupCodec.BackupSettingsSnapshot.fromSettings(
+            settingsRepository.settings.first()
+        )
+        applyBackupSettingsSnapshot(payload.settings)
+        for (srv in payload.servers) {
+            val existing = store.database.serverDao().listServers().firstOrNull { it.serverId == srv.serverId }
+            store.database.serverDao().upsertServer(
+                ServerEntity(
+                    serverId = srv.serverId,
+                    serverName = srv.serverName,
+                    deviceId = existing?.deviceId ?: "restored-${UUID.randomUUID().toString().take(8)}",
+                    defaultProfile = srv.defaultProfile,
+                    profileScope = srv.profileScope,
+                    cachedSkinJson = existing?.cachedSkinJson,
+                    isActive = existing?.isActive ?: false,
+                    lastConnectedAt = existing?.lastConnectedAt ?: 0L,
+                )
+            )
+            if (srv.endpoints.isNotEmpty()) {
+                store.database.serverDao().deleteAllEndpointsForServer(srv.serverId)
+                store.database.serverDao().upsertEndpoints(
+                    srv.endpoints.mapIndexed { idx, ep ->
+                        com.hermes.android.database.entity.ServerEndpointEntity(
+                            serverId = srv.serverId,
+                            url = ep.url,
+                            kind = ep.kind.raw,
+                            spkiSha256 = ep.spkiSha256,
+                            allowInsecureLan = ep.url.startsWith("http://", ignoreCase = true),
+                            priority = idx,
+                        )
+                    }
+                )
+            }
+        }
+        showTransientChatBanner("Backup restored (${payload.servers.size} server profile(s))")
+    }
+
+    fun hasUndoableBackupRestore(): Boolean = previousBackupSettingsSnapshot != null
+
+    suspend fun undoLastBackupRestore(): Result<Unit> = runCatching {
+        val prev = previousBackupSettingsSnapshot
+            ?: throw IllegalStateException("No recent backup restore to undo")
+        applyBackupSettingsSnapshot(prev)
+        previousBackupSettingsSnapshot = null
+        showTransientChatBanner("Reverted restored settings")
+    }
+
+    private suspend fun applyBackupSettingsSnapshot(s: com.hermes.android.security.EncryptedBackupCodec.BackupSettingsSnapshot) {
+        runCatching { ThemeSource.valueOf(s.themeSource) }.getOrNull()?.let { settingsRepository.setThemeSource(it) }
+        runCatching { ThemePolarity.valueOf(s.themePolarity) }.getOrNull()?.let { settingsRepository.setThemePolarity(it) }
+        settingsRepository.setPreviewSkinName(s.previewSkinName)
+        settingsRepository.setPureBlackOled(s.pureBlackOled)
+        settingsRepository.setFlatNoGlow(s.flatNoGlow)
+        settingsRepository.setHideComposerMic(s.hideComposerMic)
+        settingsRepository.setSoftWrapDiffs(s.softWrapDiffs)
+        runCatching { ThinkingVerbosity.valueOf(s.thinkingVerbosity) }.getOrNull()?.let { settingsRepository.setThinkingVerbosity(it) }
+        runCatching { ToolCallVerbosity.valueOf(s.toolCallVerbosity) }.getOrNull()?.let { settingsRepository.setToolCallVerbosity(it) }
+        runCatching { ToolCallLayout.valueOf(s.toolCallLayout) }.getOrNull()?.let { settingsRepository.setToolCallLayout(it) }
+        settingsRepository.setToolCallsExpandedByDefault(s.toolCallsExpandedByDefault)
+        settingsRepository.setSmartStartEnabled(s.smartStartEnabled)
+        settingsRepository.setSmartStartInstruction(s.smartStartInstruction)
+        settingsRepository.setSmartRepliesEnabled(s.smartRepliesEnabled)
+        settingsRepository.setVoiceEnginePreference(s.voiceEnginePreference)
+        settingsRepository.setVoiceInputMode(s.voiceInputMode)
+        settingsRepository.setVoiceVadSpeed(s.voiceVadSpeed)
+        settingsRepository.setVoiceEarconsEnabled(s.voiceEarconsEnabled)
+        settingsRepository.setPreferredVoiceProfile(s.preferredVoiceProfile)
+        settingsRepository.setNotifyChatTurnEnd(s.notifyChatTurnEnd)
+        runCatching { com.hermes.android.data.repository.CronNotificationMode.valueOf(s.cronNotificationMode) }
+            .getOrNull()?.let { settingsRepository.setCronNotificationMode(it) }
     }
 }
 
@@ -5638,6 +7148,7 @@ class HermesShellViewModelFactory(
     private val draftStore: DraftStore? = null,
     private val slashUsageStore: SlashUsageStore? = null,
     private val profileLockStore: ProfileLockStore? = null,
+    private val serverTransportAuthStore: com.hermes.android.security.ServerTransportAuthStore? = null,
     private val onBackgroundApprovalArrived: ((requestId: String, profileName: String, sessionId: String?, title: String, preview: String) -> Unit)? = null,
     private val onBackgroundReplyArrived: ((profileName: String, sessionId: String, title: String, preview: String) -> Unit)? = null,
 ) : ViewModelProvider.Factory {
@@ -5653,6 +7164,7 @@ class HermesShellViewModelFactory(
             draftStore = draftStore,
             slashUsageStore = slashUsageStore,
             profileLockStore = profileLockStore,
+            serverTransportAuthStore = serverTransportAuthStore,
             onBackgroundApprovalArrived = onBackgroundApprovalArrived,
             onBackgroundReplyArrived = onBackgroundReplyArrived,
         ) as T

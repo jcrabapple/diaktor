@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.ViewModelProvider
@@ -36,6 +37,7 @@ import com.hermes.android.audio.dictation.DictationPhase
 import com.hermes.android.audio.service.HermesVoiceService
 import com.hermes.android.data.repository.SettingsRepository
 import com.hermes.android.os.DiaktorLaunchIntents
+import com.hermes.android.os.DiaktorLauncherWidget
 import com.hermes.android.os.DiaktorShortcuts
 import com.hermes.android.os.ShortcutSessionCandidate
 import com.hermes.android.push.FlavorPushTransport
@@ -85,6 +87,7 @@ class MainActivity : ComponentActivity() {
                 draftStore = app.draftStore,
                 slashUsageStore = app.slashUsageStore,
                 profileLockStore = app.profileLockStore,
+                serverTransportAuthStore = app.serverTransportAuthStore,
                 onBackgroundApprovalArrived = { requestId, profileName, sessionId, title, preview ->
                     HermesPushProcessor.postNotification(
                         context = appContext,
@@ -128,11 +131,19 @@ class MainActivity : ComponentActivity() {
         }
 
         val deviceLockGate = DeviceLockGate(appContext)
+        val boundViewModel = shellViewModel
         app.voiceSessionController.spokenTranscriptInterceptor = { transcript ->
-            shellViewModel.handleSpokenVoiceTranscript(
+            boundViewModel.handleSpokenVoiceTranscript(
                 transcript = transcript,
                 isDeviceLocked = deviceLockGate.isDeviceLocked() ||
                     (::appLockController.isInitialized && appLockController.session.policy.blocked),
+            )
+        }
+        app.onVoiceSessionAttachedListener = { profile, runtimeSid, storedSid ->
+            boundViewModel.onVoiceSessionAttached(
+                profileName = profile,
+                runtimeSessionId = runtimeSid,
+                storedSessionId = storedSid,
             )
         }
 
@@ -202,6 +213,61 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Tier 2 SAF Launchers: mTLS .p12/.pfx cert import & passphrase-encrypted backup export/import
+            var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+            var pendingCertImportBytes by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
+            var pendingBackupImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+            var pendingBackupDiffPreview by remember {
+                mutableStateOf<com.hermes.android.security.EncryptedBackupCodec.BackupDiffPreview?>(null)
+            }
+            var backupImportError by remember { mutableStateOf<String?>(null) }
+            var canUndoBackupRestore by remember { mutableStateOf(false) }
+
+            val exportBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+            ) { uri ->
+                val pass = pendingExportPassphrase
+                pendingExportPassphrase = null
+                if (uri != null && !pass.isNullOrBlank()) {
+                    scope.launch(Dispatchers.IO) {
+                        val encrypted = shellViewModel.exportEncryptedBackup(pass)
+                        encrypted.onSuccess { bytes ->
+                            runCatching {
+                                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val importBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            backupImportError = null
+                            pendingBackupImportBytes = bytes
+                        }
+                    }
+                }
+            }
+
+            val importClientCertLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                        val label = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "client.p12" } ?: "client.p12"
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            pendingCertImportBytes = bytes to label
+                        }
+                    }
+                }
+            }
+
             fun toggleComposerDictation() {
                 val phase = app.composerDictationController.state.value.phase
                 when (phase) {
@@ -232,17 +298,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(settings.notifyChatTurnEnd, settings.cronNotificationMode) {
+                com.hermes.android.push.NotificationPreferencesStore.setChatTurnEndEnabled(
+                    this@MainActivity,
+                    settings.notifyChatTurnEnd,
+                )
+                com.hermes.android.push.NotificationPreferencesStore.setCronNotificationMode(
+                    this@MainActivity,
+                    settings.cronNotificationMode,
+                )
+            }
+
             LaunchedEffect(uiState.servers) {
+                shellViewModel.refreshTransportAuthSummary()
                 if (uiState.servers.isNotEmpty() && uiState.connectionState is com.hermes.android.protocol.ws.ConnectionState.Disconnected) {
                     shellViewModel.retryConnection()
                 }
             }
 
-            LaunchedEffect(uiState.activeProfileName, uiState.preferredVoiceProfile, uiState.activeSessionId, uiState.voiceState.isActive) {
+            LaunchedEffect(uiState.activeProfileName, uiState.preferredVoiceProfile, uiState.voiceState.isActive) {
                 if (!uiState.voiceState.isActive) {
                     app.activeVoiceProfile = uiState.effectiveVoiceProfileName
                 }
-                app.activeVoiceSessionId = uiState.activeSessionId ?: "live"
             }
 
             // Keep Direct Share targets, launcher long-press shortcuts, and Home-Screen Widget
@@ -254,7 +331,7 @@ class MainActivity : ComponentActivity() {
                 ?: uiState.activeProfileName
             val topShortcutSessions = remember(uiState.sessions) {
                 DiaktorShortcuts.selectRecentShortcutSessions(
-                    uiState.sessions.map { session ->
+                    sessions = uiState.sessions.map { session ->
                         ShortcutSessionCandidate(
                             sessionId = session.sessionId,
                             title = session.title,
@@ -263,7 +340,8 @@ class MainActivity : ComponentActivity() {
                             isHidden = session.isHidden,
                             lastActiveAt = session.lastActiveAt,
                         )
-                    }
+                    },
+                    maxCount = DiaktorLauncherWidget.MAX_RECENT_SESSIONS,
                 )
             }
             val topShortcutKey = remember(topShortcutSessions) {
@@ -343,7 +421,10 @@ class MainActivity : ComponentActivity() {
                 skin = uiState.activeSkin,
                 themeSource = settings.themeSource,
                 polarity = settings.themePolarity,
-                forceDarkStatusBarIcons = uiState.dockState == LiveDockState.FULL_VOICE_STAGE,
+                pureBlackOled = settings.pureBlackOled,
+                flatNoGlow = settings.flatNoGlow,
+                forceDarkStatusBarIcons = uiState.dockState == LiveDockState.FULL_VOICE_STAGE ||
+                    uiState.activeLaneBPrompt != null,
             ) {
                 AppLockHost(
                     controller = appLockController,
@@ -417,6 +498,7 @@ class MainActivity : ComponentActivity() {
                     thinkingVerbosity = settings.thinkingVerbosity,
                     toolCallVerbosity = settings.toolCallVerbosity,
                     toolCallLayout = settings.toolCallLayout,
+                    toolCallsExpandedByDefault = settings.toolCallsExpandedByDefault,
                     onSelectThinkingVerbosity = { verbosity ->
                         scope.launch { app.settingsRepository.setThinkingVerbosity(verbosity) }
                     },
@@ -425,6 +507,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectToolCallLayout = { layout ->
                         scope.launch { app.settingsRepository.setToolCallLayout(layout) }
+                    },
+                    onSelectToolCallsExpandedByDefault = { expanded ->
+                        scope.launch { app.settingsRepository.setToolCallsExpandedByDefault(expanded) }
                     },
                     onToggleDictation = { toggleComposerDictation() },
                     onToggleReadAloudPause = { app.readAloudController.togglePauseResume() },
@@ -454,6 +539,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenWorkspaceHub = shellViewModel::openWorkspaceHub,
                     onNavigateWorkspace = shellViewModel::navigateToWorkspace,
+                    onNavigateBackWorkspace = shellViewModel::navigateBackWorkspace,
                     onToggleRightContextPane = shellViewModel::toggleRightContextPane,
                     onSelectContextPaneTab = shellViewModel::selectContextPaneTab,
                     onSelectThemeSource = { src ->
@@ -463,6 +549,28 @@ class MainActivity : ComponentActivity() {
                         scope.launch { app.settingsRepository.setThemePolarity(pol) }
                     },
                     onSelectPreviewSkin = shellViewModel::previewSkin,
+                    pureBlackOled = settings.pureBlackOled,
+                    flatNoGlow = settings.flatNoGlow,
+                    onTogglePureBlackOled = { enabled ->
+                        scope.launch { app.settingsRepository.setPureBlackOled(enabled) }
+                    },
+                    onToggleFlatNoGlow = { enabled ->
+                        scope.launch { app.settingsRepository.setFlatNoGlow(enabled) }
+                    },
+                    hideComposerMic = settings.hideComposerMic,
+                    onToggleHideComposerMic = { enabled ->
+                        scope.launch { app.settingsRepository.setHideComposerMic(enabled) }
+                    },
+                    notifyChatTurnEnd = settings.notifyChatTurnEnd,
+                    cronNotificationMode = settings.cronNotificationMode,
+                    onToggleNotifyChatTurnEnd = { enabled ->
+                        com.hermes.android.push.NotificationPreferencesStore.setChatTurnEndEnabled(this, enabled)
+                        scope.launch { app.settingsRepository.setNotifyChatTurnEnd(enabled) }
+                    },
+                    onSelectCronNotificationMode = { mode ->
+                        com.hermes.android.push.NotificationPreferencesStore.setCronNotificationMode(this, mode)
+                        scope.launch { app.settingsRepository.setCronNotificationMode(mode) }
+                    },
                     onPairHost = shellViewModel::pairHost,
                     onLoginWithPassword = shellViewModel::loginWithPassword,
                     onClosePairing = {
@@ -532,6 +640,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onBranchMessage = shellViewModel::branchFromMessage,
                     onArchiveSession = shellViewModel::archiveSession,
+                    onPinSession = shellViewModel::pinSession,
                     onDeleteSession = { sid -> shellViewModel.deleteSession(sid, openNewChatIfActive = true) },
                     onCompressSession = { shellViewModel.compressActiveSession() },
                     onOpenUsageModal = shellViewModel::openUsageModal,
@@ -582,7 +691,193 @@ class MainActivity : ComponentActivity() {
                     onInstallSmartRepliesPlugin = shellViewModel::installSmartRepliesPlugin,
                     onUseSmartReply = shellViewModel::useSmartReply,
                     onDismissSmartReply = shellViewModel::dismissSmartReply,
+                    onAddPassageComment = shellViewModel::addPassageComment,
+                    onRemovePassageComment = shellViewModel::removePassageComment,
+                    onClearPassageComments = shellViewModel::clearPassageComments,
+                    onExplainPassage = shellViewModel::explainPassage,
+                    onAskAsidePassage = shellViewModel::askAsideBtw,
+                    onDismissAsideCard = shellViewModel::dismissAsideCard,
+                    onDismissBackgroundTask = shellViewModel::dismissBackgroundTask,
+                    onUpdateSessionControl = shellViewModel::updateSessionControl,
+                    onRefreshRollbacks = shellViewModel::refreshRollbackCheckpoints,
+                    onOpenRollbackDiff = shellViewModel::openRollbackDiff,
+                    onRestoreRollback = shellViewModel::restoreRollbackCheckpoint,
+                    onDismissRollbackDiff = shellViewModel::dismissRollbackDiff,
+                    onRefreshCronRuns = shellViewModel::refreshCronRuns,
+                    onAskAboutCronRun = shellViewModel::askAboutCronRun,
+                    onContinueCronRun = shellViewModel::continueCronRunChat,
+                    onReactMessage = shellViewModel::reactToAssistantMessage,
+                    onSaveCloudflareAccess = shellViewModel::saveCloudflareAccess,
+                    onImportClientCert = {
+                        importClientCertLauncher.launch(arrayOf("application/x-pkcs12", "application/octet-stream", "*/*"))
+                    },
+                    onClearTransportAuth = shellViewModel::clearServerTransportAuth,
+                    onExportEncryptedBackup = { pass ->
+                        pendingExportPassphrase = pass
+                        exportBackupLauncher.launch("diaktor-backup.diaktor")
+                    },
+                    onImportEncryptedBackup = {
+                        importBackupLauncher.launch(arrayOf("application/octet-stream", "application/json", "*/*"))
+                    },
+                    canUndoBackupRestore = canUndoBackupRestore,
+                    onUndoBackupRestore = {
+                        scope.launch {
+                            shellViewModel.undoLastBackupRestore()
+                            canUndoBackupRestore = shellViewModel.hasUndoableBackupRestore()
+                        }
+                    },
                 )
+
+                // Dialog: Passphrase prompt for imported PKCS#12 client certificate
+                pendingCertImportBytes?.let { (certBytes, label) ->
+                    var certPass by remember { mutableStateOf("") }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { pendingCertImportBytes = null },
+                        title = { androidx.compose.material3.Text("Unlock Client Certificate") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                androidx.compose.material3.Text("File: $label")
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = certPass,
+                                    onValueChange = { certPass = it },
+                                    singleLine = true,
+                                    label = { androidx.compose.material3.Text("Certificate passphrase (optional)") },
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    val p = certPass
+                                    pendingCertImportBytes = null
+                                    shellViewModel.saveClientCertificate(certBytes, p, label)
+                                }
+                            ) {
+                                androidx.compose.material3.Text("Import")
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { pendingCertImportBytes = null }) {
+                                androidx.compose.material3.Text("Cancel")
+                            }
+                        },
+                    )
+                }
+
+                // Dialog: Passphrase prompt to decrypt imported backup & compute diff preview
+                pendingBackupImportBytes?.let { encBytes ->
+                    var importPass by remember { mutableStateOf("") }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {
+                            pendingBackupImportBytes = null
+                            backupImportError = null
+                        },
+                        title = { androidx.compose.material3.Text("Decrypt Backup") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = importPass,
+                                    onValueChange = {
+                                        importPass = it
+                                        backupImportError = null
+                                    },
+                                    singleLine = true,
+                                    label = { androidx.compose.material3.Text("Backup passphrase") },
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                )
+                                backupImportError?.let { err ->
+                                    androidx.compose.material3.Text(
+                                        text = err,
+                                        color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    val pass = importPass
+                                    scope.launch {
+                                        val res = shellViewModel.previewEncryptedBackup(encBytes, pass)
+                                        res.onSuccess { preview ->
+                                            pendingBackupImportBytes = null
+                                            backupImportError = null
+                                            pendingBackupDiffPreview = preview
+                                        }.onFailure { err ->
+                                            backupImportError = err.message ?: "Wrong passphrase or corrupted backup."
+                                        }
+                                    }
+                                },
+                                enabled = importPass.isNotEmpty(),
+                            ) {
+                                androidx.compose.material3.Text("Preview Changes")
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    pendingBackupImportBytes = null
+                                    backupImportError = null
+                                }
+                            ) {
+                                androidx.compose.material3.Text("Cancel")
+                            }
+                        },
+                    )
+                }
+
+                // Dialog: Pre-Restore Diff Preview
+                pendingBackupDiffPreview?.let { preview ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { pendingBackupDiffPreview = null },
+                        title = { androidx.compose.material3.Text("Review Backup Restore") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (preview.serversToAdd.isNotEmpty()) {
+                                    androidx.compose.material3.Text("Servers to add: ${preview.serversToAdd.joinToString(", ")}")
+                                }
+                                if (preview.serversToUpdate.isNotEmpty()) {
+                                    androidx.compose.material3.Text("Servers to update: ${preview.serversToUpdate.joinToString(", ")}")
+                                }
+                                if (preview.changedSettings.isNotEmpty()) {
+                                    androidx.compose.material3.Text("Settings changes:\n• " + preview.changedSettings.joinToString("\n• "))
+                                } else if (preview.serversToAdd.isEmpty() && preview.serversToUpdate.isEmpty()) {
+                                    androidx.compose.material3.Text("Backup matches your current settings.")
+                                }
+                                androidx.compose.material3.Text(
+                                    text = "Note: Device tokens are excluded for security; re-pair restored hosts if needed.",
+                                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    val payload = preview.payload
+                                    pendingBackupDiffPreview = null
+                                    scope.launch {
+                                        shellViewModel.applyEncryptedBackup(payload)
+                                        canUndoBackupRestore = shellViewModel.hasUndoableBackupRestore()
+                                    }
+                                }
+                            ) {
+                                androidx.compose.material3.Text("Restore")
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { pendingBackupDiffPreview = null }) {
+                                androidx.compose.material3.Text("Cancel")
+                            }
+                        },
+                    )
+                }
                 }
             }
         }
@@ -754,19 +1049,21 @@ class MainActivity : ComponentActivity() {
     ) {
         val app = application as HermesApplication
         val st = shellViewModel.uiState.value
-        val sessionId = st.activeSessionId ?: "live"
         val profileName = overrideProfileName ?: st.effectiveVoiceProfileName
         val displayName = overrideDisplayName
             ?: st.effectiveVoiceProfile?.displayName?.ifBlank { profileName }
             ?: "Hermes Voice"
-        app.activeVoiceProfile = profileName
-        app.activeVoiceSessionId = sessionId
+        val isAlreadyActive = app.voiceSessionController.state.value.isActive
+        if (!isAlreadyActive) {
+            app.prepareNewVoiceCall(profileName)
+            shellViewModel.prepareForNewVoiceCall(profileName)
+        }
         app.ensureVoiceRuntimeAttached()
         shellViewModel.dismissVoiceDisconnectedBanner()
         shellViewModel.setDockState(LiveDockState.FULL_VOICE_STAGE)
         val startIntent = Intent(this, HermesVoiceService::class.java).apply {
             action = HermesVoiceService.ACTION_START_VOICE
-            putExtra(HermesVoiceService.EXTRA_SESSION_ID, sessionId)
+            putExtra(HermesVoiceService.EXTRA_SESSION_ID, app.activeVoiceSessionId)
             putExtra(HermesVoiceService.EXTRA_DISPLAY_NAME, displayName)
         }
         ContextCompat.startForegroundService(this, startIntent)

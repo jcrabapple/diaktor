@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -35,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -383,8 +385,9 @@ private fun SubagentCard(
                     }
 
                     if (status == "running" || status == "queued") {
+                        var confirmInterrupt by remember { mutableStateOf(false) }
                         Button(
-                            onClick = onInterrupt,
+                            onClick = { confirmInterrupt = true },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = cs.errorContainer,
                                 contentColor = cs.onErrorContainer,
@@ -397,6 +400,33 @@ private fun SubagentCard(
                             Icon(Icons.Outlined.Stop, contentDescription = null)
                             Spacer(Modifier.size(6.dp))
                             Text("Interrupt Subagent")
+                        }
+                        if (confirmInterrupt) {
+                            AlertDialog(
+                                onDismissRequest = { confirmInterrupt = false },
+                                title = { Text("Interrupt subagent?") },
+                                text = {
+                                    Text(
+                                        "Stop \"${subagent.goal?.ifBlank { null } ?: subagent.subagentId}\" now? Any in-progress work by this subagent will be halted."
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            confirmInterrupt = false
+                                            onInterrupt()
+                                        },
+                                        modifier = Modifier.testTag("confirm_interrupt_subagent_button"),
+                                    ) {
+                                        Text("Interrupt", color = cs.error)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { confirmInterrupt = false }) {
+                                        Text("Cancel")
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -437,8 +467,9 @@ private fun BackgroundProcessCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (process.status == "running") {
+                    var confirmKill by remember { mutableStateOf(false) }
                     Button(
-                        onClick = onKill,
+                        onClick = { confirmKill = true },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = cs.errorContainer,
                             contentColor = cs.onErrorContainer,
@@ -448,6 +479,33 @@ private fun BackgroundProcessCard(
                             .testTag("process_kill_${process.sessionId}"),
                     ) {
                         Text("Kill")
+                    }
+                    if (confirmKill) {
+                        AlertDialog(
+                            onDismissRequest = { confirmKill = false },
+                            title = { Text("Kill background process?") },
+                            text = {
+                                Text(
+                                    "Terminate \"${process.command.ifBlank { process.sessionId }}\"? Unsaved output may be lost."
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        confirmKill = false
+                                        onKill()
+                                    },
+                                    modifier = Modifier.testTag("confirm_kill_process_button"),
+                                ) {
+                                    Text("Kill", color = cs.error)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmKill = false }) {
+                                    Text("Cancel")
+                                }
+                            },
+                        )
                     }
                 }
             }

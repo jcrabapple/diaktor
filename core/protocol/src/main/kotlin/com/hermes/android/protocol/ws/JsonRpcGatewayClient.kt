@@ -55,6 +55,7 @@ import com.hermes.android.protocol.model.SubagentTailResult
 import com.hermes.android.protocol.model.VoiceTranscriptAppendParams
 import com.hermes.android.protocol.model.VoiceTranscriptAppendResult
 import com.hermes.android.protocol.model.WsSubprotocol
+import com.hermes.android.protocol.network.EndpointProbeOutcome
 import com.hermes.android.protocol.network.EndpointProber
 import com.hermes.android.protocol.network.HermesOkHttpFactory
 import com.hermes.android.protocol.security.LanSecurityPolicy
@@ -319,6 +320,8 @@ class JsonRpcGatewayClient(
     @Volatile
     private var processReplayEpoch: String? = null
 
+    private val connectionGenerationCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun registerServerRequestHandler(handler: ServerRequestHandler) {
         serverRequestHandlers.add(handler)
         activeChannel?.addServerRequestHandler(handler)
@@ -383,17 +386,24 @@ class JsonRpcGatewayClient(
                     }
                 } else {
                     _state.value = ConnectionState.ProbingEndpoints
-                    endpointProber.selectReachableEndpoint(
-                        endpoints = endpoints,
-                        allowInsecureLan = allowInsecureLan,
-                        preferLan = preferLan,
-                    )?.endpoint ?: endpoints.firstOrNull { ep ->
-                        runCatching {
-                            LanSecurityPolicy.validate(ep, allowInsecureLan, allowLoopbackCleartext)
-                        }.isSuccess
-                    } ?: run {
-                        _state.value = ConnectionState.Disconnected
-                        return@launch
+                    when (
+                        val probe = endpointProber.probeReachableEndpoint(
+                            endpoints = endpoints,
+                            allowInsecureLan = allowInsecureLan,
+                            preferLan = preferLan,
+                        )
+                    ) {
+                        is EndpointProbeOutcome.Reachable -> probe.result.endpoint
+                        // Never silently fail over past TLS cert errors or HTTP 401/403/5xx; stay on the failing endpoint.
+                        is EndpointProbeOutcome.HardFailure -> probe.endpoint
+                        EndpointProbeOutcome.AllUnreachable -> endpoints.firstOrNull { ep ->
+                            runCatching {
+                                LanSecurityPolicy.validate(ep, allowInsecureLan, allowLoopbackCleartext)
+                            }.isSuccess
+                        } ?: run {
+                            _state.value = ConnectionState.Disconnected
+                            return@launch
+                        }
                     }
                 }
 
@@ -756,6 +766,142 @@ class JsonRpcGatewayClient(
             ProcessKillResult.serializer(),
         )
 
+    suspend fun promptBtw(
+        sessionId: String,
+        text: String,
+        quote: String? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.PromptBtwResult =
+        request(
+            "prompt.btw",
+            com.hermes.android.protocol.model.PromptBtwParams.serializer(),
+            com.hermes.android.protocol.model.PromptBtwParams(
+                sessionId = sessionId,
+                text = text,
+                quote = quote,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.PromptBtwResult.serializer(),
+        )
+
+    suspend fun submitBackgroundPrompt(
+        sessionId: String,
+        text: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.PromptBackgroundResult =
+        request(
+            "prompt.background",
+            com.hermes.android.protocol.model.PromptBackgroundParams.serializer(),
+            com.hermes.android.protocol.model.PromptBackgroundParams(
+                sessionId = sessionId,
+                text = text,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.PromptBackgroundResult.serializer(),
+        )
+
+    suspend fun readSessionControl(
+        sessionId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.SessionControlSnapshot =
+        request(
+            "session.control.read",
+            com.hermes.android.protocol.model.SessionControlReadParams.serializer(),
+            com.hermes.android.protocol.model.SessionControlReadParams(
+                sessionId = sessionId,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.SessionControlSnapshot.serializer(),
+        )
+
+    suspend fun updateSessionControl(
+        sessionId: String,
+        action: String,
+        subgoals: List<String>? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.SessionControlSnapshot =
+        request(
+            "session.control.update",
+            com.hermes.android.protocol.model.SessionControlUpdateParams.serializer(),
+            com.hermes.android.protocol.model.SessionControlUpdateParams(
+                sessionId = sessionId,
+                action = action,
+                subgoals = subgoals,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.SessionControlSnapshot.serializer(),
+        )
+
+    suspend fun listRollbackCheckpoints(
+        sessionId: String,
+        limit: Int = 50,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.RollbackListResult =
+        request(
+            "rollback.list",
+            com.hermes.android.protocol.model.RollbackListParams.serializer(),
+            com.hermes.android.protocol.model.RollbackListParams(
+                sessionId = sessionId,
+                limit = limit,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.RollbackListResult.serializer(),
+        )
+
+    suspend fun getRollbackDiff(
+        sessionId: String,
+        checkpointId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.RollbackDiffResult =
+        request(
+            "rollback.diff",
+            com.hermes.android.protocol.model.RollbackDiffParams.serializer(),
+            com.hermes.android.protocol.model.RollbackDiffParams(
+                sessionId = sessionId,
+                checkpointId = checkpointId,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.RollbackDiffResult.serializer(),
+        )
+
+    suspend fun restoreRollbackCheckpoint(
+        sessionId: String,
+        checkpointId: String,
+        restoreConversation: Boolean = false,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.RollbackRestoreResult =
+        request(
+            "rollback.restore",
+            com.hermes.android.protocol.model.RollbackRestoreParams.serializer(),
+            com.hermes.android.protocol.model.RollbackRestoreParams(
+                sessionId = sessionId,
+                checkpointId = checkpointId,
+                restoreConversation = restoreConversation,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.RollbackRestoreResult.serializer(),
+        )
+
+    suspend fun reactToMessage(
+        sessionId: String,
+        messageId: String,
+        emoji: String,
+        label: String? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.MessageReactResult =
+        request(
+            "message.react",
+            com.hermes.android.protocol.model.MessageReactParams.serializer(),
+            com.hermes.android.protocol.model.MessageReactParams(
+                sessionId = sessionId,
+                messageId = messageId,
+                emoji = emoji,
+                label = label,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.MessageReactResult.serializer(),
+        )
+
     internal fun computeBackoffMs(attempt: Int): Long {
         val cappedShift = min(attempt - 1, 5).coerceAtLeast(0)
         val baseMs = min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * (1L shl cappedShift))
@@ -839,6 +985,7 @@ class JsonRpcGatewayClient(
             return false
         }
 
+        val connectionGeneration = connectionGenerationCounter.incrementAndGet()
         activeSession = wsSession
         val attemptScope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext[Job]))
         val replayStarted = CompletableDeferred<Unit>()
@@ -856,6 +1003,7 @@ class JsonRpcGatewayClient(
                     envelope = envelope,
                     serverId = serverId,
                     endpoint = endpoint,
+                    connectionGeneration = connectionGeneration,
                     onConnectedResetAttempt = onConnectedResetAttempt,
                     onStartReplay = {
                         if (replayStarted.complete(Unit)) {
@@ -923,6 +1071,7 @@ class JsonRpcGatewayClient(
         envelope: RawEventEnvelope,
         serverId: String,
         endpoint: EndpointDescriptor,
+        connectionGeneration: Long,
         onConnectedResetAttempt: () -> Unit,
         onStartReplay: () -> Unit,
     ) {
@@ -945,6 +1094,7 @@ class JsonRpcGatewayClient(
                     endpoint = endpoint,
                     serverId = serverId,
                     replayEpoch = decoded.payload.replayEpoch,
+                    connectionGeneration = connectionGeneration,
                 )
                 _events.emit(decoded)
                 onStartReplay()

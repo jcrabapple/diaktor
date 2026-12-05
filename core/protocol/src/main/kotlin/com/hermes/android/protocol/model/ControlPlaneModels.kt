@@ -529,7 +529,36 @@ data class DecryptedPushPayload(
     val profile: String = "default",
     val title: String = "Hermes Alert",
     val preview: String = "",
-)
+    val source: String? = null,
+    @SerialName("notification_category") val notificationCategory: String? = null,
+    val status: String? = null,
+) {
+    val isCronNotification: Boolean
+        get() = kind.contains("cron", ignoreCase = true) ||
+            source?.startsWith("cron", ignoreCase = true) == true ||
+            notificationCategory?.startsWith("cron", ignoreCase = true) == true ||
+            sessionId.startsWith("cron", ignoreCase = true)
+
+    val isCronFailure: Boolean
+        get() = isCronNotification && (
+            kind.contains("fail", ignoreCase = true) ||
+                kind.contains("error", ignoreCase = true) ||
+                notificationCategory?.contains("fail", ignoreCase = true) == true ||
+                status.equals("error", ignoreCase = true) ||
+                status.equals("failed", ignoreCase = true) ||
+                title.contains("failed", ignoreCase = true) ||
+                preview.contains("error", ignoreCase = true)
+            )
+
+    val isChatTurnEndNotification: Boolean
+        get() = !isCronNotification && (
+            kind.equals("reply", ignoreCase = true) ||
+                kind.equals("message", ignoreCase = true) ||
+                kind.equals("turn_end", ignoreCase = true) ||
+                kind.equals("chat_reply", ignoreCase = true) ||
+                notificationCategory.equals("chat_reply", ignoreCase = true)
+            )
+}
 
 // ── Model Info & Picker Catalog (/api/model/info, /api/model/options) ───────
 

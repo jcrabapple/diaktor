@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -71,6 +72,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,8 +81,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import com.hermes.android.data.repository.ThinkingVerbosity
 import com.hermes.android.data.repository.ToolCallLayout
 import com.hermes.android.data.repository.ToolCallVerbosity
@@ -234,14 +239,20 @@ private fun ControlPlaneTopBar(
             }
         }
         if (searchOpen && onSearchChange != null) {
+            val searchFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(searchOpen) {
+                runCatching { searchFocusRequester.requestFocus() }
+            }
             OutlinedTextField(
                 value = searchQuery.orEmpty(),
                 onValueChange = onSearchChange,
                 singleLine = true,
                 placeholder = { Text("Filter $title…") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .focusRequester(searchFocusRequester)
                     .testTag("${testTagPrefix}_search_input"),
             )
         }
@@ -261,12 +272,20 @@ fun CronJobsScreen(
     onCreateCronJob: ((name: String, schedule: String, prompt: String, deliver: String) -> Unit)? = null,
     onUpdateCronJob: ((jobId: String, name: String, schedule: String, prompt: String, deliver: String) -> Unit)? = null,
     onDeleteCronJob: ((jobId: String) -> Unit)? = null,
+    cronRuns: List<com.hermes.android.ui.state.CronRunEntry> = emptyList(),
+    isLoadingRuns: Boolean = false,
+    onRefreshRuns: (() -> Unit)? = null,
+    onAskAboutCronRun: ((com.hermes.android.ui.state.CronRunEntry) -> Unit)? = null,
+    onContinueCronRun: ((com.hermes.android.ui.state.CronRunEntry) -> Unit)? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var query by remember { mutableStateOf("") }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Jobs, 1 = Runs Inbox
+    var failuresOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedJobFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var editingJob by remember { mutableStateOf<CronJobSummary?>(null) }
     var pendingDeleteJob by remember { mutableStateOf<CronJobSummary?>(null) }
@@ -279,18 +298,225 @@ fun CronJobsScreen(
                 it.prompt.lowercase().contains(q)
         }
     }
+    val unreadRunCount = remember(cronRuns) { cronRuns.count { it.unread } }
+    val distinctRunJobs = remember(cronRuns) { cronRuns.map { it.jobName }.filter { it.isNotBlank() }.distinct() }
+    val filteredRuns = remember(cronRuns, query, failuresOnly, selectedJobFilter) {
+        val q = query.trim().lowercase()
+        cronRuns.filter { run ->
+            val matchesFail = !failuresOnly || run.isError
+            val matchesJob = selectedJobFilter == null || run.jobName.equals(selectedJobFilter, ignoreCase = true)
+            val matchesQuery = q.isEmpty() ||
+                run.jobName.lowercase().contains(q) ||
+                run.title.lowercase().contains(q) ||
+                run.preview.lowercase().contains(q)
+            matchesFail && matchesJob && matchesQuery
+        }
+    }
+    val groupedRuns = remember(filteredRuns) {
+        filteredRuns.groupBy { it.dayBucket }
+    }
 
     Column(modifier = modifier.fillMaxSize().background(cs.background).testTag("cron_screen")) {
         ControlPlaneTopBar(
             title = "Scheduled Jobs",
             searchQuery = query,
             onSearchChange = { query = it },
-            onRefresh = onRefresh,
+            onRefresh = {
+                onRefresh()
+                onRefreshRuns?.invoke()
+            },
             onBack = onBack,
             testTagPrefix = "cron",
         )
         if (!statusBanner.isNullOrBlank()) {
             ControlPlaneStatusBanner(statusBanner)
+        }
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            SegmentedButton(
+                selected = activeTab == 0,
+                onClick = { activeTab = 0 },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .testTag("cron_tab_jobs"),
+            ) {
+                Text("Jobs (${jobs.size})", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = activeTab == 1,
+                onClick = {
+                    activeTab = 1
+                    onRefreshRuns?.invoke()
+                },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .testTag("cron_tab_runs"),
+            ) {
+                val runsLabel = if (unreadRunCount > 0) "Runs Inbox · $unreadRunCount" else "Runs Inbox"
+                Text(runsLabel, maxLines = 1)
+            }
+        }
+        if (activeTab == 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = !failuresOnly && selectedJobFilter == null,
+                    onClick = {
+                        failuresOnly = false
+                        selectedJobFilter = null
+                    },
+                    label = { Text("All (${cronRuns.size})") },
+                )
+                FilterChip(
+                    selected = failuresOnly,
+                    onClick = { failuresOnly = !failuresOnly },
+                    label = { Text("Failures (${cronRuns.count { it.isError }})") },
+                    modifier = Modifier.testTag("cron_runs_filter_failures"),
+                )
+                for (jobName in distinctRunJobs) {
+                    FilterChip(
+                        selected = selectedJobFilter == jobName,
+                        onClick = {
+                            selectedJobFilter = if (selectedJobFilter == jobName) null else jobName
+                        },
+                        label = { Text(jobName, maxLines = 1) },
+                    )
+                }
+            }
+            if (isLoadingRuns && cronRuns.isEmpty()) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (filteredRuns.isEmpty()) {
+                EmptySurfaceNote(
+                    if (isLoadingRuns) "Loading cron run history…"
+                    else if (failuresOnly) "No failed cron runs found."
+                    else "No cron runs recorded yet."
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("cron_runs_list"),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    groupedRuns.forEach { (dayLabel, dayRuns) ->
+                        item(key = "day_hdr_$dayLabel") {
+                            Text(
+                                text = dayLabel.uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                            )
+                        }
+                        items(dayRuns, key = { it.sessionId }) { run ->
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        run.isError -> cs.error.copy(alpha = 0.55f)
+                                        run.unread -> hermesColors.warn.copy(alpha = 0.5f)
+                                        else -> cs.outlineVariant
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cron_run_row_${run.sessionId}"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (run.unread) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(hermesColors.warn),
+                                            )
+                                        }
+                                        Text(
+                                            text = run.title.ifBlank { run.jobName },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            color = (if (run.isError) cs.error else hermesColors.ok).copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text(
+                                                text = if (run.isError) "Failed" else "Done",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (run.isError) cs.error else hermesColors.ok,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                    if (run.preview.isNotBlank()) {
+                                        Text(
+                                            text = run.preview,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (onAskAboutCronRun != null) {
+                                            OutlinedButton(
+                                                onClick = { onAskAboutCronRun(run) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 42.dp)
+                                                    .testTag("cron_run_ask_${run.sessionId}"),
+                                            ) {
+                                                Text("Ask about this")
+                                            }
+                                        }
+                                        if (onContinueCronRun != null) {
+                                            Button(
+                                                onClick = { onContinueCronRun(run) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 42.dp)
+                                                    .testTag("cron_run_continue_${run.sessionId}"),
+                                            ) {
+                                                Text("Continue its chat")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return
         }
         if (onCreateCronJob != null) {
             Row(
@@ -1736,6 +1962,16 @@ fun SearchableSettingsScreen(
     onSelectThemeSource: (ThemeSource) -> Unit,
     onSelectThemePolarity: (ThemePolarity) -> Unit,
     onSelectPreviewSkin: (SkinPayload) -> Unit,
+    pureBlackOled: Boolean = false,
+    flatNoGlow: Boolean = false,
+    onTogglePureBlackOled: (Boolean) -> Unit = {},
+    onToggleFlatNoGlow: (Boolean) -> Unit = {},
+    hideComposerMic: Boolean = false,
+    onToggleHideComposerMic: (Boolean) -> Unit = {},
+    notifyChatTurnEnd: Boolean = true,
+    cronNotificationMode: com.hermes.android.data.repository.CronNotificationMode = com.hermes.android.data.repository.CronNotificationMode.OFF,
+    onToggleNotifyChatTurnEnd: (Boolean) -> Unit = {},
+    onSelectCronNotificationMode: (com.hermes.android.data.repository.CronNotificationMode) -> Unit = {},
     onRegisterPushEndpoint: (String) -> Unit,
     onRequestUnifiedPushDistributor: () -> Unit,
     onOpenDestination: (WorkspaceDestination) -> Unit,
@@ -1744,9 +1980,11 @@ fun SearchableSettingsScreen(
     thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
     toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
     toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    toolCallsExpandedByDefault: Boolean = false,
     onSelectThinkingVerbosity: (ThinkingVerbosity) -> Unit = {},
     onSelectToolCallVerbosity: (ToolCallVerbosity) -> Unit = {},
     onSelectToolCallLayout: (ToolCallLayout) -> Unit = {},
+    onSelectToolCallsExpandedByDefault: (Boolean) -> Unit = {},
     connectionDiagnostics: ConnectionDiagnosticsState = ConnectionDiagnosticsState(),
     onRunConnectionDiagnostics: () -> Unit = {},
     serverName: String = "Hermes",
@@ -1766,6 +2004,14 @@ fun SearchableSettingsScreen(
     smartRepliesStatusNote: String? = null,
     onToggleSmartReplies: (Boolean) -> Unit = {},
     onInstallSmartRepliesPlugin: (() -> Unit)? = null,
+    transportAuthSummary: com.hermes.android.ui.state.ServerTransportAuthSummary = com.hermes.android.ui.state.ServerTransportAuthSummary(),
+    onSaveCloudflareAccess: ((clientId: String, clientSecret: String) -> Unit)? = null,
+    onImportClientCert: (() -> Unit)? = null,
+    onClearTransportAuth: (() -> Unit)? = null,
+    onExportEncryptedBackup: ((passphrase: String) -> Unit)? = null,
+    onImportEncryptedBackup: (() -> Unit)? = null,
+    canUndoBackupRestore: Boolean = false,
+    onUndoBackupRestore: (() -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -1785,31 +2031,57 @@ fun SearchableSettingsScreen(
 
     val searching = q.isNotEmpty()
     val showIndex = !searching && selectedCategory == null
+    val queryTerms = remember(q) { q.split(Regex("\\s+")).filter { it.isNotEmpty() } }
+    fun matchesKeywords(keywords: List<String>): Boolean =
+        searching && queryTerms.isNotEmpty() && queryTerms.all { term -> keywords.any { kw -> kw.contains(term) } }
 
-    val showChatDisplay = selectedCategory == SettingsCategory.CHAT || (searching && listOf(
-        "chat", "thinking", "reasoning", "tool", "tools", "verbose", "verbosity",
-        "collapse", "collapsed", "lines", "individual", "markdown", "display",
-        "smart", "start", "instruction", "reply", "replies", "suggest", "suggested", "next", "prompt",
-    ).any { it.contains(q) || q.contains(it) })
-    val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || (searching && listOf(
-        "theme", "skin", "dark", "light", "wallpaper", "color", "appearance",
-        "tokyo", "catppuccin", "nord", "dracula", "gruvbox",
-    ).any { it.contains(q) || q.contains(it) })
-    val showPush = selectedCategory == SettingsCategory.NOTIFICATIONS || (searching && listOf(
-        "push", "unifiedpush", "fcm", "notification", "alert", "encrypt", "e2ee", "reply", "shade",
-    ).any { it.contains(q) || q.contains(it) })
-    val showHost = selectedCategory == SettingsCategory.CONNECTION || (searching && listOf(
-        "pair", "host", "server", "qr", "tailscale", "lan", "check", "connection", "diagnostics", "websocket",
-    ).any { it.contains(q) || q.contains(it) })
-    val showVoice = selectedCategory == SettingsCategory.VOICE || (searching && listOf(
-        "voice", "gemini", "live", "stt", "tts", "mic", "wizard", "call",
-    ).any { it.contains(q) || q.contains(it) })
-    val showSecurity = selectedCategory == SettingsCategory.SECURITY || (searching && listOf(
-        "security", "lock", "biometric", "fingerprint", "pin", "privacy", "secure", "timeout", "profile",
-    ).any { it.contains(q) || q.contains(it) })
-    val showAbout = selectedCategory == SettingsCategory.ABOUT || (searching && listOf(
-        "about", "version", "diaktor", "keystore",
-    ).any { it.contains(q) || q.contains(it) })
+    val showChatDisplay = selectedCategory == SettingsCategory.CHAT || matchesKeywords(
+        listOf(
+            "chat", "thinking", "reasoning", "tool", "tools", "verbose", "verbosity",
+            "collapse", "collapsed", "expand", "expanded", "lines", "individual", "markdown", "display",
+            "smart", "start", "instruction", "reply", "replies", "suggest", "suggested", "next", "prompt",
+        )
+    )
+    val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || matchesKeywords(
+        listOf(
+            "theme", "skin", "dark", "light", "wallpaper", "color", "appearance",
+            "tokyo", "catppuccin", "nord", "dracula", "gruvbox", "oled", "amoled", "black", "flat", "glow",
+        )
+    )
+    val showNotificationCategories = selectedCategory == SettingsCategory.NOTIFICATIONS || matchesKeywords(
+        listOf(
+            "notification", "notifications", "alert", "reply", "replies", "shade",
+            "quiet", "mute", "scheduled", "category", "categories", "channel",
+        )
+    )
+    val showEncryptedPush = selectedCategory == SettingsCategory.NOTIFICATIONS || matchesKeywords(
+        listOf(
+            "push", "unifiedpush", "fcm", "notification", "notifications", "alert", "encrypt", "e2ee", "endpoint",
+        )
+    )
+    val showPush = showNotificationCategories || showEncryptedPush
+    val showHost = selectedCategory == SettingsCategory.CONNECTION || matchesKeywords(
+        listOf(
+            "pair", "host", "server", "qr", "tailscale", "lan", "check", "connection", "diagnostics", "websocket",
+            "mtls", "certificate", "cert", "p12", "pfx", "cloudflare", "access", "header",
+        )
+    )
+    val showVoice = selectedCategory == SettingsCategory.VOICE || matchesKeywords(
+        listOf(
+            "voice", "gemini", "live", "stt", "tts", "mic", "wizard", "call", "dictation", "composer", "hide",
+        )
+    )
+    val showSecurity = selectedCategory == SettingsCategory.SECURITY || matchesKeywords(
+        listOf(
+            "security", "lock", "biometric", "fingerprint", "pin", "privacy", "secure", "timeout", "profile",
+            "backup", "restore", "export", "import", "encrypted", "passphrase",
+        )
+    )
+    val showAbout = selectedCategory == SettingsCategory.ABOUT || matchesKeywords(
+        listOf(
+            "about", "version", "diaktor", "keystore",
+        )
+    )
 
     val matchingControlSurfaces = remember(q) {
         WorkspaceDestination.entries.filter { dest ->
@@ -1818,16 +2090,23 @@ fun SearchableSettingsScreen(
             )
         }
     }
+    val hasSearchMatches = !searching ||
+        showChatDisplay || showAppearance || showPush || showHost || showVoice || showSecurity || showAbout ||
+        matchingControlSurfaces.isNotEmpty()
 
     val polarityLabel = when (themePolarity) {
         ThemePolarity.SYSTEM -> "Auto"
         ThemePolarity.DARK -> "Dark"
         ThemePolarity.LIGHT -> "Light"
     }
-    val appearanceSummary = if (themeSource == ThemeSource.SYSTEM_WALLPAPER) {
-        "System Wallpaper · $polarityLabel"
-    } else {
-        "${BuiltinSkins.displayLabel(activeSkin.name)} · $polarityLabel"
+    val appearanceSummary = buildString {
+        if (themeSource == ThemeSource.SYSTEM_WALLPAPER) {
+            append("System Wallpaper · $polarityLabel")
+        } else {
+            append("${BuiltinSkins.displayLabel(activeSkin.name)} · $polarityLabel")
+        }
+        if (pureBlackOled) append(" · OLED")
+        if (flatNoGlow) append(" · Flat")
     }
     val chatSummary = "${thinkingVerbosity.label} thinking · ${toolCallVerbosity.label} tools"
     val connectionSummary = "${if (isOnline) "Connected" else "Offline"} · ${serverName.ifBlank { "Hermes" }}"
@@ -1843,10 +2122,9 @@ fun SearchableSettingsScreen(
         append(" · ")
         append(if (!lockedProfileName.isNullOrBlank()) "Locked: $lockedProfileName" else "Profile unlocked")
     }
-    val pushSummary = if (pushEndpoint.isNotBlank()) {
-        "${FlavorPushTransport.DISPLAY_NAME} · Configured"
-    } else {
-        "${FlavorPushTransport.DISPLAY_NAME} · Not configured"
+    val pushSummary = buildString {
+        append(if (notifyChatTurnEnd) "Chat replies On" else "Chat replies Off")
+        append(" · Cron: ${cronNotificationMode.label}")
     }
     val aboutSummary = "v${BuildConfig.VERSION_NAME} · Native Hermes Client"
 
@@ -1887,7 +2165,15 @@ fun SearchableSettingsScreen(
                 onValueChange = { searchQuery = it },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = cs.onSurfaceVariant) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search", tint = cs.onSurfaceVariant)
+                        }
+                    }
+                } else null,
                 placeholder = { Text("Search settings, push, skins, cron, MCP…") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -1898,7 +2184,11 @@ fun SearchableSettingsScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .testTag("settings_list"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (showIndex) {
@@ -1979,6 +2269,43 @@ fun SearchableSettingsScreen(
                                         modifier = Modifier.padding(start = 68.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            if (searching && !hasSearchMatches) {
+                item(key = "settings_search_empty") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_search_empty"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "No settings match \"${searchQuery.trim()}\"",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "Try searching for theme, voice, push, smart start, or cron.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            OutlinedButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Clear search")
                             }
                         }
                     }
@@ -2092,12 +2419,67 @@ fun SearchableSettingsScreen(
                                         }
                                     }
                                 }
+
+                                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
+
+                                // Default Tool Call State (Collapsed vs Expanded)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "Tool Calls by Default",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = if (toolCallsExpandedByDefault) {
+                                            "Start with tool calls expanded in the chat timeline"
+                                        } else {
+                                            "Start with tool calls collapsed; tap to expand"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                    val defaultStates = listOf(false to "Collapsed", true to "Expanded")
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        defaultStates.forEachIndexed { idx, (isExpanded, label) ->
+                                            SegmentedButton(
+                                                selected = toolCallsExpandedByDefault == isExpanded,
+                                                onClick = { onSelectToolCallsExpandedByDefault(isExpanded) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, defaultStates.size),
+                                                modifier = Modifier
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag(
+                                                        if (isExpanded) {
+                                                            "settings_tool_default_expanded"
+                                                        } else {
+                                                            "settings_tool_default_collapsed"
+                                                        }
+                                                    ),
+                                            ) {
+                                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 item(key = "smart_start_settings") {
-                    var instructionDraft by remember(smartStartInstruction) { mutableStateOf(smartStartInstruction) }
+                    var instructionDraft by rememberSaveable { mutableStateOf(smartStartInstruction) }
+                    var lastPersistedInstruction by remember { mutableStateOf(smartStartInstruction) }
+                    LaunchedEffect(smartStartInstruction) {
+                        if (smartStartInstruction != lastPersistedInstruction) {
+                            lastPersistedInstruction = smartStartInstruction
+                            instructionDraft = smartStartInstruction
+                        }
+                    }
+                    LaunchedEffect(instructionDraft) {
+                        if (instructionDraft != lastPersistedInstruction) {
+                            kotlinx.coroutines.delay(350L)
+                            lastPersistedInstruction = instructionDraft
+                            onChangeSmartStartInstruction(instructionDraft)
+                        }
+                    }
                     Surface(
                         color = cs.surfaceContainer,
                         shape = MaterialTheme.shapes.medium,
@@ -2146,7 +2528,6 @@ fun SearchableSettingsScreen(
                                     value = instructionDraft,
                                     onValueChange = { next ->
                                         instructionDraft = next
-                                        onChangeSmartStartInstruction(next)
                                     },
                                     minLines = 2,
                                     maxLines = 6,
@@ -2161,16 +2542,19 @@ fun SearchableSettingsScreen(
                                     "Direct & brief" to "Be direct, skip preamble, and lead with the answer.",
                                     "Bullets & action" to "Prefer short bullet points and clear next steps.",
                                 )
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     presets.forEach { (label, prompt) ->
                                         FilterChip(
                                             selected = instructionDraft.trim() == prompt,
                                             onClick = {
                                                 instructionDraft = prompt
+                                                lastPersistedInstruction = prompt
                                                 onChangeSmartStartInstruction(prompt)
                                             },
                                             label = { Text(label) },
@@ -2386,11 +2770,154 @@ fun SearchableSettingsScreen(
                                 }
                             }
                         }
+
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "Pure-Black OLED Backdrop",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = cs.onSurface,
+                                        )
+                                        Text(
+                                            text = "Use a true #000000 canvas in Dark mode for OLED screens.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = pureBlackOled,
+                                        onCheckedChange = onTogglePureBlackOled,
+                                        modifier = Modifier.testTag("settings_pure_black_oled_toggle"),
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "Flat / No-Glow Surfaces",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = cs.onSurface,
+                                        )
+                                        Text(
+                                            text = "Turn off luminous ring glow and halo bloom for a flatter aesthetic.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = flatNoGlow,
+                                        onCheckedChange = onToggleFlatNoGlow,
+                                        modifier = Modifier.testTag("settings_flat_no_glow_toggle"),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            if (showPush) {
+            if (showNotificationCategories) {
+                item(key = "notification_categories") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_notification_categories_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "NOTIFICATION CATEGORIES",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Live Chat Replies",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Notify when a live chat finishes replying in the background (never triggered by cron jobs).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = notifyChatTurnEnd,
+                                    onCheckedChange = onToggleNotifyChatTurnEnd,
+                                    modifier = Modifier.testTag("settings_notify_chat_replies_toggle"),
+                                )
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Scheduled Cron Runs",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = cronNotificationMode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    val modes = com.hermes.android.data.repository.CronNotificationMode.entries
+                                    modes.forEachIndexed { idx, mode ->
+                                        SegmentedButton(
+                                            selected = cronNotificationMode == mode,
+                                            onClick = { onSelectCronNotificationMode(mode) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                                            modifier = Modifier
+                                                .heightIn(min = 44.dp)
+                                                .testTag("settings_cron_notify_${mode.name}"),
+                                        ) {
+                                            Text(mode.label, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 item(key = "notification_shade_privacy") {
                     Surface(
                         color = cs.surfaceContainer,
@@ -2421,6 +2948,8 @@ fun SearchableSettingsScreen(
                         }
                     }
                 }
+            }
+            if (showEncryptedPush) {
                 item(key = "encrypted_push") {
                     Surface(
                         color = cs.surfaceContainer,
@@ -2521,6 +3050,138 @@ fun SearchableSettingsScreen(
                         }
                     }
                 }
+                item(key = "transport_auth_mtls_cf") {
+                    var cfDialogOpen by remember { mutableStateOf(false) }
+                    var cfClientIdDraft by remember { mutableStateOf("") }
+                    var cfClientSecretDraft by remember { mutableStateOf("") }
+
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_transport_auth_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "MTLS & CLOUDFLARE ACCESS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Attach per-server PKCS#12 (.p12/.pfx) client certificates or Cloudflare Access service tokens to REST calls and /api/ws upgrades.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Cloudflare Access: " + if (transportAuthSummary.hasCloudflareAccess) {
+                                    "Configured (${transportAuthSummary.cfClientIdPreview.ifBlank { "active" }})"
+                                } else {
+                                    "Not configured"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (transportAuthSummary.hasCloudflareAccess) cs.primary else cs.onSurface,
+                            )
+                            Text(
+                                text = "Client Certificate (mTLS): " + if (transportAuthSummary.hasClientCert) {
+                                    transportAuthSummary.clientCertLabel.ifBlank { "Imported" }
+                                } else {
+                                    "Not configured"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (transportAuthSummary.hasClientCert) cs.primary else cs.onSurface,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (onSaveCloudflareAccess != null) {
+                                    OutlinedButton(
+                                        onClick = { cfDialogOpen = true },
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .testTag("settings_cf_access_button"),
+                                    ) {
+                                        Text("Cloudflare Access")
+                                    }
+                                }
+                                if (onImportClientCert != null) {
+                                    OutlinedButton(
+                                        onClick = onImportClientCert,
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .testTag("settings_mtls_import_button"),
+                                    ) {
+                                        Text("Import .p12 Cert")
+                                    }
+                                }
+                                if ((transportAuthSummary.hasCloudflareAccess || transportAuthSummary.hasClientCert) &&
+                                    onClearTransportAuth != null
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onClearTransportAuth,
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                    ) {
+                                        Text("Clear", color = cs.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (cfDialogOpen && onSaveCloudflareAccess != null) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { cfDialogOpen = false },
+                            title = { Text("Cloudflare Access Service Token") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Applied as CF-Access-Client-Id and CF-Access-Client-Secret on REST and /api/ws for $serverName.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    OutlinedTextField(
+                                        value = cfClientIdDraft,
+                                        onValueChange = { cfClientIdDraft = it },
+                                        singleLine = true,
+                                        label = { Text("CF-Access-Client-Id") },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = cfClientSecretDraft,
+                                        onValueChange = { cfClientSecretDraft = it },
+                                        singleLine = true,
+                                        label = { Text("CF-Access-Client-Secret") },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        onSaveCloudflareAccess(cfClientIdDraft.trim(), cfClientSecretDraft.trim())
+                                        cfClientSecretDraft = ""
+                                        cfDialogOpen = false
+                                    },
+                                    enabled = cfClientIdDraft.isNotBlank() && cfClientSecretDraft.isNotBlank(),
+                                ) {
+                                    Text("Save")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(onClick = { cfDialogOpen = false }) {
+                                    Text("Cancel")
+                                }
+                            },
+                        )
+                    }
+                }
             }
 
             if (showVoice) {
@@ -2562,6 +3223,33 @@ fun SearchableSettingsScreen(
                                 ) {
                                     Text("Open Voice Setup Wizard")
                                 }
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Hide composer mic button",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Frees horizontal room for the model & thinking pill on narrow screens.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = hideComposerMic,
+                                    onCheckedChange = onToggleHideComposerMic,
+                                    modifier = Modifier.testTag("settings_hide_composer_mic_toggle"),
+                                )
                             }
                         }
                     }
@@ -2701,10 +3389,12 @@ fun SearchableSettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 FilterChip(
                                     selected = lockedProfileName.isNullOrBlank(),
@@ -2723,6 +3413,134 @@ fun SearchableSettingsScreen(
                                 }
                             }
                         }
+                    }
+                }
+                item(key = "encrypted_backup_restore") {
+                    var exportDialogOpen by remember { mutableStateOf(false) }
+                    var exportPassphrase by remember { mutableStateOf("") }
+                    var exportConfirm by remember { mutableStateOf("") }
+
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_encrypted_backup_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "ENCRYPTED BACKUP & RESTORE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Export or restore server URLs, SPKI pins, and client preferences protected with a passphrase (PBKDF2 + AES-256-GCM). Bearer tokens and private keys are always excluded.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (onExportEncryptedBackup != null) {
+                                    Button(
+                                        onClick = { exportDialogOpen = true },
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .testTag("settings_backup_export_button"),
+                                    ) {
+                                        Text("Export Backup")
+                                    }
+                                }
+                                if (onImportEncryptedBackup != null) {
+                                    OutlinedButton(
+                                        onClick = onImportEncryptedBackup,
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .testTag("settings_backup_import_button"),
+                                    ) {
+                                        Text("Import Backup")
+                                    }
+                                }
+                                if (canUndoBackupRestore && onUndoBackupRestore != null) {
+                                    OutlinedButton(
+                                        onClick = onUndoBackupRestore,
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .testTag("settings_backup_undo_button"),
+                                    ) {
+                                        Text("Undo Restore")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (exportDialogOpen && onExportEncryptedBackup != null) {
+                        val validPass = exportPassphrase.length >= 6 && exportPassphrase == exportConfirm
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = {
+                                exportDialogOpen = false
+                                exportPassphrase = ""
+                                exportConfirm = ""
+                            },
+                            title = { Text("Encrypt Backup") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Choose a passphrase (at least 6 characters). You will need it to restore this backup.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    OutlinedTextField(
+                                        value = exportPassphrase,
+                                        onValueChange = { exportPassphrase = it },
+                                        singleLine = true,
+                                        label = { Text("Passphrase") },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = exportConfirm,
+                                        onValueChange = { exportConfirm = it },
+                                        singleLine = true,
+                                        label = { Text("Confirm Passphrase") },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        val pass = exportPassphrase
+                                        exportPassphrase = ""
+                                        exportConfirm = ""
+                                        exportDialogOpen = false
+                                        onExportEncryptedBackup(pass)
+                                    },
+                                    enabled = validPass,
+                                ) {
+                                    Text("Choose File & Export")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        exportDialogOpen = false
+                                        exportPassphrase = ""
+                                        exportConfirm = ""
+                                    }
+                                ) {
+                                    Text("Cancel")
+                                }
+                            },
+                        )
                     }
                 }
             }

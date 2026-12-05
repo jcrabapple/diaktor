@@ -266,6 +266,22 @@ sealed interface GatewayEvent {
     data class TerminalOutput(override val meta: EventMeta, val payload: TerminalOutputPayload) : GatewayEvent
     data class TerminalClose(override val meta: EventMeta, val payload: TerminalClosePayload) : GatewayEvent
 
+    data class BackgroundTaskEvent(
+        override val meta: EventMeta,
+        val eventType: String,
+        val payload: BackgroundTaskEventPayload,
+    ) : GatewayEvent
+
+    data class SessionControlUpdated(
+        override val meta: EventMeta,
+        val payload: SessionControlSnapshot,
+    ) : GatewayEvent
+
+    data class MessageReaction(
+        override val meta: EventMeta,
+        val payload: MessageReactionEventPayload,
+    ) : GatewayEvent
+
     data class Unknown(
         override val meta: EventMeta,
         val rawType: String,
@@ -398,6 +414,23 @@ object GatewayEventDecoder {
                 "terminal.close" -> GatewayEvent.TerminalClose(
                     meta,
                     HermesJson.decodeFromJsonElement(TerminalClosePayload.serializer(), p),
+                )
+                "background.start",
+                "background.complete",
+                "background.failed" -> GatewayEvent.BackgroundTaskEvent(
+                    meta,
+                    t,
+                    HermesJson.decodeFromJsonElement(BackgroundTaskEventPayload.serializer(), p),
+                )
+                "session.control",
+                "session.control.updated" -> GatewayEvent.SessionControlUpdated(
+                    meta,
+                    HermesJson.decodeFromJsonElement(SessionControlSnapshot.serializer(), p),
+                )
+                "message.reaction",
+                "message.react" -> GatewayEvent.MessageReaction(
+                    meta,
+                    HermesJson.decodeFromJsonElement(MessageReactionEventPayload.serializer(), p),
                 )
                 else -> GatewayEvent.Unknown(meta = meta, rawType = t, rawPayload = p)
             }

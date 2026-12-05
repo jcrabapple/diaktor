@@ -23,12 +23,15 @@ private val DefaultDarkBundle = SkinToColorScheme.convert(BuiltinSkins.tokyoNigh
 val LocalHermesColors = staticCompositionLocalOf { DefaultDarkBundle.extendedColors }
 val LocalHermesBranding = staticCompositionLocalOf { DefaultDarkBundle.branding }
 val LocalReducedMotion = staticCompositionLocalOf { false }
+val LocalFlatNoGlow = staticCompositionLocalOf { false }
 
 @Composable
 fun HermesTheme(
     skin: SkinPayload = BuiltinSkins.tokyoNight,
     themeSource: ThemeSource = ThemeSource.SYNC_WITH_SERVER,
     polarity: ThemePolarity = ThemePolarity.SYSTEM,
+    pureBlackOled: Boolean = false,
+    flatNoGlow: Boolean = false,
     forceDarkStatusBarIcons: Boolean = false,
     reducedMotionOverride: Boolean? = null,
     content: @Composable () -> Unit,
@@ -41,8 +44,8 @@ fun HermesTheme(
     }
 
     val context = LocalContext.current
-    val bundle = remember(skin, themeSource, darkTheme, context) {
-        if (themeSource == ThemeSource.SYSTEM_WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val bundle = remember(skin, themeSource, darkTheme, pureBlackOled, context) {
+        val raw = if (themeSource == ThemeSource.SYSTEM_WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val dynamicScheme = if (darkTheme) {
                 dynamicDarkColorScheme(context)
             } else {
@@ -58,6 +61,7 @@ fun HermesTheme(
         } else {
             SkinToColorScheme.convert(skin, darkTheme)
         }
+        if (pureBlackOled && darkTheme) SkinToColorScheme.applyPureBlackOled(raw) else raw
     }
 
     val reducedMotion = reducedMotionOverride ?: remember(context) {
@@ -83,6 +87,7 @@ fun HermesTheme(
         LocalHermesColors provides bundle.extendedColors,
         LocalHermesBranding provides bundle.branding,
         LocalReducedMotion provides reducedMotion,
+        LocalFlatNoGlow provides flatNoGlow,
     ) {
         MaterialTheme(
             colorScheme = bundle.colorScheme,
