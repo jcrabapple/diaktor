@@ -114,6 +114,16 @@ import com.hermes.android.ui.theme.BuiltinSkins
 import com.hermes.android.ui.theme.LocalHermesColors
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
+import com.hermes.android.ui.theme.UiDesignStyle
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.ExpressiveCardGroup
+import com.hermes.android.ui.components.ExpressiveGroupItemSurface
+import com.hermes.android.ui.components.ExpressiveNavigationRow
+import com.hermes.android.ui.components.ExpressiveSegmentedPillRow
+import com.hermes.android.ui.components.ExpressiveSwitch
+import com.hermes.android.ui.components.ExpressiveToggleRow
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
+import com.hermes.android.ui.components.ThemeSwatchCard
 import java.util.Locale
 
 data class KanbanUiState(
@@ -168,7 +178,7 @@ data class ControlPlaneUiState(
 )
 
 @Composable
-private fun ControlPlaneTopBar(
+internal fun ControlPlaneTopBar(
     title: String,
     searchQuery: String? = null,
     onSearchChange: ((String) -> Unit)? = null,
@@ -1838,6 +1848,7 @@ fun AnalyticsScreen(
     onSelectDays: (Int) -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    accountUsage: com.hermes.android.protocol.model.SessionAccountUsage? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1895,6 +1906,89 @@ fun AnalyticsScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+
+            accountUsage?.takeIf { u ->
+                u.lines.isNotEmpty() || u.nousLines.isNotEmpty() || u.nousUsage != null
+            }?.let { usage ->
+                item(key = "provider_quota_card") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("analytics_quota_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "PROVIDER QUOTA & PLAN",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                            )
+                            val nous = usage.nousUsage
+                            if (nous != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = nous.planName.orEmpty().ifBlank { "Nous Plan" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    nous.renewsDisplay?.takeIf { it.isNotBlank() }?.let { renews ->
+                                        Text(renews, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                    }
+                                }
+                                nous.planBar?.let { bar ->
+                                    val usedPct = if (bar.totalUsd > 0.0) (bar.spentUsd / bar.totalUsd) * 100.0 else 0.0
+                                    LinearProgressIndicator(
+                                        progress = { (usedPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                                    )
+                                    Text(
+                                        text = String.format(
+                                            Locale.US,
+                                            "Plan: %.0f%% used · $%.2f / $%.2f",
+                                            usedPct,
+                                            bar.spentUsd,
+                                            bar.totalUsd,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                nous.topupBar?.let { topup ->
+                                    val topupPct = if (topup.totalUsd > 0.0) (topup.spentUsd / topup.totalUsd) * 100.0 else 0.0
+                                    LinearProgressIndicator(
+                                        progress = { (topupPct / 100.0).toFloat().coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                                    )
+                                    Text(
+                                        text = String.format(
+                                            Locale.US,
+                                            "Top-up: $%.2f remaining",
+                                            topup.remainingUsd,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            (usage.lines + usage.nousLines).forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurface,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1964,8 +2058,12 @@ fun SearchableSettingsScreen(
     onSelectPreviewSkin: (SkinPayload) -> Unit,
     pureBlackOled: Boolean = false,
     flatNoGlow: Boolean = false,
+    uiDesignStyle: UiDesignStyle = UiDesignStyle.AUTO,
+    hapticsEnabled: Boolean = true,
     onTogglePureBlackOled: (Boolean) -> Unit = {},
     onToggleFlatNoGlow: (Boolean) -> Unit = {},
+    onSelectUiDesignStyle: (UiDesignStyle) -> Unit = {},
+    onToggleHapticsEnabled: (Boolean) -> Unit = {},
     hideComposerMic: Boolean = false,
     onToggleHideComposerMic: (Boolean) -> Unit = {},
     notifyChatTurnEnd: Boolean = true,
@@ -2046,6 +2144,8 @@ fun SearchableSettingsScreen(
         listOf(
             "theme", "skin", "dark", "light", "wallpaper", "color", "appearance",
             "tokyo", "catppuccin", "nord", "dracula", "gruvbox", "oled", "amoled", "black", "flat", "glow",
+            "contrast", "high", "obsidian", "cobalt", "amber", "emerald", "hc",
+            "style", "expressive", "one", "ui", "samsung", "haptic", "haptics", "vibration",
         )
     )
     val showNotificationCategories = selectedCategory == SettingsCategory.NOTIFICATIONS || matchesKeywords(
@@ -2107,6 +2207,7 @@ fun SearchableSettingsScreen(
         }
         if (pureBlackOled) append(" · OLED")
         if (flatNoGlow) append(" · Flat")
+        append(" · ${uiDesignStyle.resolve().label}")
     }
     val chatSummary = "${thinkingVerbosity.label} thinking · ${toolCallVerbosity.label} tools"
     val connectionSummary = "${if (isOnline) "Connected" else "Offline"} · ${serverName.ifBlank { "Hermes" }}"
@@ -2173,6 +2274,7 @@ fun SearchableSettingsScreen(
                     }
                 } else null,
                 placeholder = { Text("Search settings, push, skins, cron, MCP…") },
+                shape = RoundedCornerShape(28.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2202,74 +2304,17 @@ fun SearchableSettingsScreen(
                         Triple(SettingsCategory.NOTIFICATIONS, Icons.Outlined.Notifications, pushSummary),
                         Triple(SettingsCategory.ABOUT, Icons.Outlined.Info, aboutSummary),
                     )
-                    Surface(
-                        color = cs.surfaceContainer,
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_segmented_index"),
+                    ExpressiveCardGroup(
+                        modifier = Modifier.testTag("settings_segmented_index"),
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            rows.forEachIndexed { idx, (category, icon, summary) ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 64.dp)
-                                        .clickable { selectedCategory = category }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        .testTag("settings_category_${category.name}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(cs.primary.copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = null,
-                                            tint = cs.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = category.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = cs.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = summary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Outlined.ChevronRight,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                if (idx < rows.lastIndex) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = cs.outlineVariant,
-                                        modifier = Modifier.padding(start = 68.dp),
-                                    )
-                                }
-                            }
+                        rows.forEach { (category, icon, summary) ->
+                            ExpressiveNavigationRow(
+                                icon = icon,
+                                title = category.title,
+                                subtitle = summary,
+                                onClick = { selectedCategory = category },
+                                modifier = Modifier.testTag("settings_category_${category.name}"),
+                            )
                         }
                     }
                 }
@@ -2517,7 +2562,7 @@ fun SearchableSettingsScreen(
                                         color = cs.onSurfaceVariant,
                                     )
                                 }
-                                Switch(
+                                ExpressiveSwitch(
                                     checked = smartStartEnabled,
                                     onCheckedChange = onToggleSmartStart,
                                     modifier = Modifier.testTag("settings_smart_start_toggle"),
@@ -2604,7 +2649,7 @@ fun SearchableSettingsScreen(
                                         color = cs.onSurfaceVariant,
                                     )
                                 }
-                                Switch(
+                                ExpressiveSwitch(
                                     checked = smartRepliesEnabled,
                                     onCheckedChange = onToggleSmartReplies,
                                     modifier = Modifier.testTag("settings_smart_replies_toggle"),
@@ -2655,264 +2700,160 @@ fun SearchableSettingsScreen(
             if (showAppearance) {
                 item(key = "appearance") {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.testTag("settings_appearance_section"),
                     ) {
                         Text("APPEARANCE & SKIN", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            SegmentedButton(
-                                selected = themeSource == ThemeSource.SYNC_WITH_SERVER,
-                                onClick = { onSelectThemeSource(ThemeSource.SYNC_WITH_SERVER) },
-                                shape = SegmentedButtonDefaults.itemShape(0, 2),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Hermes Skin") }
-                            SegmentedButton(
-                                selected = themeSource == ThemeSource.SYSTEM_WALLPAPER,
-                                onClick = { onSelectThemeSource(ThemeSource.SYSTEM_WALLPAPER) },
-                                shape = SegmentedButtonDefaults.itemShape(1, 2),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("System Wallpaper") }
-                        }
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            val polarities = listOf(
-                                ThemePolarity.SYSTEM to "Auto",
-                                ThemePolarity.DARK to "Dark",
-                                ThemePolarity.LIGHT to "Light",
-                            )
-                            polarities.forEachIndexed { idx, (pol, label) ->
-                                SegmentedButton(
-                                    selected = themePolarity == pol,
-                                    onClick = { onSelectThemePolarity(pol) },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, polarities.size),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text(label) }
-                            }
-                        }
-                        val featuredSkins = listOf(BuiltinSkins.tokyoNight, BuiltinSkins.catppuccin)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (skin in featuredSkins) {
-                                val selected = activeSkin.name.equals(skin.name, ignoreCase = true)
-                                val swatchHex = skin.colors["ui_accent"] ?: "#7AA2F7"
-                                val swatchColor = runCatching {
-                                    androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(swatchHex))
-                                }.getOrDefault(cs.primary)
-                                Surface(
-                                    color = if (selected) cs.primaryContainer else cs.surfaceContainer,
-                                    shape = MaterialTheme.shapes.medium,
-                                    border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) cs.primary else cs.outlineVariant),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 54.dp)
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .clickable { onSelectPreviewSkin(skin) }
-                                        .testTag("settings_skin_${skin.name}"),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(swatchColor),
-                                        )
-                                        Column {
-                                            Text(
-                                                text = BuiltinSkins.displayLabel(skin.name),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = if (skin.name == "tokyo-night") "Default" else "Secondary",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
+                        ExpressiveSegmentedPillRow(
+                            items = listOf(ThemeSource.SYNC_WITH_SERVER, ThemeSource.SYSTEM_WALLPAPER),
+                            selectedItem = themeSource,
+                            onSelect = onSelectThemeSource,
+                            labelOf = { src ->
+                                if (src == ThemeSource.SYNC_WITH_SERVER) "Hermes Skin" else "System Wallpaper"
+                            },
+                        )
+                        ExpressiveSegmentedPillRow(
+                            items = listOf(ThemePolarity.SYSTEM, ThemePolarity.DARK, ThemePolarity.LIGHT),
+                            selectedItem = themePolarity,
+                            onSelect = onSelectThemePolarity,
+                            labelOf = { pol ->
+                                when (pol) {
+                                    ThemePolarity.SYSTEM -> "Auto"
+                                    ThemePolarity.DARK -> "Dark"
+                                    ThemePolarity.LIGHT -> "Light"
                                 }
-                            }
-                        }
-                        BuiltinSkins.all.drop(2).chunked(3).forEach { rowSkins ->
+                            },
+                        )
+                    }
+                }
+                item(key = "appearance_themes") {
+                    val isDarkPreview = when (themePolarity) {
+                        ThemePolarity.DARK -> true
+                        ThemePolarity.LIGHT -> false
+                        ThemePolarity.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "THEMES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        BuiltinSkins.all.chunked(3).forEach { rowSkins ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 for (skin in rowSkins) {
                                     val selected = activeSkin.name.equals(skin.name, ignoreCase = true)
-                                    Surface(
-                                        color = if (selected) cs.primaryContainer else cs.surfaceContainer,
-                                        shape = MaterialTheme.shapes.small,
-                                        border = BorderStroke(1.dp, if (selected) cs.primary else cs.outlineVariant),
+                                    ThemeSwatchCard(
+                                        skin = skin,
+                                        selected = selected,
+                                        isDarkPreview = isDarkPreview,
+                                        onClick = { onSelectPreviewSkin(skin) },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .clip(MaterialTheme.shapes.small)
-                                            .clickable { onSelectPreviewSkin(skin) }
                                             .testTag("settings_skin_${skin.name}"),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-                                            Text(
-                                                text = BuiltinSkins.displayLabel(skin.name),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) cs.onPrimaryContainer else cs.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
+                                    )
+                                }
+                                repeat(3 - rowSkins.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
-
-                        Surface(
-                            color = cs.surfaceContainer,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, cs.outlineVariant),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = "Pure-Black OLED Backdrop",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = cs.onSurface,
-                                        )
-                                        Text(
-                                            text = "Use a true #000000 canvas in Dark mode for OLED screens.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = cs.onSurfaceVariant,
-                                        )
-                                    }
-                                    Switch(
-                                        checked = pureBlackOled,
-                                        onCheckedChange = onTogglePureBlackOled,
-                                        modifier = Modifier.testTag("settings_pure_black_oled_toggle"),
-                                    )
-                                }
-                                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = "Flat / No-Glow Surfaces",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = cs.onSurface,
-                                        )
-                                        Text(
-                                            text = "Turn off luminous ring glow and halo bloom for a flatter aesthetic.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = cs.onSurfaceVariant,
-                                        )
-                                    }
-                                    Switch(
-                                        checked = flatNoGlow,
-                                        onCheckedChange = onToggleFlatNoGlow,
-                                        modifier = Modifier.testTag("settings_flat_no_glow_toggle"),
-                                    )
-                                }
-                            }
-                        }
+                    }
+                }
+                item(key = "appearance_ui_style") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "UI STYLE & FEEL",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        ExpressiveSegmentedPillRow(
+                            items = UiDesignStyle.entries,
+                            selectedItem = uiDesignStyle,
+                            onSelect = onSelectUiDesignStyle,
+                            labelOf = { it.label },
+                            itemTag = { "settings_ui_style_${it.name}" },
+                        )
+                        Text(
+                            text = if (uiDesignStyle == UiDesignStyle.AUTO) {
+                                "Auto → ${uiDesignStyle.resolve().label} (${uiDesignStyle.subtitle})"
+                            } else {
+                                uiDesignStyle.subtitle
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                item(key = "appearance_toggles") {
+                    ExpressiveCardGroup {
+                        ExpressiveToggleRow(
+                            title = "Pure-Black OLED Backdrop",
+                            subtitle = "Use a true #000000 canvas in Dark mode for OLED screens.",
+                            checked = pureBlackOled,
+                            onCheckedChange = onTogglePureBlackOled,
+                            switchModifier = Modifier.testTag("settings_pure_black_oled_toggle"),
+                        )
+                        ExpressiveToggleRow(
+                            title = "Flat / No-Glow Surfaces",
+                            subtitle = "Turn off luminous ring glow and halo bloom for a flatter aesthetic.",
+                            checked = flatNoGlow,
+                            onCheckedChange = onToggleFlatNoGlow,
+                            switchModifier = Modifier.testTag("settings_flat_no_glow_toggle"),
+                        )
+                        ExpressiveToggleRow(
+                            title = "Tactile Haptics",
+                            subtitle = "Subtle haptic ticks on switches, pills, send actions, and swipes.",
+                            checked = hapticsEnabled,
+                            onCheckedChange = onToggleHapticsEnabled,
+                            switchModifier = Modifier.testTag("settings_haptics_toggle"),
+                        )
                     }
                 }
             }
 
             if (showNotificationCategories) {
                 item(key = "notification_categories") {
-                    Surface(
-                        color = cs.surfaceContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_notification_categories_card"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "NOTIFICATION CATEGORIES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        ExpressiveCardGroup(
+                            modifier = Modifier.testTag("settings_notification_categories_card"),
                         ) {
-                            Text(
-                                text = "NOTIFICATION CATEGORIES",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant,
+                            ExpressiveToggleRow(
+                                title = "Live Chat Replies",
+                                subtitle = "Notify when a live chat finishes replying in the background (never triggered by cron jobs).",
+                                checked = notifyChatTurnEnd,
+                                onCheckedChange = onToggleNotifyChatTurnEnd,
+                                switchModifier = Modifier.testTag("settings_notify_chat_replies_toggle"),
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
+                            ExpressiveGroupItemSurface {
                                 Column(
-                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "Live Chat Replies",
+                                        text = "Scheduled Cron Runs",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = cs.onSurface,
                                     )
                                     Text(
-                                        text = "Notify when a live chat finishes replying in the background (never triggered by cron jobs).",
+                                        text = cronNotificationMode.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = cs.onSurfaceVariant,
                                     )
-                                }
-                                Switch(
-                                    checked = notifyChatTurnEnd,
-                                    onCheckedChange = onToggleNotifyChatTurnEnd,
-                                    modifier = Modifier.testTag("settings_notify_chat_replies_toggle"),
-                                )
-                            }
-                            HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant)
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "Scheduled Cron Runs",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = cs.onSurface,
-                                )
-                                Text(
-                                    text = cronNotificationMode.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    val modes = com.hermes.android.data.repository.CronNotificationMode.entries
-                                    modes.forEachIndexed { idx, mode ->
-                                        SegmentedButton(
-                                            selected = cronNotificationMode == mode,
-                                            onClick = { onSelectCronNotificationMode(mode) },
-                                            shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
-                                            modifier = Modifier
-                                                .heightIn(min = 44.dp)
-                                                .testTag("settings_cron_notify_${mode.name}"),
-                                        ) {
-                                            Text(mode.label, maxLines = 1)
-                                        }
-                                    }
+                                    ExpressiveSegmentedPillRow(
+                                        items = com.hermes.android.data.repository.CronNotificationMode.entries,
+                                        selectedItem = cronNotificationMode,
+                                        onSelect = onSelectCronNotificationMode,
+                                        labelOf = { it.label },
+                                        itemTag = { "settings_cron_notify_${it.name}" },
+                                    )
                                 }
                             }
                         }
@@ -3245,7 +3186,7 @@ fun SearchableSettingsScreen(
                                         color = cs.onSurfaceVariant,
                                     )
                                 }
-                                Switch(
+                                ExpressiveSwitch(
                                     checked = hideComposerMic,
                                     onCheckedChange = onToggleHideComposerMic,
                                     modifier = Modifier.testTag("settings_hide_composer_mic_toggle"),
@@ -3295,7 +3236,7 @@ fun SearchableSettingsScreen(
                                         color = cs.onSurfaceVariant,
                                     )
                                 }
-                                Switch(
+                                ExpressiveSwitch(
                                     checked = appLockEnabled,
                                     enabled = appLockController != null &&
                                         appLockController.session.pendingAuth == null &&
@@ -3634,7 +3575,7 @@ private fun ControlPlaneStatusBanner(message: String) {
 }
 
 @Composable
-private fun EmptySurfaceNote(message: String) {
+internal fun EmptySurfaceNote(message: String) {
     val cs = MaterialTheme.colorScheme
     Box(
         modifier = Modifier

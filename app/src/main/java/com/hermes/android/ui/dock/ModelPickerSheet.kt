@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Search
@@ -30,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +52,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hermes.android.protocol.model.SessionAccountUsage
+import com.hermes.android.ui.components.ExpressiveBottomSheet
 import com.hermes.android.ui.state.ModelChoiceItem
 import java.util.Locale
 
@@ -135,6 +139,9 @@ fun ModelPickerBottomSheet(
     onToggleStar: (modelId: String) -> Unit,
     onDismiss: () -> Unit,
     defaultReasoningEffort: String? = null,
+    fastModeEnabled: Boolean = false,
+    onToggleFastMode: ((Boolean) -> Unit)? = null,
+    accountUsage: SessionAccountUsage? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -193,7 +200,7 @@ fun ModelPickerBottomSheet(
         onToggleStar(modelId)
     }
 
-    ModalBottomSheet(
+    ExpressiveBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
     ) {
@@ -235,18 +242,52 @@ fun ModelPickerBottomSheet(
                         style = MaterialTheme.typography.labelMedium,
                         color = cs.onSurfaceVariant,
                     )
-                    if (defaultEffortLabel != null) {
-                        Text(
-                            text = "Hermes default: $defaultEffortLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    } else if (activeReasoningWire.isNullOrBlank()) {
-                        Text(
-                            text = "Using Hermes default",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant,
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (defaultEffortLabel != null) {
+                            Text(
+                                text = "Hermes default: $defaultEffortLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        } else if (activeReasoningWire.isNullOrBlank()) {
+                            Text(
+                                text = "Using Hermes default",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        if (onToggleFastMode != null) {
+                            Surface(
+                                color = if (fastModeEnabled) cs.primaryContainer else cs.surfaceContainerHigh,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, if (fastModeEnabled) cs.primary else cs.outlineVariant),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onToggleFastMode(!fastModeEnabled) }
+                                    .testTag("model_picker_fast_toggle"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Bolt,
+                                        contentDescription = null,
+                                        tint = if (fastModeEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (fastModeEnabled) "Fast ON" else "Fast",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (fastModeEnabled) cs.onPrimaryContainer else cs.onSurface,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Row(
@@ -288,6 +329,64 @@ fun ModelPickerBottomSheet(
                                     color = if (selected) cs.surface else cs.onSurface,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Priority 8: Live provider quota & spend bars (`session.account_usage`)
+            accountUsage?.takeIf { u ->
+                u.lines.isNotEmpty() || u.nousLines.isNotEmpty() || u.nousUsage != null
+            }?.let { usage ->
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("model_picker_quota_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val nous = usage.nousUsage
+                        if (nous != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = nous.planName.orEmpty().ifBlank { "Account Quota" },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface,
+                                )
+                                nous.renewsDisplay?.takeIf { it.isNotBlank() }?.let { renews ->
+                                    Text(renews, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                }
+                            }
+                            nous.planBar?.let { bar ->
+                                val usedPct = if (bar.totalUsd > 0.0) (bar.spentUsd / bar.totalUsd) * 100.0 else 0.0
+                                val frac = (usedPct / 100.0).toFloat().coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                                )
+                                Text(
+                                    text = "Plan ${usedPct.toInt()}% used · $${String.format(Locale.US, "%.2f", bar.remainingUsd)} remaining",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        (usage.lines + usage.nousLines).take(3).forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

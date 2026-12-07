@@ -251,11 +251,19 @@ sealed interface GatewayEvent {
     ) : GatewayEvent
 
     data class ApprovalRequest(override val meta: EventMeta, val payload: CanonicalPendingPrompt) : GatewayEvent
+    data class ClarifyRequest(override val meta: EventMeta, val payload: CanonicalPendingPrompt) : GatewayEvent
+    data class PromptSettled(
+        override val meta: EventMeta,
+        val kind: String,
+        val payload: PromptSettledPayload,
+    ) : GatewayEvent
     data class ApprovalCancelled(override val meta: EventMeta, val payload: ApprovalCancelledPayload) : GatewayEvent
     data class RequestCancel(override val meta: EventMeta, val payload: RequestCancelPayload) : GatewayEvent
 
     data class ErrorEvent(override val meta: EventMeta, val payload: ErrorEventPayload) : GatewayEvent
     data class NoticeEvent(override val meta: EventMeta, val payload: NoticeEventPayload) : GatewayEvent
+    data class NotificationShow(override val meta: EventMeta, val payload: NotificationShowPayload) : GatewayEvent
+    data class NotificationClear(override val meta: EventMeta, val payload: NotificationClearPayload) : GatewayEvent
 
     data class SubagentEvent(
         override val meta: EventMeta,
@@ -280,6 +288,11 @@ sealed interface GatewayEvent {
     data class MessageReaction(
         override val meta: EventMeta,
         val payload: MessageReactionEventPayload,
+    ) : GatewayEvent
+
+    data class GroupsChanged(
+        override val meta: EventMeta,
+        val payload: GroupsChangedPayload,
     ) : GatewayEvent
 
     data class Unknown(
@@ -381,6 +394,20 @@ object GatewayEventDecoder {
                     meta,
                     HermesJson.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), p),
                 )
+                "clarify.request" -> GatewayEvent.ClarifyRequest(
+                    meta,
+                    HermesJson.decodeFromJsonElement(CanonicalPendingPrompt.serializer(), p),
+                )
+                "approval.settled" -> GatewayEvent.PromptSettled(
+                    meta,
+                    kind = "approval",
+                    payload = HermesJson.decodeFromJsonElement(PromptSettledPayload.serializer(), p),
+                )
+                "clarify.settled" -> GatewayEvent.PromptSettled(
+                    meta,
+                    kind = "clarify",
+                    payload = HermesJson.decodeFromJsonElement(PromptSettledPayload.serializer(), p),
+                )
                 "approval.cancelled" -> GatewayEvent.ApprovalCancelled(
                     meta,
                     HermesJson.decodeFromJsonElement(ApprovalCancelledPayload.serializer(), p),
@@ -396,6 +423,14 @@ object GatewayEventDecoder {
                 "notice" -> GatewayEvent.NoticeEvent(
                     meta,
                     HermesJson.decodeFromJsonElement(NoticeEventPayload.serializer(), p),
+                )
+                "notification.show" -> GatewayEvent.NotificationShow(
+                    meta,
+                    HermesJson.decodeFromJsonElement(NotificationShowPayload.serializer(), p),
+                )
+                "notification.clear" -> GatewayEvent.NotificationClear(
+                    meta,
+                    HermesJson.decodeFromJsonElement(NotificationClearPayload.serializer(), p),
                 )
                 "subagent.spawn_requested",
                 "subagent.start",
@@ -431,6 +466,10 @@ object GatewayEventDecoder {
                 "message.react" -> GatewayEvent.MessageReaction(
                     meta,
                     HermesJson.decodeFromJsonElement(MessageReactionEventPayload.serializer(), p),
+                )
+                "groups.changed" -> GatewayEvent.GroupsChanged(
+                    meta,
+                    HermesJson.decodeFromJsonElement(GroupsChangedPayload.serializer(), p),
                 )
                 else -> GatewayEvent.Unknown(meta = meta, rawType = t, rawPayload = p)
             }

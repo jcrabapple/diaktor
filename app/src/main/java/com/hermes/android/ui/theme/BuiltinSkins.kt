@@ -3,8 +3,8 @@ package com.hermes.android.ui.theme
 import com.hermes.android.protocol.model.SkinPayload
 
 /**
- * Built-in Diaktor & Hermes skins (`tokyo-night` default, `catppuccin` secondary, plus the 9 classic
- * Hermes skins). Used for default appearance, Settings theme switcher, and the WCAG AA contrast gate.
+ * Built-in Diaktor & Hermes skins, including standard palettes and high-contrast (WCAG AAA) themes.
+ * Used for default appearance, the Settings theme picker, and the contrast verification gate.
  */
 object BuiltinSkins {
     private val hermesBranding = mapOf(
@@ -293,9 +293,161 @@ object BuiltinSkins {
         toolPrefix = "│",
     )
 
+    val hcObsidian = SkinPayload(
+        name = "hc-obsidian",
+        description = "Obsidian High Contrast — pure black/white canvas with razor-sharp ink and cyan accents",
+        colors = mapOf(
+            "background" to "#000000",
+            "banner_border" to "#D4D4D4", "banner_title" to "#FFFFFF", "banner_accent" to "#7CE8FF",
+            "banner_dim" to "#D6DCE6", "banner_text" to "#FFFFFF", "ui_text" to "#FFFFFF",
+            "ui_accent" to "#7CE8FF", "ui_label" to "#E2CCFF",
+            "ui_ok" to "#5CFF8D", "ui_error" to "#FF708A", "ui_warn" to "#FFE066",
+            "prompt" to "#FFFFFF", "input_rule" to "#D4D4D4", "response_border" to "#7CE8FF",
+            "status_bar_bg" to "#0A0A0D", "status_bar_text" to "#FFFFFF",
+            "status_bar_strong" to "#7CE8FF", "status_bar_dim" to "#D6DCE6",
+            "status_bar_good" to "#5CFF8D", "status_bar_warn" to "#FFE066", "status_bar_bad" to "#FF9F43",
+            "status_bar_critical" to "#FF708A", "session_label" to "#E2CCFF",
+            "session_border" to "#C4C9D4", "completion_menu_bg" to "#111217",
+            "completion_menu_current_bg" to "#20232E", "selection_bg" to "#1E3A5F",
+            "shell_dollar" to "#7CE8FF", "voice_status_bg" to "#000000",
+        ),
+        lightColors = mapOf(
+            "background" to "#FFFFFF",
+            "banner_border" to "#111827", "banner_title" to "#000000", "banner_accent" to "#0044CC",
+            "banner_dim" to "#1F2937", "banner_text" to "#000000", "ui_text" to "#000000",
+            "ui_accent" to "#0044CC", "ui_label" to "#4C1D95",
+            "ui_ok" to "#00662E", "ui_error" to "#B00020", "ui_warn" to "#8A4600",
+            "prompt" to "#000000", "input_rule" to "#1F2937", "response_border" to "#0044CC",
+            "status_bar_bg" to "#F3F4F6", "status_bar_text" to "#000000",
+            "status_bar_strong" to "#0044CC", "status_bar_dim" to "#1F2937",
+            "status_bar_good" to "#00662E", "status_bar_warn" to "#8A4600", "status_bar_bad" to "#9A3412",
+            "status_bar_critical" to "#B00020", "session_label" to "#4C1D95",
+            "session_border" to "#1F2937", "completion_menu_bg" to "#E5E7EB",
+            "completion_menu_current_bg" to "#D1D5DB", "selection_bg" to "#BFDBFE",
+            "shell_dollar" to "#0044CC", "voice_status_bg" to "#000000",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "│",
+    )
+
+    val hcCobalt = SkinPayload(
+        name = "hc-cobalt",
+        description = "Cobalt High Contrast — deep midnight canvas with electric blue and lilac accents",
+        colors = mapOf(
+            "background" to "#010409",
+            "banner_border" to "#8B9EC2", "banner_title" to "#F0F6FC", "banner_accent" to "#71B7FF",
+            "banner_dim" to "#C9D4E3", "banner_text" to "#F0F6FC", "ui_text" to "#FFFFFF",
+            "ui_accent" to "#71B7FF", "ui_label" to "#D2A8FF",
+            "ui_ok" to "#56D364", "ui_error" to "#FF7B72", "ui_warn" to "#F0B72F",
+            "prompt" to "#FFFFFF", "input_rule" to "#99B3DB", "response_border" to "#71B7FF",
+            "status_bar_bg" to "#0A0F1A", "status_bar_text" to "#F0F6FC",
+            "status_bar_strong" to "#71B7FF", "status_bar_dim" to "#C9D4E3",
+            "status_bar_good" to "#56D364", "status_bar_warn" to "#F0B72F", "status_bar_bad" to "#FFA657",
+            "status_bar_critical" to "#FF7B72", "session_label" to "#D2A8FF",
+            "session_border" to "#99B3DB", "completion_menu_bg" to "#101726",
+            "completion_menu_current_bg" to "#1C2942", "selection_bg" to "#1F3B6D",
+            "shell_dollar" to "#79C0FF", "voice_status_bg" to "#010409",
+        ),
+        lightColors = mapOf(
+            "background" to "#FFFFFF",
+            "banner_border" to "#0349B4", "banner_title" to "#0A0E14", "banner_accent" to "#0349B4",
+            "banner_dim" to "#24292F", "banner_text" to "#0A0E14", "ui_text" to "#0A0E14",
+            "ui_accent" to "#0349B4", "ui_label" to "#512598",
+            "ui_ok" to "#055D20", "ui_error" to "#A0111F", "ui_warn" to "#744500",
+            "prompt" to "#0A0E14", "input_rule" to "#24292F", "response_border" to "#0349B4",
+            "status_bar_bg" to "#EFF3F9", "status_bar_text" to "#0A0E14",
+            "status_bar_strong" to "#0349B4", "status_bar_dim" to "#24292F",
+            "status_bar_good" to "#055D20", "status_bar_warn" to "#744500", "status_bar_bad" to "#8A3400",
+            "status_bar_critical" to "#A0111F", "session_label" to "#512598",
+            "session_border" to "#24292F", "completion_menu_bg" to "#E2E8F0",
+            "completion_menu_current_bg" to "#CBD5E1", "selection_bg" to "#BFD7FF",
+            "shell_dollar" to "#0349B4", "voice_status_bg" to "#010409",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "│",
+    )
+
+    val hcAmber = SkinPayload(
+        name = "hc-amber",
+        description = "Amber High Contrast — pitch charcoal with bright phosphor gold and warm white text",
+        colors = mapOf(
+            "background" to "#050402",
+            "banner_border" to "#D4A857", "banner_title" to "#FFF7E6", "banner_accent" to "#FFC329",
+            "banner_dim" to "#E2C99A", "banner_text" to "#FFF7E6", "ui_text" to "#FFFBF0",
+            "ui_accent" to "#FFC329", "ui_label" to "#FFDF80",
+            "ui_ok" to "#6BFF8E", "ui_error" to "#FF7474", "ui_warn" to "#FFC329",
+            "prompt" to "#FFFBF0", "input_rule" to "#D4B170", "response_border" to "#FFC329",
+            "status_bar_bg" to "#110D06", "status_bar_text" to "#FFF7E6",
+            "status_bar_strong" to "#FFC329", "status_bar_dim" to "#E2C99A",
+            "status_bar_good" to "#6BFF8E", "status_bar_warn" to "#FFC329", "status_bar_bad" to "#FF9A3D",
+            "status_bar_critical" to "#FF7474", "session_label" to "#FFDF80",
+            "session_border" to "#C9A66B", "completion_menu_bg" to "#19130A",
+            "completion_menu_current_bg" to "#2E2210", "selection_bg" to "#3D2D12",
+            "shell_dollar" to "#FFD45A", "voice_status_bg" to "#050402",
+        ),
+        lightColors = mapOf(
+            "background" to "#FFFFFF",
+            "banner_border" to "#6E3B00", "banner_title" to "#0F0A00", "banner_accent" to "#7A4000",
+            "banner_dim" to "#3B280A", "banner_text" to "#0F0A00", "ui_text" to "#0F0A00",
+            "ui_accent" to "#7A4000", "ui_label" to "#5C3100",
+            "ui_ok" to "#0E6027", "ui_error" to "#A20E1D", "ui_warn" to "#7A4000",
+            "prompt" to "#0F0A00", "input_rule" to "#3B280A", "response_border" to "#7A4000",
+            "status_bar_bg" to "#F8F3E8", "status_bar_text" to "#0F0A00",
+            "status_bar_strong" to "#7A4000", "status_bar_dim" to "#3B280A",
+            "status_bar_good" to "#0E6027", "status_bar_warn" to "#7A4000", "status_bar_bad" to "#8A3300",
+            "status_bar_critical" to "#A20E1D", "session_label" to "#5C3100",
+            "session_border" to "#3B280A", "completion_menu_bg" to "#EFE7D6",
+            "completion_menu_current_bg" to "#E2D5BC", "selection_bg" to "#F5DFB0",
+            "shell_dollar" to "#7A4000", "voice_status_bg" to "#050402",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "│",
+    )
+
+    val hcEmerald = SkinPayload(
+        name = "hc-emerald",
+        description = "Emerald High Contrast — deep obsidian green with crisp phosphor mint and cyan",
+        colors = mapOf(
+            "background" to "#020806",
+            "banner_border" to "#7CD4AA", "banner_title" to "#F2FFF8", "banner_accent" to "#3DFF9E",
+            "banner_dim" to "#BCEAD5", "banner_text" to "#F2FFF8", "ui_text" to "#FFFFFF",
+            "ui_accent" to "#3DFF9E", "ui_label" to "#7CEEFF",
+            "ui_ok" to "#3DFF9E", "ui_error" to "#FF758F", "ui_warn" to "#FFE066",
+            "prompt" to "#FFFFFF", "input_rule" to "#8ADBB4", "response_border" to "#3DFF9E",
+            "status_bar_bg" to "#081410", "status_bar_text" to "#F2FFF8",
+            "status_bar_strong" to "#3DFF9E", "status_bar_dim" to "#BCEAD5",
+            "status_bar_good" to "#3DFF9E", "status_bar_warn" to "#FFE066", "status_bar_bad" to "#FFA35C",
+            "status_bar_critical" to "#FF758F", "session_label" to "#7CEEFF",
+            "session_border" to "#8ADBB4", "completion_menu_bg" to "#0E1F18",
+            "completion_menu_current_bg" to "#183328", "selection_bg" to "#164432",
+            "shell_dollar" to "#7CEEFF", "voice_status_bg" to "#020806",
+        ),
+        lightColors = mapOf(
+            "background" to "#FFFFFF",
+            "banner_border" to "#005E34", "banner_title" to "#04140C", "banner_accent" to "#006035",
+            "banner_dim" to "#1B3B2B", "banner_text" to "#04140C", "ui_text" to "#04140C",
+            "ui_accent" to "#006035", "ui_label" to "#005368",
+            "ui_ok" to "#006035", "ui_error" to "#A60E23", "ui_warn" to "#7C4300",
+            "prompt" to "#04140C", "input_rule" to "#1B3B2B", "response_border" to "#006035",
+            "status_bar_bg" to "#ECF5F0", "status_bar_text" to "#04140C",
+            "status_bar_strong" to "#006035", "status_bar_dim" to "#1B3B2B",
+            "status_bar_good" to "#006035", "status_bar_warn" to "#7C4300", "status_bar_bad" to "#8C3300",
+            "status_bar_critical" to "#A60E23", "session_label" to "#005368",
+            "session_border" to "#1B3B2B", "completion_menu_bg" to "#DDECE4",
+            "completion_menu_current_bg" to "#C8E0D3", "selection_bg" to "#BCEAD2",
+            "shell_dollar" to "#005368", "voice_status_bg" to "#020806",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "│",
+    )
+
     val all: List<SkinPayload> = listOf(
         tokyoNight,
         catppuccin,
+        hcObsidian,
+        hcCobalt,
+        hcAmber,
+        hcEmerald,
         default,
         ares,
         mono,
@@ -307,6 +459,9 @@ object BuiltinSkins {
         charizard,
     )
 
+    fun isHighContrast(skinName: String?): Boolean =
+        skinName?.trim()?.lowercase()?.startsWith("hc-") == true
+
     fun findByName(name: String?): SkinPayload? {
         val key = name?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
         return all.firstOrNull { it.name.equals(key, ignoreCase = true) }
@@ -315,6 +470,10 @@ object BuiltinSkins {
     fun displayLabel(skinName: String): String = when (skinName.lowercase()) {
         "tokyo-night" -> "Tokyo Night"
         "catppuccin" -> "Catppuccin"
+        "hc-obsidian" -> "Obsidian HC"
+        "hc-cobalt" -> "Cobalt HC"
+        "hc-amber" -> "Amber HC"
+        "hc-emerald" -> "Emerald HC"
         "default" -> "Classic Gold"
         "warm-lightmode" -> "Warm Light"
         else -> skinName.replaceFirstChar { it.uppercase() }

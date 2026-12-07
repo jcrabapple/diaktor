@@ -23,15 +23,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -105,6 +114,21 @@ fun FilesAndGitScreen(
     onOpenRollbackDiff: ((String) -> Unit)? = null,
     onRestoreRollback: ((checkpointId: String, restoreConversation: Boolean) -> Unit)? = null,
     onDismissRollbackDiff: (() -> Unit)? = null,
+    gitBranches: List<String> = emptyList(),
+    gitActionBusy: Boolean = false,
+    gitActionMessage: String? = null,
+    onGitStage: ((String) -> Unit)? = null,
+    onGitUnstage: ((String) -> Unit)? = null,
+    onGitRevert: ((String) -> Unit)? = null,
+    onGitCommit: ((message: String, push: Boolean) -> Unit)? = null,
+    onGitPush: (() -> Unit)? = null,
+    onGitCreatePr: (() -> Unit)? = null,
+    onGitSwitchBranch: ((String) -> Unit)? = null,
+    onWriteFile: ((path: String, content: String) -> Unit)? = null,
+    onCreateFolder: ((path: String) -> Unit)? = null,
+    onDeletePath: ((path: String, recursive: Boolean) -> Unit)? = null,
+    onUploadFile: ((targetDir: String) -> Unit)? = null,
+    onSetSessionCwd: ((String) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -114,6 +138,20 @@ fun FilesAndGitScreen(
     var diffFullHeight by remember { mutableStateOf(true) }
     var pendingRestoreCheckpoint by remember { mutableStateOf<RollbackCheckpoint?>(null) }
     var restoreConversationChecked by remember { mutableStateOf(false) }
+    var commitDialogOpen by remember { mutableStateOf(false) }
+    var commitMessageDraft by remember { mutableStateOf("") }
+    var pendingDiscardFile by remember { mutableStateOf<String?>(null) }
+    var branchMenuOpen by remember { mutableStateOf(false) }
+    var createFolderDialogOpen by remember { mutableStateOf(false) }
+    var newFolderNameDraft by remember { mutableStateOf("") }
+    var createFileDialogOpen by remember { mutableStateOf(false) }
+    var newFileNameDraft by remember { mutableStateOf("") }
+    var newFileBodyDraft by remember { mutableStateOf("") }
+    var pendingDeleteEntry by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var isEditingPreviewFile by remember(state.previewFilePath) { mutableStateOf(false) }
+    var previewEditDraft by remember(state.previewFilePath, state.previewFileContent) {
+        mutableStateOf(state.previewFileContent.orEmpty())
+    }
     val hasRollbackDiff = rollbackState.activeDiffCheckpointId != null && rollbackState.activeDiffContent != null
     val hasActiveOverlay = hasRollbackDiff ||
         (state.activeDiffPath != null && state.activeDiffContent != null) ||
@@ -231,6 +269,29 @@ fun FilesAndGitScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (onWriteFile != null) {
+                        if (isEditingPreviewFile) {
+                            Button(
+                                onClick = {
+                                    onWriteFile(state.previewFilePath, previewEditDraft)
+                                    isEditingPreviewFile = false
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("file_preview_save_button"),
+                            ) { Text("Save") }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    previewEditDraft = state.previewFileContent
+                                    isEditingPreviewFile = true
+                                },
+                                modifier = Modifier.size(48.dp).testTag("file_preview_edit_button"),
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit file", tint = cs.primary)
+                            }
+                        }
+                    }
                     IconButton(onClick = { onCopyText(state.previewFileContent) }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy file content", tint = cs.onSurfaceVariant)
                     }
@@ -238,22 +299,34 @@ fun FilesAndGitScreen(
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close preview", tint = cs.onSurface)
                     }
                 }
-                Surface(
-                    color = cs.surfaceContainerLowest,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    Text(
-                        text = state.previewFileContent,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurface,
+                if (isEditingPreviewFile) {
+                    OutlinedTextField(
+                        value = previewEditDraft,
+                        onValueChange = { previewEditDraft = it },
+                        textStyle = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("file_preview_editor_input"),
                     )
+                } else {
+                    Surface(
+                        color = cs.surfaceContainerLowest,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = state.previewFileContent,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurface,
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp),
+                        )
+                    }
                 }
             }
             return
@@ -333,6 +406,66 @@ fun FilesAndGitScreen(
                             .clickable(enabled = !isLast) { onOpenDirectory(path) }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     )
+                }
+            }
+            if (!gitActionMessage.isNullOrBlank()) {
+                Text(
+                    text = gitActionMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+            }
+            if (onCreateFolder != null || onWriteFile != null || onUploadFile != null || onSetSessionCwd != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (onCreateFolder != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                newFolderNameDraft = ""
+                                createFolderDialogOpen = true
+                            },
+                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("New Folder") },
+                            modifier = Modifier.testTag("files_action_mkdir"),
+                        )
+                    }
+                    if (onWriteFile != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                newFileNameDraft = ""
+                                newFileBodyDraft = ""
+                                createFileDialogOpen = true
+                            },
+                            leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("New File") },
+                            modifier = Modifier.testTag("files_action_new_file"),
+                        )
+                    }
+                    if (onUploadFile != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { onUploadFile(state.currentPath) },
+                            leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Upload") },
+                            modifier = Modifier.testTag("files_action_upload"),
+                        )
+                    }
+                    if (onSetSessionCwd != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { onSetSessionCwd(state.currentPath) },
+                            label = { Text("Use as CWD") },
+                            modifier = Modifier.testTag("files_action_set_cwd"),
+                        )
+                    }
                 }
             }
             if (state.entries.isEmpty() && parentPath == null) {
@@ -416,6 +549,21 @@ fun FilesAndGitScreen(
                                     color = cs.onSurfaceVariant,
                                 )
                             }
+                            if (onDeletePath != null) {
+                                IconButton(
+                                    onClick = { pendingDeleteEntry = entry },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("file_delete_${entry.name}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Delete ${entry.name}",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                         HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                     }
@@ -423,23 +571,63 @@ fun FilesAndGitScreen(
             }
         } else if (selectedTab == FilesGitTab.GIT) {
             // Git tab
+            if (gitActionBusy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (!gitActionMessage.isNullOrBlank()) {
+                Surface(
+                    color = cs.secondaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = gitActionMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    color = cs.primaryContainer,
-                    shape = MaterialTheme.shapes.extraSmall,
-                ) {
-                    Text(
-                        text = state.gitStatus.branch.ifBlank { "detached" },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                Box {
+                    Surface(
+                        color = cs.primaryContainer,
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable(enabled = gitBranches.isNotEmpty() && onGitSwitchBranch != null) {
+                                branchMenuOpen = true
+                            }
+                            .testTag("git_branch_selector"),
+                    ) {
+                        Text(
+                            text = state.gitStatus.branch.ifBlank { "detached" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                    DropdownMenu(expanded = branchMenuOpen, onDismissRequest = { branchMenuOpen = false }) {
+                        gitBranches.forEach { br ->
+                            DropdownMenuItem(
+                                text = { Text(br) },
+                                onClick = {
+                                    branchMenuOpen = false
+                                    onGitSwitchBranch?.invoke(br)
+                                },
+                                modifier = Modifier.testTag("git_branch_option_$br"),
+                            )
+                        }
+                    }
                 }
                 if (state.gitStatus.ahead > 0 || state.gitStatus.behind > 0) {
                     Text(
@@ -447,6 +635,33 @@ fun FilesAndGitScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant,
                     )
+                }
+                if (onGitCommit != null) {
+                    OutlinedButton(
+                        onClick = { commitDialogOpen = true },
+                        enabled = !gitActionBusy && state.gitStatus.files.isNotEmpty(),
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .testTag("git_commit_button"),
+                    ) { Text("Commit") }
+                }
+                if (onGitPush != null) {
+                    OutlinedButton(
+                        onClick = onGitPush,
+                        enabled = !gitActionBusy,
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .testTag("git_push_button"),
+                    ) { Text("Push") }
+                }
+                if (onGitCreatePr != null) {
+                    OutlinedButton(
+                        onClick = onGitCreatePr,
+                        enabled = !gitActionBusy,
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .testTag("git_create_pr_button"),
+                    ) { Text("Create PR") }
                 }
             }
             if (state.gitStatus.files.isEmpty()) {
@@ -456,45 +671,78 @@ fun FilesAndGitScreen(
             } else {
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     items(state.gitStatus.files, key = { it.path }) { change ->
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
                                 .clickable { onOpenGitFileDiff(change.path) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                                 .testTag("git_file_row_${change.path}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Surface(
-                                color = cs.surfaceContainerHigh,
-                                shape = MaterialTheme.shapes.extraSmall,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                Surface(
+                                    color = cs.surfaceContainerHigh,
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                ) {
+                                    Text(
+                                        text = change.status,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                                 Text(
-                                    text = change.status,
+                                    text = formatPathStartEllipsis(change.path),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "+${change.additions}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = cs.primary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    color = hermesColors.ok,
+                                )
+                                Text(
+                                    text = "-${change.deletions}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.error,
                                 )
                             }
-                            Text(
-                                text = formatPathStartEllipsis(change.path),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "+${change.additions}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = hermesColors.ok,
-                            )
-                            Text(
-                                text = "-${change.deletions}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.error,
-                            )
+                            if (onGitStage != null || onGitUnstage != null || onGitRevert != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                ) {
+                                    if (onGitStage != null) {
+                                        TextButton(
+                                            onClick = { onGitStage(change.path) },
+                                            enabled = !gitActionBusy,
+                                            modifier = Modifier.testTag("git_stage_${change.path}"),
+                                        ) { Text("Stage") }
+                                    }
+                                    if (onGitUnstage != null) {
+                                        TextButton(
+                                            onClick = { onGitUnstage(change.path) },
+                                            enabled = !gitActionBusy,
+                                            modifier = Modifier.testTag("git_unstage_${change.path}"),
+                                        ) { Text("Unstage") }
+                                    }
+                                    if (onGitRevert != null) {
+                                        TextButton(
+                                            onClick = { pendingDiscardFile = change.path },
+                                            enabled = !gitActionBusy,
+                                            colors = ButtonDefaults.textButtonColors(contentColor = cs.error),
+                                            modifier = Modifier.testTag("git_discard_${change.path}"),
+                                        ) { Text("Discard") }
+                                    }
+                                }
+                            }
                         }
                         HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                     }
@@ -616,6 +864,179 @@ fun FilesAndGitScreen(
                 }
             }
         }
+    }
+
+    if (commitDialogOpen && onGitCommit != null) {
+        AlertDialog(
+            onDismissRequest = { commitDialogOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            title = { Text("Commit Changes") },
+            text = {
+                OutlinedTextField(
+                    value = commitMessageDraft,
+                    onValueChange = { commitMessageDraft = it },
+                    label = { Text("Commit message") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("git_commit_message_input"),
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val msg = commitMessageDraft.trim()
+                            commitDialogOpen = false
+                            commitMessageDraft = ""
+                            if (msg.isNotEmpty()) onGitCommit(msg, false)
+                        },
+                        enabled = commitMessageDraft.isNotBlank(),
+                        modifier = Modifier.testTag("git_commit_only_confirm"),
+                    ) { Text("Commit") }
+                    Button(
+                        onClick = {
+                            val msg = commitMessageDraft.trim()
+                            commitDialogOpen = false
+                            commitMessageDraft = ""
+                            if (msg.isNotEmpty()) onGitCommit(msg, true)
+                        },
+                        enabled = commitMessageDraft.isNotBlank(),
+                        modifier = Modifier.testTag("git_commit_push_confirm"),
+                    ) { Text("Commit & Push") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { commitDialogOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingDiscardFile?.let { file ->
+        AlertDialog(
+            onDismissRequest = { pendingDiscardFile = null },
+            title = { Text("Discard changes?") },
+            text = { Text("Permanently revert local changes to \"$file\"?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDiscardFile = null
+                        onGitRevert?.invoke(file)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                    modifier = Modifier.testTag("git_discard_confirm"),
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDiscardFile = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (createFolderDialogOpen && onCreateFolder != null) {
+        AlertDialog(
+            onDismissRequest = { createFolderDialogOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderNameDraft,
+                    onValueChange = { newFolderNameDraft = it },
+                    singleLine = true,
+                    label = { Text("Folder name") },
+                    modifier = Modifier.fillMaxWidth().testTag("files_mkdir_input"),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = newFolderNameDraft.trim()
+                        createFolderDialogOpen = false
+                        if (name.isNotEmpty()) {
+                            val base = state.currentPath.trim().trimEnd('/')
+                            val full = if (base.isBlank() || base == ".") name else "$base/$name"
+                            onCreateFolder(full)
+                        }
+                    },
+                    enabled = newFolderNameDraft.isNotBlank(),
+                    modifier = Modifier.testTag("files_mkdir_confirm"),
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { createFolderDialogOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (createFileDialogOpen && onWriteFile != null) {
+        AlertDialog(
+            onDismissRequest = { createFileDialogOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            title = { Text("New Text File") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newFileNameDraft,
+                        onValueChange = { newFileNameDraft = it },
+                        singleLine = true,
+                        label = { Text("File name") },
+                        modifier = Modifier.fillMaxWidth().testTag("files_new_file_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = newFileBodyDraft,
+                        onValueChange = { newFileBodyDraft = it },
+                        minLines = 3,
+                        maxLines = 8,
+                        label = { Text("Content") },
+                        modifier = Modifier.fillMaxWidth().testTag("files_new_file_content_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = newFileNameDraft.trim()
+                        val body = newFileBodyDraft
+                        createFileDialogOpen = false
+                        if (name.isNotEmpty()) {
+                            val base = state.currentPath.trim().trimEnd('/')
+                            val full = if (base.isBlank() || base == ".") name else "$base/$name"
+                            onWriteFile(full, body)
+                        }
+                    },
+                    enabled = newFileNameDraft.isNotBlank(),
+                    modifier = Modifier.testTag("files_new_file_confirm"),
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { createFileDialogOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingDeleteEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEntry = null },
+            title = { Text("Delete ${if (entry.isDir) "folder" else "file"}?") },
+            text = { Text("Permanently delete \"${entry.path}\" on the Hermes host?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteEntry = null
+                        onDeletePath?.invoke(entry.path, entry.isDir)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                    modifier = Modifier.testTag("files_delete_confirm"),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteEntry = null }) { Text("Cancel") }
+            },
+        )
     }
 
     pendingRestoreCheckpoint?.let { cp ->

@@ -69,6 +69,7 @@ sealed interface ServerRequestPayload {
         @SerialName("session_id") override val sessionId: String,
         val questions: List<ClarifyQuestion>,
         val answers: Map<String, String?>? = null,
+        val owner: String? = null,
     ) : ServerRequestPayload
 
     @Serializable
@@ -303,6 +304,7 @@ data class ApprovalRespondParams(
     @SerialName("execution_generation") val executionGeneration: Int,
     @SerialName("prompt_id") val promptId: String,
     val choice: String,
+    val profile: String? = null,
 )
 
 @Serializable
@@ -325,6 +327,13 @@ data class ClarifyRespondParams(
     @SerialName("execution_generation") val executionGeneration: Int,
     @SerialName("prompt_id") val promptId: String,
     val answer: JsonElement,
+    val profile: String? = null,
+)
+
+@Serializable
+data class PromptSettledPayload(
+    @SerialName("prompt_id") val promptId: String,
+    @SerialName("execution_generation") val executionGeneration: Int? = null,
 )
 
 @Serializable

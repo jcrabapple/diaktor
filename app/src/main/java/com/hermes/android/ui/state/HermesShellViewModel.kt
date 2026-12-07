@@ -56,6 +56,12 @@ import com.hermes.android.protocol.model.MobilePairRequest
 import com.hermes.android.protocol.model.MobilePairResponse
 import com.hermes.android.protocol.model.ProfileCreateRequest
 import com.hermes.android.protocol.model.PromptSubmitParams
+import com.hermes.android.protocol.model.Room
+import com.hermes.android.protocol.model.RoomAttachmentBytes
+import com.hermes.android.protocol.model.RoomAttachmentManifestItem
+import com.hermes.android.protocol.model.RoomEvent
+import com.hermes.android.protocol.model.RoomMemberInput
+import com.hermes.android.protocol.model.RoomPendingAction
 import com.hermes.android.protocol.model.SessionMutateParams
 import com.hermes.android.protocol.model.SessionPatchRequest
 import com.hermes.android.protocol.model.SkinPayload
@@ -128,6 +134,7 @@ class HermesShellViewModel(
     private val serverTransportAuthStore: com.hermes.android.security.ServerTransportAuthStore? = null,
     private val onBackgroundApprovalArrived: ((requestId: String, profileName: String, sessionId: String?, title: String, preview: String) -> Unit)? = null,
     private val onBackgroundReplyArrived: ((profileName: String, sessionId: String, title: String, preview: String) -> Unit)? = null,
+    private val onBackgroundLiveTurnUpdate: ((active: Boolean, title: String, statusText: String, progress: Int?, sessionId: String?, profileName: String?) -> Unit)? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -179,6 +186,10 @@ class HermesShellViewModel(
     private var profileSwitchJob: Job? = null
     private var sessionsRefreshJob: Job? = null
     private var sessionsChangedDebounceJob: Job? = null
+    private var groupRoomPollJob: Job? = null
+    private var groupRoomsChangedDebounceJob: Job? = null
+    private val perRoomDrafts = ConcurrentHashMap<String, String>()
+    private val perRoomAttachments = ConcurrentHashMap<String, List<ComposerAttachmentChip>>()
     // Lightweight destination history so Home -> Settings -> Back returns to Home, and Settings -> Pairing -> Back returns to Settings.
     private val workspaceBackStack = ArrayDeque<WorkspaceDestination?>()
     // Tombstones for sessions currently being deleted (value = Long.MAX_VALUE) or recently deleted
@@ -296,7 +307,8 @@ class HermesShellViewModel(
                     val smartChanged = current.smartStartEnabled != settings.smartStartEnabled ||
                         current.smartStartInstruction != settings.smartStartInstruction ||
                         current.smartRepliesEnabled != settings.smartRepliesEnabled
-                    if (!skinChanged && !engineChanged && !profileChanged && !smartChanged) current
+                    val presetsChanged = current.parity.modelPresets != settings.modelPresets
+                    if (!skinChanged && !engineChanged && !profileChanged && !smartChanged && !presetsChanged) current
                     else current.copy(
                         activeSkin = resolvedSkin,
                         preferredVoiceProfile = settings.preferredVoiceProfile,
@@ -308,6 +320,7 @@ class HermesShellViewModel(
                             selectedEngine = settings.voiceEnginePreference,
                             selectedVoiceProfile = settings.preferredVoiceProfile,
                         ),
+                        parity = current.parity.copy(modelPresets = settings.modelPresets),
                     )
                 }
             }
@@ -349,19 +362,34 @@ class HermesShellViewModel(
                     requestId = req.id,
                     payload = req.payload,
                 )
-                if (!NotificationActionRegistry.isAppInForeground && req.payload is ServerRequestPayload.Approval) {
-                    val approval = req.payload as ServerRequestPayload.Approval
-                    val title = "Approval: ${approval.toolName?.takeIf { it.isNotBlank() } ?: "Tool"}"
-                    val preview = approval.command?.takeIf { it.isNotBlank() }
-                        ?: approval.description?.takeIf { it.isNotBlank() }
-                        ?: "Action requires approval"
-                    onBackgroundApprovalArrived?.invoke(
-                        req.id,
-                        targetProfile,
-                        reqSessionId ?: fallbackSessionId,
-                        title,
-                        preview,
-                    )
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    when (val p = req.payload) {
+                        is ServerRequestPayload.Approval -> {
+                            val title = "Approval: ${p.toolName?.takeIf { it.isNotBlank() } ?: "Tool"}"
+                            val preview = p.command.takeIf { it.isNotBlank() }
+                                ?: p.description.takeIf { it.isNotBlank() }
+                                ?: "Action requires approval"
+                            onBackgroundApprovalArrived?.invoke(
+                                req.id,
+                                targetProfile,
+                                reqSessionId ?: fallbackSessionId,
+                                title,
+                                preview,
+                            )
+                        }
+                        is ServerRequestPayload.Clarify -> {
+                            val firstQ = p.questions.firstOrNull()?.question?.takeIf { it.isNotBlank() }
+                                ?: "Hermes has a question for you"
+                            onBackgroundApprovalArrived?.invoke(
+                                req.id,
+                                targetProfile,
+                                reqSessionId ?: fallbackSessionId,
+                                "Question from Hermes",
+                                firstQ,
+                            )
+                        }
+                        else -> Unit
+                    }
                 }
             }
             true
@@ -400,6 +428,7 @@ class HermesShellViewModel(
                     }
                     refreshProfilesAndFlushOutbox(conn.serverId)
                     refreshRecentSessionsForActiveProfile()
+                    refreshGroupRooms()
                     refreshActiveModelInfo()
                     if (_uiState.value.activeWorkspaceDestination == WorkspaceDestination.HOME) {
                         refreshHomeOverview()
@@ -424,6 +453,7 @@ class HermesShellViewModel(
                     coordinator.clearVolatileLaneBPrompt()
                     smartReplyPollJob?.cancel()
                     smartReplyPollJob = null
+                    stopGroupRoomPolling()
                     _uiState.value.activeServer?.serverId?.let { activeServerId ->
                         viewModelScope.launch {
                             runCatching { store.clearRunningSessions(activeServerId) }
@@ -548,6 +578,46 @@ class HermesShellViewModel(
                     }
                 }
             }
+            is GatewayEvent.ClarifyRequest -> {
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    val canonicalSid = event.meta.sessionId
+                        .takeIf { it.isNotBlank() }
+                        ?.let(::resolveStoredSessionId)
+                        ?: _uiState.value.activeSessionId
+                    val profile = sessionProfileIndex[canonicalSid] ?: _uiState.value.activeProfileName
+                    val qText = event.payload.question?.takeIf { it.isNotBlank() }
+                        ?: "Hermes has a question for you"
+                    onBackgroundApprovalArrived?.invoke(
+                        event.payload.promptId,
+                        profile,
+                        canonicalSid,
+                        "Question from Hermes",
+                        qText,
+                    )
+                }
+            }
+            is GatewayEvent.ApprovalRequest -> {
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    val canonicalSid = event.meta.sessionId
+                        .takeIf { it.isNotBlank() }
+                        ?.let(::resolveStoredSessionId)
+                        ?: _uiState.value.activeSessionId
+                    val profile = sessionProfileIndex[canonicalSid] ?: _uiState.value.activeProfileName
+                    val isClarify = event.payload.kind == "clarify"
+                    val title = if (isClarify) "Question from Hermes" else "Approval required"
+                    val preview = (if (isClarify) event.payload.question else event.payload.command)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: event.payload.description?.takeIf { it.isNotBlank() }
+                        ?: if (isClarify) "Hermes has a question for you" else "Action requires approval"
+                    onBackgroundApprovalArrived?.invoke(
+                        event.payload.promptId,
+                        profile,
+                        canonicalSid,
+                        title,
+                        preview,
+                    )
+                }
+            }
             is GatewayEvent.ToolComplete -> {
                 val diff = event.payload.inlineDiff?.takeIf { it.isNotBlank() } ?: return
                 val artifact = ArtifactItem(
@@ -570,6 +640,21 @@ class HermesShellViewModel(
                 sessionsChangedDebounceJob = viewModelScope.launch {
                     delay(450L)
                     refreshRecentSessionsForActiveProfile()
+                }
+            }
+            is GatewayEvent.GroupsChanged -> {
+                groupRoomsChangedDebounceJob?.cancel()
+                groupRoomsChangedDebounceJob = viewModelScope.launch {
+                    delay(350L)
+                    refreshGroupRooms()
+                    val curRoomId = _uiState.value.groupRooms.activeRoomId
+                    val targetIds = event.payload.roomIds
+                    if (_uiState.value.activeWorkspaceDestination == WorkspaceDestination.GROUP_ROOM &&
+                        !curRoomId.isNullOrBlank() &&
+                        (targetIds == null || curRoomId in targetIds)
+                    ) {
+                        syncActiveGroupRoom(curRoomId)
+                    }
                 }
             }
             is GatewayEvent.SessionUsage -> {
@@ -615,6 +700,94 @@ class HermesShellViewModel(
                 }
                 if (!completedSid.isNullOrBlank() && completedSid == _uiState.value.activeSessionId) {
                     scheduleSmartReplyPoll(completedSid, afterTurnEnded = true)
+                }
+                onBackgroundLiveTurnUpdate?.invoke(false, "", "", null, completedSid, _uiState.value.activeProfileName)
+            }
+            is GatewayEvent.MessageStart -> {
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    val sid = event.meta.sessionId.takeIf { it.isNotBlank() }?.let(::resolveStoredSessionId)
+                        ?: _uiState.value.activeSessionId
+                    val title = _uiState.value.sessions.firstOrNull { it.sessionId == sid }?.title?.ifBlank { null }
+                        ?: "Hermes"
+                    onBackgroundLiveTurnUpdate?.invoke(
+                        true,
+                        title,
+                        "Thinking…",
+                        20,
+                        sid,
+                        _uiState.value.activeProfileName,
+                    )
+                }
+            }
+            is GatewayEvent.ToolStart -> {
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    val sid = event.meta.sessionId.takeIf { it.isNotBlank() }?.let(::resolveStoredSessionId)
+                        ?: _uiState.value.activeSessionId
+                    val title = _uiState.value.sessions.firstOrNull { it.sessionId == sid }?.title?.ifBlank { null }
+                        ?: "Hermes"
+                    val toolName = event.payload.name.ifBlank { "tool" }
+                    onBackgroundLiveTurnUpdate?.invoke(
+                        true,
+                        title,
+                        "Running $toolName…",
+                        55,
+                        sid,
+                        _uiState.value.activeProfileName,
+                    )
+                }
+            }
+            is GatewayEvent.ToolProgress -> {
+                if (!NotificationActionRegistry.isAppInForeground) {
+                    val sid = event.meta.sessionId.takeIf { it.isNotBlank() }?.let(::resolveStoredSessionId)
+                        ?: _uiState.value.activeSessionId
+                    val title = _uiState.value.sessions.firstOrNull { it.sessionId == sid }?.title?.ifBlank { null }
+                        ?: "Hermes"
+                    val statusText = event.payload.message?.takeIf { it.isNotBlank() }
+                        ?: "Running ${event.payload.name.ifBlank { "tool" }}…"
+                    val pct = event.payload.percent ?: 75
+                    onBackgroundLiveTurnUpdate?.invoke(
+                        true,
+                        title,
+                        statusText.take(96),
+                        pct,
+                        sid,
+                        _uiState.value.activeProfileName,
+                    )
+                }
+            }
+            is GatewayEvent.ErrorEvent -> {
+                onBackgroundLiveTurnUpdate?.invoke(false, "", "", null, _uiState.value.activeSessionId, _uiState.value.activeProfileName)
+            }
+            is GatewayEvent.NotificationShow -> {
+                val payload = event.payload
+                val key = payload.key?.takeIf { it.isNotBlank() }
+                    ?: payload.id?.takeIf { it.isNotBlank() }
+                    ?: "notice_${System.currentTimeMillis()}"
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            gatewayNotices = cur.parity.gatewayNotices + (key to payload),
+                        )
+                    )
+                }
+                val ttl = payload.ttlMs
+                if (ttl != null && ttl > 0L) {
+                    viewModelScope.launch {
+                        delay(ttl.coerceAtMost(60_000L))
+                        dismissGatewayNotice(key)
+                    }
+                }
+            }
+            is GatewayEvent.NotificationClear -> {
+                val clearKey = event.payload.key?.trim()
+                val clearScope = event.payload.scope?.trim()
+                _uiState.update { cur ->
+                    val next = if (clearKey.isNullOrBlank() || clearScope.equals("all", ignoreCase = true)) {
+                        emptyMap()
+                    } else {
+                        cur.parity.gatewayNotices - clearKey
+                    }
+                    cur.copy(parity = cur.parity.copy(gatewayNotices = next))
                 }
             }
             else -> Unit
@@ -1027,6 +1200,7 @@ class HermesShellViewModel(
     }
 
     fun onAppForegrounded() {
+        onBackgroundLiveTurnUpdate?.invoke(false, "", "", null, _uiState.value.activeSessionId, _uiState.value.activeProfileName)
         val st = _uiState.value
         if (st.activeServer == null) return
         when (st.connectionState) {
@@ -1368,7 +1542,20 @@ class HermesShellViewModel(
                 sizeBytes = attachment.sizeBytes,
             )
         }
-        val activeSid = _uiState.value.activeSessionId
+        val stateNow = _uiState.value
+        val activeRoomId = stateNow.groupRooms.activeRoomId
+        if (stateNow.activeWorkspaceDestination == WorkspaceDestination.GROUP_ROOM && activeRoomId != null) {
+            _uiState.update { cur ->
+                val updated = (cur.groupRooms.attachments + newChips).take(8)
+                perRoomAttachments[activeRoomId] = updated
+                cur.copy(groupRooms = cur.groupRooms.copy(attachments = updated))
+            }
+            if (!bannerMessage.isNullOrBlank()) {
+                showTransientChatBanner(bannerMessage)
+            }
+            return
+        }
+        val activeSid = stateNow.activeSessionId
         _uiState.update { cur ->
             val updated = cur.attachments + newChips
             if (activeSid != null) {
@@ -3387,6 +3574,13 @@ class HermesShellViewModel(
                     SessionKey(serverId, profileName, sessionId),
                     isRunning = snapshot.running,
                 )
+                coordinator.reconcileSnapshotPrompts(
+                    serverId = serverId,
+                    profileName = profileName,
+                    sessionId = sessionId,
+                    prompts = snapshot.prompts,
+                    openRequests = snapshot.openRequests,
+                )
             }
 
             fetchServerSessionContextUsage(
@@ -3424,6 +3618,7 @@ class HermesShellViewModel(
     fun openModelPicker() {
         _uiState.update { it.copy(modelPickerOpen = true) }
         refreshModelOptionsCatalog()
+        refreshAccountUsage()
     }
 
     fun dismissModelPicker() {
@@ -4066,21 +4261,45 @@ class HermesShellViewModel(
     }
 
     fun selectModelForChat(model: String, provider: String?) {
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            val savedPreset = cur.parity.modelPresets[model]
+            val restoredWire = savedPreset?.reasoningEffortWire ?: cur.reasoningEffortWire
+            val restoredLabel = if (savedPreset != null) {
+                com.hermes.android.ui.dock.formatReasoningEffortLabel(savedPreset.reasoningEffortWire)
+            } else {
+                cur.reasoningEffort
+            }
+            cur.copy(
                 activeModelLabel = model,
-                activeProviderName = provider ?: it.activeProviderName,
+                activeProviderName = provider ?: cur.activeProviderName,
                 modelOverrideActive = true,
+                reasoningEffort = restoredLabel,
+                reasoningEffortWire = restoredWire,
+                parity = cur.parity.copy(
+                    fastModeEnabled = savedPreset?.fastMode ?: cur.parity.fastModeEnabled,
+                ),
             )
         }
     }
 
     fun selectReasoningForChat(label: String?, wire: String?) {
+        val currentModel = _uiState.value.activeModelLabel
+        val fastMode = _uiState.value.parity.fastModeEnabled
         _uiState.update {
             it.copy(
                 reasoningEffort = label,
                 reasoningEffortWire = wire,
             )
+        }
+        if (currentModel.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching {
+                    settingsRepository.saveModelPreset(
+                        currentModel,
+                        ModelPreset(reasoningEffortWire = wire, fastMode = fastMode),
+                    )
+                }
+            }
         }
     }
 
@@ -4247,10 +4466,11 @@ class HermesShellViewModel(
                     delivered = try {
                         gatewayClient.respondApproval(
                             ApprovalRespondParams(
-                                sessionId = pending.sessionId,
+                                sessionId = resolveRuntimeSessionId(pending.sessionId),
                                 executionGeneration = pending.executionGeneration!!,
                                 promptId = requestId,
                                 choice = choice,
+                                profile = pending.profileName.takeIf { it.isNotBlank() && it != "default" },
                             )
                         )
                         true
@@ -4274,6 +4494,93 @@ class HermesShellViewModel(
                 inFlightApprovals.remove(requestId)
             }
         }
+    }
+
+    fun respondToLaneAClarify(
+        requestId: String,
+        answerText: String,
+        answersByQid: Map<String, String?>? = null,
+        cancelled: Boolean = false,
+    ) {
+        if (!inFlightApprovals.add(requestId)) return
+        viewModelScope.launch {
+            try {
+                val serverId = _uiState.value.activeServer?.serverId ?: return@launch
+                val pending = _uiState.value.pendingLaneARequests.firstOrNull { it.requestId == requestId }
+                val incoming = openServerRequests.remove(requestId)
+                var delivered = false
+
+                if (incoming != null) {
+                    val response = if (cancelled) {
+                        com.hermes.android.protocol.model.ClarifyClientResponse(
+                            answers = null,
+                            outcome = "cancelled",
+                        )
+                    } else {
+                        val map = answersByQid?.takeIf { it.isNotEmpty() } ?: run {
+                            val clarifyPayload = (incoming.payload as? ServerRequestPayload.Clarify)
+                                ?: pending?.payloadJson?.let { raw ->
+                                    runCatching {
+                                        HermesJson.decodeFromString(ServerRequestPayload.Clarify.serializer(), raw)
+                                    }.getOrNull()
+                                }
+                            val firstQid = clarifyPayload?.questions?.firstOrNull()?.qid ?: "q0"
+                            mapOf(firstQid to answerText)
+                        }
+                        com.hermes.android.protocol.model.ClarifyClientResponse(
+                            answers = map,
+                            outcome = "submitted",
+                        )
+                    }
+                    delivered = runCatching {
+                        incoming.respondTyped(
+                            com.hermes.android.protocol.model.ClarifyClientResponse.serializer(),
+                            response,
+                        )
+                    }.isSuccess
+                }
+
+                if (!delivered && pending != null && pending.executionGeneration != null) {
+                    delivered = try {
+                        gatewayClient.respondClarify(
+                            com.hermes.android.protocol.model.ClarifyRespondParams(
+                                sessionId = resolveRuntimeSessionId(pending.sessionId),
+                                executionGeneration = pending.executionGeneration!!,
+                                promptId = requestId,
+                                answer = JsonPrimitive(if (cancelled) "" else answerText),
+                                profile = pending.profileName.takeIf { it.isNotBlank() && it != "default" },
+                            )
+                        )
+                        true
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        _uiState.update {
+                            it.copy(chatActionBanner = "Clarify reply failed: ${t.message?.take(120) ?: "disconnected"}")
+                        }
+                        false
+                    }
+                }
+
+                if (delivered) {
+                    store.resolvePendingServerRequest(
+                        serverId = serverId,
+                        requestId = requestId,
+                        status = if (cancelled) "cancelled" else "submitted",
+                    )
+                } else if (incoming == null && pending?.executionGeneration == null) {
+                    _uiState.update {
+                        it.copy(chatActionBanner = "Unable to submit answer while offline — reconnect and retry.")
+                    }
+                }
+            } finally {
+                inFlightApprovals.remove(requestId)
+            }
+        }
+    }
+
+    fun cancelLaneAClarify(requestId: String) {
+        respondToLaneAClarify(requestId = requestId, answerText = "", cancelled = true)
     }
 
     fun submitLaneBSecret(requestId: String, secretChars: CharArray) {
@@ -4324,12 +4631,16 @@ class HermesShellViewModel(
                 controlPlane = it.controlPlane.copy(statusBanner = null),
             )
         }
+        if (destination != WorkspaceDestination.GROUP_ROOM) {
+            stopGroupRoomPolling()
+        }
         when (destination) {
             WorkspaceDestination.HOME -> refreshHomeOverview()
             WorkspaceDestination.KANBAN -> refreshKanban()
             WorkspaceDestination.COMMAND_CENTER -> refreshCommandCenter()
             WorkspaceDestination.FILES_GIT -> {
                 refreshFilesAndGit()
+                refreshGitBranches()
                 refreshRollbackCheckpoints()
             }
             WorkspaceDestination.STARMAP -> refreshStarmap()
@@ -4340,7 +4651,11 @@ class HermesShellViewModel(
             WorkspaceDestination.SKILLS_MCP -> refreshSkillsMcpPlugins()
             WorkspaceDestination.MEMORY -> refreshMemoryStatus()
             WorkspaceDestination.CONNECTORS -> refreshConnectorsAndWebhooks()
-            WorkspaceDestination.ANALYTICS -> refreshAnalytics()
+            WorkspaceDestination.ANALYTICS -> {
+                refreshAnalytics()
+                refreshAccountUsage()
+            }
+            WorkspaceDestination.HOST_CONFIG -> refreshHostConfig()
             WorkspaceDestination.LOGS -> refreshHostLogs()
             WorkspaceDestination.SETTINGS -> {
                 refreshSmartRepliesPluginStatus()
@@ -5367,16 +5682,20 @@ class HermesShellViewModel(
             return true
         }
         if (pending.kind == "clarify") {
-            val clarify = runCatching {
+            val clarifyChoices = runCatching {
                 HermesJson.decodeFromString(
                     com.hermes.android.protocol.model.ServerRequestPayload.Clarify.serializer(),
                     pending.payloadJson,
-                )
-            }.getOrNull()
-            val choices = clarify?.questions?.firstOrNull()?.choices.orEmpty()
-            val matched = parseSpokenClarifyChoice(transcript, choices)
+                ).questions.firstOrNull()?.choices
+            }.getOrNull() ?: runCatching {
+                HermesJson.decodeFromString(
+                    com.hermes.android.protocol.model.CanonicalPendingPrompt.serializer(),
+                    pending.payloadJson,
+                ).choices
+            }.getOrNull().orEmpty()
+            val matched = parseSpokenClarifyChoice(transcript, clarifyChoices)
             if (matched != null) {
-                respondToLaneAApproval(pending.requestId, matched)
+                respondToLaneAClarify(pending.requestId, matched)
                 showTransientChatBanner("Answered: $matched")
                 return true
             }
@@ -7135,6 +7454,1680 @@ class HermesShellViewModel(
         settingsRepository.setNotifyChatTurnEnd(s.notifyChatTurnEnd)
         runCatching { com.hermes.android.data.repository.CronNotificationMode.valueOf(s.cronNotificationMode) }
             .getOrNull()?.let { settingsRepository.setCronNotificationMode(it) }
+        runCatching { com.hermes.android.ui.theme.UiDesignStyle.valueOf(s.uiDesignStyle) }
+            .getOrNull()?.let { settingsRepository.setUiDesignStyle(it) }
+        settingsRepository.setHapticsEnabled(s.hapticsEnabled)
+    }
+
+    // ── Hosted Multi-Bot Group Rooms (`groups.*`) ───────────────────────────────────────────
+
+    fun refreshGroupRooms() {
+        val state = _uiState.value
+        if (state.connectionState !is ConnectionState.Connected) return
+        val profile = state.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isLoadingRooms = true, roomsError = null)) }
+            val capResult = runCatching { gatewayClient.getGroupCapabilities(profile = profile) }
+            capResult.onFailure { err ->
+                val isUnsupported = err is JsonRpcGatewayException && err.code == -32601
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            isLoadingRooms = false,
+                            isSupported = !isUnsupported,
+                            unavailableReason = if (isUnsupported) {
+                                "Gateway does not support hosted group rooms yet. Update Hermes Agent to enable them."
+                            } else {
+                                err.message
+                            },
+                            roomsError = if (isUnsupported) null else (err.message ?: "Failed to load group capabilities"),
+                        )
+                    )
+                }
+                return@launch
+            }
+            val caps = capResult.getOrNull()
+            val listResult = runCatching { gatewayClient.listGroupRooms(profile = profile) }
+            listResult.onSuccess { res ->
+                val driverMissingReason = if (caps != null && !caps.driver) {
+                    "Group room driver is not running on the gateway."
+                } else null
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            capabilities = caps,
+                            isSupported = true,
+                            unavailableReason = driverMissingReason,
+                            rooms = res.rooms,
+                            isLoadingRooms = false,
+                            roomsError = null,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            capabilities = caps ?: cur.groupRooms.capabilities,
+                            isLoadingRooms = false,
+                            roomsError = err.message ?: "Failed to load group rooms",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun openCreateGroupRoomSheet() {
+        refreshGroupRooms()
+        _uiState.update { cur ->
+            cur.copy(
+                groupRooms = cur.groupRooms.copy(
+                    createRoomSheetOpen = true,
+                    createRoomError = null,
+                )
+            )
+        }
+    }
+
+    fun dismissCreateGroupRoomSheet() {
+        _uiState.update { cur ->
+            cur.copy(
+                groupRooms = cur.groupRooms.copy(
+                    createRoomSheetOpen = false,
+                    createRoomError = null,
+                )
+            )
+        }
+    }
+
+    fun createGroupRoom(
+        name: String,
+        memberProfiles: List<String>,
+        handlesByProfile: Map<String, String>,
+        purpose: String,
+        routing: String,
+        leadProfile: String?,
+    ) {
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(createRoomError = "Enter a room name")) }
+            return
+        }
+        val distinctProfiles = memberProfiles.distinct()
+        if (distinctProfiles.size !in 2..6) {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(createRoomError = "Pick between 2 and 6 bots")) }
+            return
+        }
+        val state = _uiState.value
+        val activeProfile = state.activeProfileName
+        val usedHandles = HashSet<String>()
+        val inputs = distinctProfiles.map { profName ->
+            val profileRow = state.profiles.firstOrNull { it.name == profName }
+            val rawHandle = handlesByProfile[profName]?.trim().orEmpty().ifBlank { profName }
+            val handle = GroupRoomHelpers.deriveSafeHandle(rawHandle, usedHandles)
+            usedHandles.add(handle)
+            val memberId = "m-${profName.lowercase().replace(Regex("[^a-z0-9._-]+"), "-")}-${UUID.randomUUID().toString().take(6)}"
+            RoomMemberInput(
+                memberId = memberId,
+                profile = profName,
+                handle = handle,
+                displayName = profileRow?.displayName?.takeIf { it.isNotBlank() } ?: profName,
+            )
+        }
+        val roomId = "room-${UUID.randomUUID().toString().take(12)}"
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isCreatingRoom = true, createRoomError = null)) }
+            runCatching {
+                val created = gatewayClient.createGroupRoom(
+                    roomId = roomId,
+                    name = trimmedName,
+                    members = inputs,
+                    profile = activeProfile,
+                )
+                val cleanPurpose = purpose.trim()
+                val cleanRouting = routing.takeIf { it in setOf("everyone", "lead", "auto") } ?: "everyone"
+                val leadMemberId = if (cleanRouting == "lead") {
+                    created.room.members.firstOrNull { it.profile == leadProfile }?.effectiveId
+                } else null
+                if (cleanPurpose.isNotEmpty() || cleanRouting != "everyone") {
+                    runCatching {
+                        gatewayClient.setGroupRoomContext(
+                            roomId = created.room.roomId,
+                            eventId = "ctx-${UUID.randomUUID()}",
+                            purpose = cleanPurpose,
+                            notes = "",
+                            routing = cleanRouting,
+                            leadMemberId = leadMemberId,
+                            profile = activeProfile,
+                        )
+                    }
+                }
+                created.room
+            }.onSuccess { room ->
+                _uiState.update { cur ->
+                    val updatedRooms = listOf(room) + cur.groupRooms.rooms.filterNot { it.roomId == room.roomId }
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            rooms = updatedRooms,
+                            createRoomSheetOpen = false,
+                            isCreatingRoom = false,
+                            createRoomError = null,
+                        )
+                    )
+                }
+                openGroupRoom(room.roomId)
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            isCreatingRoom = false,
+                            createRoomError = err.message ?: "Could not create group room",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun openGroupRoom(roomId: String) {
+        val prevRoomId = _uiState.value.groupRooms.activeRoomId
+        if (prevRoomId != null && prevRoomId != roomId) {
+            perRoomDrafts[prevRoomId] = _uiState.value.groupRooms.composerDraft
+            perRoomAttachments[prevRoomId] = _uiState.value.groupRooms.attachments
+        }
+        val restoredDraft = perRoomDrafts[roomId].orEmpty()
+        val restoredAttachments = perRoomAttachments[roomId].orEmpty()
+        _uiState.update { cur ->
+            val switchingRoom = cur.groupRooms.activeRoomId != roomId
+            cur.copy(
+                groupRooms = cur.groupRooms.copy(
+                    activeRoomId = roomId,
+                    activeRoomState = if (switchingRoom) null else cur.groupRooms.activeRoomState,
+                    activeRoomEvents = if (switchingRoom) emptyList() else cur.groupRooms.activeRoomEvents,
+                    activeRoomAuthorityEpoch = if (switchingRoom) null else cur.groupRooms.activeRoomAuthorityEpoch,
+                    latestSeq = if (switchingRoom) 0L else cur.groupRooms.latestSeq,
+                    isLoadingActiveRoom = true,
+                    activeRoomError = null,
+                    composerDraft = restoredDraft,
+                    attachments = restoredAttachments,
+                    pendingSendIntent = if (switchingRoom) null else cur.groupRooms.pendingSendIntent,
+                    sendError = null,
+                )
+            )
+        }
+        navigateToWorkspace(WorkspaceDestination.GROUP_ROOM)
+        startGroupRoomPolling(roomId)
+    }
+
+    private fun startGroupRoomPolling(roomId: String) {
+        groupRoomPollJob?.cancel()
+        groupRoomPollJob = viewModelScope.launch {
+            while (true) {
+                if (_uiState.value.activeWorkspaceDestination != WorkspaceDestination.GROUP_ROOM ||
+                    _uiState.value.groupRooms.activeRoomId != roomId
+                ) {
+                    break
+                }
+                if (_uiState.value.connectionState is ConnectionState.Connected) {
+                    syncActiveGroupRoom(roomId)
+                }
+                val intervalMs = if (_uiState.value.groupRooms.activeRoomState?.changeEvents == true) 3_500L else 2_000L
+                delay(intervalMs)
+            }
+        }
+    }
+
+    private fun stopGroupRoomPolling() {
+        groupRoomPollJob?.cancel()
+        groupRoomPollJob = null
+    }
+
+    suspend fun syncActiveGroupRoom(roomId: String) {
+        val state = _uiState.value
+        if (state.connectionState !is ConnectionState.Connected) return
+        val profile = state.activeProfileName
+        val stateRes = runCatching {
+            gatewayClient.getGroupRoomState(roomId = roomId, profile = profile)
+        }.onFailure { err ->
+            _uiState.update { cur ->
+                if (cur.groupRooms.activeRoomId != roomId) cur
+                else cur.copy(
+                    groupRooms = cur.groupRooms.copy(
+                        isLoadingActiveRoom = false,
+                        activeRoomError = err.message ?: "Failed to refresh room state",
+                    )
+                )
+            }
+        }.getOrNull() ?: return
+
+        val curGroupState = _uiState.value.groupRooms
+        if (curGroupState.activeRoomId != roomId) return
+
+        val newEpoch = stateRes.room.authorityEpoch
+        val epochChanged = curGroupState.activeRoomAuthorityEpoch != null &&
+            curGroupState.activeRoomAuthorityEpoch != newEpoch
+        var sinceSeq = if (epochChanged) 0L else curGroupState.latestSeq
+        val accumulated = if (epochChanged) mutableListOf() else curGroupState.activeRoomEvents.toMutableList()
+        val seenIds = accumulated.mapTo(HashSet()) { it.eventId }
+
+        var hasMore = true
+        var pages = 0
+        while (hasMore && pages < 8) {
+            val logPage = runCatching {
+                gatewayClient.getGroupRoomLog(
+                    roomId = roomId,
+                    sinceSeq = sinceSeq,
+                    limit = 200,
+                    profile = profile,
+                )
+            }.getOrNull() ?: break
+            for (ev in logPage.events) {
+                if (seenIds.add(ev.eventId)) {
+                    accumulated.add(ev)
+                }
+            }
+            val nextCursor = maxOf(sinceSeq, logPage.cursor, logPage.latestSeq)
+            hasMore = logPage.hasMore && nextCursor > sinceSeq
+            sinceSeq = nextCursor
+            pages += 1
+        }
+        accumulated.sortBy { it.seq }
+
+        _uiState.update { cur ->
+            if (cur.groupRooms.activeRoomId != roomId) cur
+            else cur.copy(
+                groupRooms = cur.groupRooms.copy(
+                    activeRoomState = stateRes,
+                    activeRoomEvents = accumulated,
+                    activeRoomAuthorityEpoch = newEpoch,
+                    latestSeq = sinceSeq,
+                    isLoadingActiveRoom = false,
+                    activeRoomError = null,
+                    rooms = cur.groupRooms.rooms.map { if (it.roomId == roomId) stateRes.room else it },
+                )
+            )
+        }
+    }
+
+    fun updateGroupComposerDraft(text: String) {
+        val roomId = _uiState.value.groupRooms.activeRoomId
+        if (roomId != null) {
+            if (text.isNotBlank()) perRoomDrafts[roomId] = text else perRoomDrafts.remove(roomId)
+        }
+        _uiState.update { cur ->
+            cur.copy(groupRooms = cur.groupRooms.copy(composerDraft = text, sendError = null))
+        }
+    }
+
+    fun removeGroupAttachment(chipId: String) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        _uiState.update { cur ->
+            val updated = cur.groupRooms.attachments.filterNot { it.id == chipId }
+            perRoomAttachments[roomId] = updated
+            cur.copy(groupRooms = cur.groupRooms.copy(attachments = updated))
+        }
+    }
+
+    fun sendGroupMessage() {
+        val cur = _uiState.value
+        val roomId = cur.groupRooms.activeRoomId ?: return
+        val text = cur.groupRooms.composerDraft.trim()
+        val staged = cur.groupRooms.attachments
+        if ((text.isEmpty() && staged.isEmpty()) || cur.groupRooms.isSending) return
+        if (cur.connectionState !is ConnectionState.Connected) {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(sendError = "Not connected to gateway")) }
+            return
+        }
+        val eventId = "evt-${UUID.randomUUID()}"
+        val threadId = eventId
+        val profile = cur.activeProfileName
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    groupRooms = it.groupRooms.copy(
+                        isSending = true,
+                        sendError = null,
+                        composerDraft = "",
+                        attachments = emptyList(),
+                    )
+                )
+            }
+            perRoomDrafts.remove(roomId)
+            perRoomAttachments.remove(roomId)
+
+            val uploaded = mutableListOf<RoomAttachmentManifestItem>()
+            var uploadError: String? = null
+            for (chip in staged) {
+                val path = chip.localPath ?: continue
+                val file = File(path)
+                if (!file.exists()) continue
+                val bytes = runCatching { withContext(Dispatchers.IO) { file.readBytes() } }.getOrNull() ?: continue
+                if (bytes.size > 15_000_000) {
+                    uploadError = "${chip.label} exceeds 15 MB room attachment limit"
+                    break
+                }
+                val b64 = Base64.getEncoder().encodeToString(bytes)
+                val mime = chip.mimeType ?: if (chip.kind == "image") "image/jpeg" else "application/octet-stream"
+                val kind = when {
+                    chip.kind == "image" || mime.startsWith("image/") -> "image"
+                    mime == "application/pdf" -> "pdf"
+                    else -> "file"
+                }
+                val res = runCatching {
+                    gatewayClient.uploadGroupAttachment(
+                        roomId = roomId,
+                        uploadId = "up-${UUID.randomUUID()}",
+                        kind = kind,
+                        name = chip.label,
+                        mime = mime,
+                        dataBase64 = b64,
+                        profile = profile,
+                    )
+                }
+                res.onSuccess { att -> uploaded.add(att.toManifestItem()) }
+                    .onFailure { err -> uploadError = err.message ?: "Attachment upload failed" }
+                if (uploadError != null) break
+            }
+
+            if (uploadError != null) {
+                perRoomDrafts[roomId] = text
+                perRoomAttachments[roomId] = staged
+                _uiState.update { st ->
+                    st.copy(
+                        groupRooms = st.groupRooms.copy(
+                            isSending = false,
+                            composerDraft = text,
+                            attachments = staged,
+                            sendError = uploadError,
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val intent = PendingGroupSendIntent(
+                roomId = roomId,
+                eventId = eventId,
+                threadId = threadId,
+                text = text,
+                uploadedManifest = uploaded,
+            )
+            executeGroupSendIntent(intent, profile)
+        }
+    }
+
+    fun retryPendingGroupSend() {
+        val intent = _uiState.value.groupRooms.pendingSendIntent ?: return
+        if (_uiState.value.groupRooms.isSending) return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isSending = true, sendError = null)) }
+            executeGroupSendIntent(intent, profile)
+        }
+    }
+
+    fun dismissPendingGroupSend() {
+        val intent = _uiState.value.groupRooms.pendingSendIntent ?: return
+        perRoomDrafts[intent.roomId] = intent.text
+        _uiState.update { st ->
+            st.copy(
+                groupRooms = st.groupRooms.copy(
+                    pendingSendIntent = null,
+                    sendError = null,
+                    composerDraft = if (st.groupRooms.composerDraft.isBlank()) intent.text else st.groupRooms.composerDraft,
+                )
+            )
+        }
+    }
+
+    private suspend fun executeGroupSendIntent(intent: PendingGroupSendIntent, profile: String) {
+        val res = runCatching {
+            gatewayClient.sendGroupMessage(
+                roomId = intent.roomId,
+                eventId = intent.eventId,
+                text = intent.text,
+                threadId = intent.threadId,
+                attachments = intent.uploadedManifest.takeIf { it.isNotEmpty() },
+                profile = profile,
+            )
+        }
+        res.onSuccess { sent ->
+            _uiState.update { st ->
+                val curEvents = st.groupRooms.activeRoomEvents
+                val nextEvents = if (curEvents.any { it.eventId == sent.event.eventId }) {
+                    curEvents
+                } else {
+                    (curEvents + sent.event).sortedBy { it.seq }
+                }
+                st.copy(
+                    groupRooms = st.groupRooms.copy(
+                        isSending = false,
+                        pendingSendIntent = null,
+                        sendError = null,
+                        activeRoomEvents = nextEvents,
+                        latestSeq = maxOf(st.groupRooms.latestSeq, sent.event.seq),
+                    )
+                )
+            }
+            syncActiveGroupRoom(intent.roomId)
+        }.onFailure { err ->
+            val isProvedUnadmitted = err is JsonRpcGatewayException && err.admitted == false
+            if (isProvedUnadmitted) {
+                perRoomDrafts[intent.roomId] = intent.text
+                _uiState.update { st ->
+                    st.copy(
+                        groupRooms = st.groupRooms.copy(
+                            isSending = false,
+                            pendingSendIntent = null,
+                            composerDraft = if (st.groupRooms.composerDraft.isBlank()) intent.text else st.groupRooms.composerDraft,
+                            sendError = err.message ?: "Message not admitted by room driver",
+                        )
+                    )
+                }
+            } else {
+                // Keep exact eventId in pendingSendIntent so Retry is guaranteed idempotent on the gateway.
+                _uiState.update { st ->
+                    st.copy(
+                        groupRooms = st.groupRooms.copy(
+                            isSending = false,
+                            pendingSendIntent = intent,
+                            sendError = err.message ?: "Delivery unconfirmed -- tap Retry to resend safely",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopGroupRoom() {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isStopping = true)) }
+            runCatching {
+                gatewayClient.stopGroupRoom(
+                    roomId = roomId,
+                    cancelId = "stop-${UUID.randomUUID()}",
+                    profile = profile,
+                )
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Stop failed")
+            }
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isStopping = false)) }
+            syncActiveGroupRoom(roomId)
+        }
+    }
+
+    fun continueGroupDiscussion(discussionEventId: String) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.continueGroupRoom(
+                    roomId = roomId,
+                    discussionEventId = discussionEventId,
+                    profile = profile,
+                )
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Could not continue discussion")
+            }
+            syncActiveGroupRoom(roomId)
+        }
+    }
+
+    fun approveGroupTask(action: RoomPendingAction, choice: String) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val reqId = action.requestId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.approveGroupTask(
+                    roomId = roomId,
+                    memberId = action.memberId,
+                    taskId = action.taskId,
+                    executionGeneration = action.executionGeneration,
+                    choice = choice,
+                    requestId = reqId,
+                    profile = profile,
+                )
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Approval failed")
+            }
+            syncActiveGroupRoom(roomId)
+        }
+    }
+
+    fun retryGroupTask(action: RoomPendingAction) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.retryGroupTask(
+                    roomId = roomId,
+                    taskId = action.taskId,
+                    memberId = action.memberId.takeIf { it.isNotBlank() },
+                    executionGeneration = action.executionGeneration.takeIf { it > 0 },
+                    profile = profile,
+                )
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Retry failed")
+            }
+            syncActiveGroupRoom(roomId)
+        }
+    }
+
+    fun discardGroupTask(action: RoomPendingAction) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.discardGroupTask(
+                    roomId = roomId,
+                    memberId = action.memberId,
+                    taskId = action.taskId,
+                    executionGeneration = action.executionGeneration,
+                    profile = profile,
+                )
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Discard failed")
+            }
+            syncActiveGroupRoom(roomId)
+        }
+    }
+
+    fun openGroupRoomSettings() {
+        _uiState.update { it.copy(groupRooms = it.groupRooms.copy(roomSettingsSheetOpen = true)) }
+    }
+
+    fun dismissGroupRoomSettings() {
+        _uiState.update { it.copy(groupRooms = it.groupRooms.copy(roomSettingsSheetOpen = false)) }
+    }
+
+    fun renameGroupRoom(newName: String) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = true)) }
+            runCatching {
+                gatewayClient.renameGroupRoom(
+                    roomId = roomId,
+                    eventId = "rename-${UUID.randomUUID()}",
+                    name = trimmed,
+                    profile = profile,
+                )
+            }.onSuccess { res ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            isUpdatingRoom = false,
+                            rooms = cur.groupRooms.rooms.map { if (it.roomId == roomId) res.room else it },
+                        )
+                    )
+                }
+                syncActiveGroupRoom(roomId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = false)) }
+                showTransientChatBanner(err.message ?: "Rename failed")
+            }
+        }
+    }
+
+    fun updateGroupRoomContext(purpose: String, notes: String, routing: String, leadMemberId: String?) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = true)) }
+            runCatching {
+                gatewayClient.setGroupRoomContext(
+                    roomId = roomId,
+                    eventId = "ctx-${UUID.randomUUID()}",
+                    purpose = purpose.trim(),
+                    notes = notes.trim(),
+                    routing = routing,
+                    leadMemberId = if (routing == "lead") leadMemberId else null,
+                    profile = profile,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = false, roomSettingsSheetOpen = false)) }
+                syncActiveGroupRoom(roomId)
+            }.onFailure { err ->
+                _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = false)) }
+                showTransientChatBanner(err.message ?: "Failed to update room settings")
+            }
+        }
+    }
+
+    fun disbandGroupRoom() {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = true)) }
+            runCatching {
+                gatewayClient.disbandGroupRoom(
+                    roomId = roomId,
+                    cancelId = "disband-${UUID.randomUUID()}",
+                    profile = profile,
+                )
+            }.onSuccess {
+                stopGroupRoomPolling()
+                perRoomDrafts.remove(roomId)
+                perRoomAttachments.remove(roomId)
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            isUpdatingRoom = false,
+                            roomSettingsSheetOpen = false,
+                            activeRoomId = null,
+                            activeRoomState = null,
+                            activeRoomEvents = emptyList(),
+                            rooms = cur.groupRooms.rooms.filterNot { it.roomId == roomId },
+                        )
+                    )
+                }
+                navigateBackWorkspace()
+                showTransientChatBanner("Group room disbanded")
+            }.onFailure { err ->
+                _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isUpdatingRoom = false)) }
+                showTransientChatBanner(err.message ?: "Could not disband room")
+            }
+        }
+    }
+
+    fun downloadGroupAttachment(eventId: String, attachmentId: String) {
+        val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val key = "$eventId:$attachmentId"
+        if (key in _uiState.value.groupRooms.downloadedAttachments ||
+            key in _uiState.value.groupRooms.downloadingAttachmentIds
+        ) {
+            return
+        }
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { cur ->
+                cur.copy(
+                    groupRooms = cur.groupRooms.copy(
+                        downloadingAttachmentIds = cur.groupRooms.downloadingAttachmentIds + key,
+                    )
+                )
+            }
+            runCatching {
+                gatewayClient.downloadGroupAttachment(
+                    roomId = roomId,
+                    eventId = eventId,
+                    attachmentId = attachmentId,
+                    profile = profile,
+                )
+            }.onSuccess { downloaded ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            downloadedAttachments = cur.groupRooms.downloadedAttachments + (key to downloaded),
+                            downloadingAttachmentIds = cur.groupRooms.downloadingAttachmentIds - key,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        groupRooms = cur.groupRooms.copy(
+                            downloadingAttachmentIds = cur.groupRooms.downloadingAttachmentIds - key,
+                        )
+                    )
+                }
+                showTransientChatBanner(err.message ?: "Attachment download failed")
+            }
+        }
+    }
+
+    // ── Priority 3: Full Bot CRUD, SOUL.md & Avatar Assets ───────────────────────────────────
+
+    fun openCreateBotEditor() {
+        _uiState.update { cur ->
+            cur.copy(
+                parity = cur.parity.copy(
+                    botEditor = BotEditorUiState(
+                        isOpen = true,
+                        isCreateMode = true,
+                        model = cur.activeModelLabel,
+                        provider = cur.activeProviderName.orEmpty(),
+                    )
+                )
+            )
+        }
+    }
+
+    fun openEditBotEditor(profileName: String) {
+        val target = profileName.trim().ifBlank { return }
+        _uiState.update { cur ->
+            val cachedAvatar = cur.parity.botAvatarCache[target]
+            cur.copy(
+                parity = cur.parity.copy(
+                    botEditor = BotEditorUiState(
+                        isOpen = true,
+                        isCreateMode = false,
+                        profileName = target,
+                        avatarDataUrl = cachedAvatar,
+                        isLoading = true,
+                    )
+                )
+            )
+        }
+        viewModelScope.launch {
+            val ctx = activeEndpointContext()
+            val described = runCatching { gatewayClient.describeProfile(name = target, profile = target) }.getOrNull()
+            val soulFromRest = if (ctx != null) {
+                runCatching {
+                    restClient.getProfileSoul(ctx.serverId, ctx.endpoint, target, ctx.allowInsecureLan).content
+                }.getOrNull()
+            } else null
+            val avatarResp = runCatching { gatewayClient.getProfileAsset(name = target, asset = "avatar", profile = target) }.getOrNull()
+            val avatarData = avatarResp?.takeIf { it.found }?.data
+            _uiState.update { cur ->
+                val nextCache = if (!avatarData.isNullOrBlank()) {
+                    cur.parity.botAvatarCache + (target to avatarData)
+                } else {
+                    cur.parity.botAvatarCache
+                }
+                cur.copy(
+                    parity = cur.parity.copy(
+                        botAvatarCache = nextCache,
+                        botEditor = cur.parity.botEditor.copy(
+                            description = described?.description.orEmpty(),
+                            soulMarkdown = soulFromRest ?: described?.soul.orEmpty(),
+                            model = described?.model?.default.orEmpty(),
+                            provider = described?.model?.provider.orEmpty(),
+                            avatarDataUrl = avatarData ?: cur.parity.botEditor.avatarDataUrl,
+                            isLoading = false,
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun closeBotEditor() {
+        _uiState.update { cur ->
+            cur.copy(parity = cur.parity.copy(botEditor = BotEditorUiState(isOpen = false)))
+        }
+    }
+
+    fun saveBotEditor(
+        name: String,
+        description: String,
+        soulMarkdown: String,
+        model: String,
+        provider: String,
+        cloneFrom: String?,
+    ) {
+        val editor = _uiState.value.parity.botEditor
+        val targetName = if (editor.isCreateMode) name.trim() else editor.profileName.trim()
+        if (targetName.isBlank()) {
+            _uiState.update { cur ->
+                cur.copy(parity = cur.parity.copy(botEditor = cur.parity.botEditor.copy(error = "Bot name is required.")))
+            }
+            return
+        }
+        _uiState.update { cur ->
+            cur.copy(parity = cur.parity.copy(botEditor = cur.parity.botEditor.copy(isSaving = true, error = null)))
+        }
+        viewModelScope.launch {
+            val ctx = activeEndpointContext()
+            val result = runCatching {
+                if (editor.isCreateMode) {
+                    gatewayClient.createProfile(
+                        com.hermes.android.protocol.model.ProfilesCreateParams(
+                            name = targetName,
+                            description = description.takeIf { it.isNotBlank() },
+                            cloneFrom = cloneFrom?.takeIf { it.isNotBlank() },
+                            soul = soulMarkdown.takeIf { it.isNotBlank() },
+                            model = model.takeIf { it.isNotBlank() },
+                            provider = provider.takeIf { it.isNotBlank() },
+                            shareAuth = true,
+                        )
+                    )
+                } else {
+                    gatewayClient.configureProfile(
+                        com.hermes.android.protocol.model.ProfilesConfigureParams(
+                            profile = targetName,
+                            name = targetName,
+                            description = description,
+                            soul = soulMarkdown,
+                            model = model.takeIf { it.isNotBlank() },
+                            provider = provider.takeIf { it.isNotBlank() },
+                        )
+                    )
+                    if (ctx != null) {
+                        runCatching {
+                            restClient.updateProfileSoul(
+                                serverId = ctx.serverId,
+                                endpoint = ctx.endpoint,
+                                name = targetName,
+                                content = soulMarkdown,
+                                allowInsecureLan = ctx.allowInsecureLan,
+                            )
+                        }
+                    }
+                }
+                if (ctx != null) {
+                    runCatching { refreshProfilesAndFlushOutbox(ctx.serverId) }
+                }
+            }
+            result.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(botEditor = BotEditorUiState(isOpen = false)))
+                }
+                showTransientChatBanner(if (editor.isCreateMode) "Created bot '$targetName'" else "Saved bot '$targetName'")
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            botEditor = cur.parity.botEditor.copy(
+                                isSaving = false,
+                                error = err.message ?: "Failed to save bot profile.",
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun uploadBotAvatar(profileName: String, rawImageBytes: ByteArray) {
+        val target = profileName.trim().ifBlank { return }
+        viewModelScope.launch {
+            val dataUrl = withContext(Dispatchers.Default) {
+                com.hermes.android.ui.controlplane.BotAvatarEncoder.encodeSquareAvatarDataUrl(rawImageBytes, 256)
+            }
+            if (dataUrl.isNullOrBlank()) {
+                showTransientChatBanner("Could not encode avatar image")
+                return@launch
+            }
+            runCatching {
+                gatewayClient.setProfileAsset(
+                    com.hermes.android.protocol.model.ProfilesSetAssetParams(
+                        profile = target,
+                        name = target,
+                        asset = "avatar",
+                        data = dataUrl,
+                    )
+                )
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            botAvatarCache = cur.parity.botAvatarCache + (target to dataUrl),
+                            botEditor = if (cur.parity.botEditor.profileName == target) {
+                                cur.parity.botEditor.copy(avatarDataUrl = dataUrl)
+                            } else cur.parity.botEditor,
+                        )
+                    )
+                }
+                showTransientChatBanner("Updated avatar for $target")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to upload avatar")
+            }
+        }
+    }
+
+    fun removeBotAvatar(profileName: String) {
+        val target = profileName.trim().ifBlank { return }
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.setProfileAsset(
+                    com.hermes.android.protocol.model.ProfilesSetAssetParams(
+                        profile = target,
+                        name = target,
+                        asset = "avatar",
+                        clear = true,
+                    )
+                )
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            botAvatarCache = cur.parity.botAvatarCache - target,
+                            botEditor = if (cur.parity.botEditor.profileName == target) {
+                                cur.parity.botEditor.copy(avatarDataUrl = null)
+                            } else cur.parity.botEditor,
+                        )
+                    )
+                }
+                showTransientChatBanner("Removed avatar for $target")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to remove avatar")
+            }
+        }
+    }
+
+    fun deleteBotProfile(profileName: String) {
+        val target = profileName.trim()
+        if (target.isBlank() || target.equals("default", ignoreCase = true)) return
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.deleteProfile(ctx.serverId, ctx.endpoint, target, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            botAvatarCache = cur.parity.botAvatarCache - target,
+                            botEditor = BotEditorUiState(isOpen = false),
+                        )
+                    )
+                }
+                runCatching { refreshProfilesAndFlushOutbox(ctx.serverId) }
+                if (_uiState.value.activeProfileName == target) {
+                    _uiState.value.profiles.firstOrNull { it.name != target }?.let(::selectProfileOnHome)
+                }
+                showTransientChatBanner("Deleted bot '$target'")
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            botEditor = cur.parity.botEditor.copy(error = err.message ?: "Delete failed")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startFreshBotChat(profile: ProfileEntity) {
+        selectProfileOnHome(profile)
+        createNewChat()
+        showTransientChatBanner("Started fresh Bot Chat on ${profile.displayName.ifBlank { profile.name }}")
+    }
+
+    // ── Priority 4: Projects Filter/CRUD, Threads & Workspace Move ───────────────────────────
+
+    fun refreshProjects() {
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            _uiState.update { cur ->
+                cur.copy(parity = cur.parity.copy(projects = cur.parity.projects.copy(isLoading = true, error = null)))
+            }
+            val tree = runCatching {
+                gatewayClient.getProjectsTree(profile = profile, previewLimit = 10, sessionLimit = 100)
+            }.getOrNull()
+            if (tree != null) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            projects = cur.parity.projects.copy(
+                                projects = tree.projects,
+                                selectedProjectId = cur.parity.projects.selectedProjectId ?: tree.activeId,
+                                scopedSessionIds = tree.scopedSessionIds.toSet(),
+                                isLoading = false,
+                            )
+                        )
+                    )
+                }
+            } else {
+                val listFallback = runCatching { gatewayClient.listProjects(profile = profile) }.getOrNull()
+                _uiState.update { cur ->
+                    val nodes = listFallback?.projects.orEmpty().map { p ->
+                        com.hermes.android.protocol.model.ProjectTreeNode(
+                            id = p.id,
+                            label = p.name,
+                            path = p.primaryPath ?: p.folders.firstOrNull()?.path,
+                            color = p.color,
+                            icon = p.icon,
+                        )
+                    }
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            projects = cur.parity.projects.copy(
+                                projects = nodes,
+                                selectedProjectId = cur.parity.projects.selectedProjectId ?: listFallback?.activeId,
+                                isLoading = false,
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectProjectFilter(projectId: String?) {
+        val profile = _uiState.value.activeProfileName
+        _uiState.update { cur ->
+            val node = cur.parity.projects.projects.firstOrNull { it.id == projectId }
+            val knownIds = node?.let { n ->
+                buildSet {
+                    addAll(n.sessionIds)
+                    n.previewSessions.forEach { if (it.effectiveId.isNotBlank()) add(it.effectiveId) }
+                    n.repos.forEach { repo ->
+                        repo.groups.forEach { lane ->
+                            lane.sessions.forEach { if (it.effectiveId.isNotBlank()) add(it.effectiveId) }
+                        }
+                    }
+                }
+            }.orEmpty()
+            cur.copy(
+                parity = cur.parity.copy(
+                    projects = cur.parity.projects.copy(
+                        selectedProjectId = projectId,
+                        scopedSessionIds = if (projectId == null) emptySet() else knownIds,
+                    )
+                )
+            )
+        }
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        viewModelScope.launch {
+            runCatching { gatewayClient.setActiveProject(projectId = projectId, profile = profile) }
+            if (projectId != null) {
+                val resp = runCatching {
+                    gatewayClient.getProjectSessions(projectId = projectId, profile = profile, sessionLimit = 200)
+                }.getOrNull()
+                val fetched = resp?.project?.let { n ->
+                    buildSet {
+                        addAll(n.sessionIds)
+                        n.previewSessions.forEach { if (it.effectiveId.isNotBlank()) add(it.effectiveId) }
+                        n.repos.forEach { r -> r.groups.forEach { l -> l.sessions.forEach { if (it.effectiveId.isNotBlank()) add(it.effectiveId) } } }
+                    }
+                }
+                if (fetched != null) {
+                    _uiState.update { cur ->
+                        if (cur.parity.projects.selectedProjectId != projectId) cur
+                        else cur.copy(
+                            parity = cur.parity.copy(
+                                projects = cur.parity.projects.copy(scopedSessionIds = fetched)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun createProject(name: String, primaryPath: String?, description: String?) {
+        val cleanName = name.trim().ifBlank { return }
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.createProject(
+                    com.hermes.android.protocol.model.ProjectsCreateParams(
+                        profile = profile,
+                        name = cleanName,
+                        primaryPath = primaryPath?.trim()?.takeIf { it.isNotBlank() },
+                        folders = primaryPath?.trim()?.takeIf { it.isNotBlank() }?.let { listOf(it) },
+                        description = description?.trim()?.takeIf { it.isNotBlank() },
+                        use = true,
+                    )
+                )
+            }.onSuccess {
+                refreshProjects()
+                showTransientChatBanner("Created project '$cleanName'")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to create project")
+            }
+        }
+    }
+
+    fun renameProject(projectId: String, newName: String) {
+        val cleanName = newName.trim().ifBlank { return }
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.updateProject(
+                    com.hermes.android.protocol.model.ProjectsUpdateParams(
+                        profile = profile,
+                        id = projectId,
+                        name = cleanName,
+                    )
+                )
+            }.onSuccess {
+                refreshProjects()
+                showTransientChatBanner("Renamed project to '$cleanName'")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to rename project")
+            }
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.deleteProject(projectId = projectId, profile = profile)
+            }.onSuccess {
+                if (_uiState.value.parity.projects.selectedProjectId == projectId) {
+                    selectProjectFilter(null)
+                }
+                refreshProjects()
+                showTransientChatBanner("Deleted project")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to delete project")
+            }
+        }
+    }
+
+    fun moveSessionToWorkspace(sessionId: String, cwd: String) {
+        val cleanCwd = cwd.trim().ifBlank { return }
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.moveSessionWorkspace(
+                    sessionKey = resolveRuntimeSessionId(sessionId),
+                    cwd = cleanCwd,
+                    profile = profile,
+                )
+            }.onSuccess { res ->
+                refreshProjects()
+                showTransientChatBanner("Moved chat to ${res.cwd.ifBlank { cleanCwd }}")
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to move session workspace")
+            }
+        }
+    }
+
+    fun setActiveSessionCwd(cwd: String) {
+        val sid = _uiState.value.activeSessionId ?: return
+        val cleanCwd = cwd.trim().ifBlank { return }
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.setSessionCwd(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    cwd = cleanCwd,
+                    profile = profile,
+                )
+            }.onSuccess {
+                showTransientChatBanner("Session working dir set to $cleanCwd")
+                refreshFilesAndGit(cleanCwd)
+            }.onFailure { err ->
+                showTransientChatBanner(err.message ?: "Failed to set working dir")
+            }
+        }
+    }
+
+    // ── Priority 5: Edit / Steer Queued Prompts & Edit/Regenerate Sent Messages ──────────────
+
+    fun editQueuedPrompt(idempotencyKey: String, newText: String) {
+        val trimmed = newText.trim().ifBlank { return }
+        val entry = _uiState.value.pendingSessionMessages.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return
+        viewModelScope.launch {
+            val newSubmissionId = UUID.randomUUID().toString()
+            runCatching {
+                gatewayClient.replaceQueuedPrompt(
+                    com.hermes.android.protocol.model.PromptReplaceQueuedParams(
+                        sessionId = resolveRuntimeSessionId(entry.sessionId),
+                        profile = entry.profileName,
+                        admissionId = entry.idempotencyKey,
+                        submissionId = newSubmissionId,
+                        text = trimmed,
+                    )
+                )
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        pendingSessionMessages = cur.pendingSessionMessages.map {
+                            if (it.idempotencyKey == idempotencyKey) it.copy(text = trimmed) else it
+                        }
+                    )
+                }
+                showTransientChatBanner("Updated queued prompt")
+            }.onFailure {
+                // Local pending queue fallback: update text in state and allow resend
+                _uiState.update { cur ->
+                    cur.copy(
+                        pendingSessionMessages = cur.pendingSessionMessages.map {
+                            if (it.idempotencyKey == idempotencyKey) it.copy(text = trimmed) else it
+                        }
+                    )
+                }
+                showTransientChatBanner("Updated pending message locally")
+            }
+        }
+    }
+
+    fun steerQueuedPrompt(idempotencyKey: String) {
+        val entry = _uiState.value.pendingSessionMessages.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.steerQueuedPrompt(
+                    sessionId = resolveRuntimeSessionId(entry.sessionId),
+                    admissionId = entry.idempotencyKey,
+                    profile = entry.profileName,
+                )
+            }.onSuccess {
+                showTransientChatBanner("Steering active turn with queued message")
+            }.onFailure {
+                retryPendingMessage(idempotencyKey)
+            }
+        }
+    }
+
+    fun editAndResendSentMessage(item: com.hermes.android.database.entity.TimelineItemEntity, editedText: String) {
+        val trimmed = editedText.trim().ifBlank { return }
+        val state = _uiState.value
+        val sid = state.activeSessionId ?: return
+        val rowId = item.itemId.toLongOrNull()
+        viewModelScope.launch {
+            if (state.connectionState is ConnectionState.Connected && !LocalSessionIds.isOfflinePlaceholder(sid)) {
+                val submissionId = UUID.randomUUID().toString()
+                val runtimeSid = resolveRuntimeSessionId(sid)
+                runCatching {
+                    gatewayClient.submitPrompt(
+                        PromptSubmitParams(
+                            sessionId = runtimeSid,
+                            profile = state.activeProfileName,
+                            text = trimmed,
+                            submissionId = submissionId,
+                            modelOverride = if (state.modelOverrideActive || !state.reasoningEffortWire.isNullOrBlank()) {
+                                CanonicalModelOverride(
+                                    model = state.activeModelLabel,
+                                    provider = state.activeProviderName,
+                                    reasoning = state.reasoningEffortWire,
+                                )
+                            } else null,
+                            truncateBeforeRowId = rowId,
+                            confirmTruncate = if (rowId != null) true else null,
+                        )
+                    )
+                }.onSuccess {
+                    showTransientChatBanner("Edited message & rewound turn")
+                    val serverId = state.activeServer?.serverId
+                    if (serverId != null) {
+                        hydrateServerSessionHistoryIfConnected(serverId, state.activeProfileName, sid)
+                    }
+                }.onFailure { err ->
+                    showTransientChatBanner(err.message ?: "Edit & resend failed")
+                }
+            } else {
+                updateComposerDraft(trimmed)
+                showTransientChatBanner("Loaded edited prompt into composer")
+            }
+        }
+    }
+
+    fun regenerateFromMessage(assistantItem: com.hermes.android.database.entity.TimelineItemEntity) {
+        val timeline = _uiState.value.timeline
+        val idx = timeline.indexOfFirst { it.itemId == assistantItem.itemId }
+        val precedingUser = if (idx > 0) {
+            timeline.subList(0, idx).lastOrNull { it.role.equals("user", ignoreCase = true) && it.content.isNotBlank() }
+        } else {
+            timeline.lastOrNull { it.role.equals("user", ignoreCase = true) && it.content.isNotBlank() }
+        }
+        if (precedingUser == null) {
+            showTransientChatBanner("No preceding user prompt found to regenerate")
+            return
+        }
+        editAndResendSentMessage(precedingUser, precedingUser.content)
+    }
+
+    // ── Priority 6: Git Write Operations & File Mutations ────────────────────────────────────
+
+    fun refreshGitBranches() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.gitListBranches(ctx.serverId, ctx.endpoint, null, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess { resp ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            gitBranches = resp.branches,
+                            activeGitBranch = resp.current.ifBlank { cur.filesGit.gitStatus.branch },
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun runGitWriteAction(label: String, action: suspend (EndpointCallContext) -> com.hermes.android.protocol.model.GitActionResult) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionBusy = true, gitActionMessage = null)) }
+            runCatching { action(ctx) }
+                .onSuccess { res ->
+                    val msg = res.url?.takeIf { it.isNotBlank() }?.let { "PR created: $it" }
+                        ?: res.message?.takeIf { it.isNotBlank() }
+                        ?: label
+                    _uiState.update { cur ->
+                        cur.copy(parity = cur.parity.copy(gitActionBusy = false, gitActionMessage = msg))
+                    }
+                    refreshFilesAndGit()
+                    refreshGitBranches()
+                }
+                .onFailure { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            parity = cur.parity.copy(
+                                gitActionBusy = false,
+                                gitActionMessage = err.message ?: "$label failed",
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun gitStageFile(file: String) = runGitWriteAction("Staged $file") { ctx ->
+        restClient.gitStageFile(ctx.serverId, ctx.endpoint, file, null, ctx.allowInsecureLan)
+    }
+
+    fun gitUnstageFile(file: String) = runGitWriteAction("Unstaged $file") { ctx ->
+        restClient.gitUnstageFile(ctx.serverId, ctx.endpoint, file, null, ctx.allowInsecureLan)
+    }
+
+    fun gitRevertFile(file: String) = runGitWriteAction("Discarded changes to $file") { ctx ->
+        restClient.gitRevertFile(ctx.serverId, ctx.endpoint, file, null, ctx.allowInsecureLan)
+    }
+
+    fun gitCommit(message: String, push: Boolean) {
+        val clean = message.trim().ifBlank { return }
+        runGitWriteAction(if (push) "Committed & pushed" else "Committed") { ctx ->
+            restClient.gitCommit(ctx.serverId, ctx.endpoint, clean, push, null, ctx.allowInsecureLan)
+        }
+    }
+
+    fun gitPush() = runGitWriteAction("Pushed to remote") { ctx ->
+        restClient.gitPush(ctx.serverId, ctx.endpoint, null, ctx.allowInsecureLan)
+    }
+
+    fun gitCreatePr() = runGitWriteAction("Pull request created") { ctx ->
+        restClient.gitCreatePr(ctx.serverId, ctx.endpoint, null, ctx.allowInsecureLan)
+    }
+
+    fun gitSwitchBranch(branch: String) = runGitWriteAction("Switched to $branch") { ctx ->
+        restClient.gitSwitchBranch(ctx.serverId, ctx.endpoint, branch, null, ctx.allowInsecureLan)
+    }
+
+    fun writeWorkspaceFile(path: String, content: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.writeWorkspaceTextFile(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    path = path,
+                    content = content,
+                    sessionId = _uiState.value.activeSessionId,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        filesGit = if (cur.filesGit.previewFilePath == path) {
+                            cur.filesGit.copy(previewFileContent = content)
+                        } else cur.filesGit,
+                        parity = cur.parity.copy(gitActionMessage = "Saved $path"),
+                    )
+                }
+                refreshFilesAndGit()
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(gitActionMessage = err.message ?: "Save failed"))
+                }
+            }
+        }
+    }
+
+    fun createWorkspaceDirectory(path: String) {
+        val clean = path.trim().ifBlank { return }
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.createManagedDirectory(ctx.serverId, ctx.endpoint, clean, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionMessage = "Created folder $clean")) }
+                refreshFilesAndGit()
+            }.onFailure { err ->
+                _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionMessage = err.message ?: "mkdir failed")) }
+            }
+        }
+    }
+
+    fun deleteWorkspacePath(path: String, recursive: Boolean) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.deleteManagedFile(ctx.serverId, ctx.endpoint, path, recursive, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionMessage = "Deleted $path")) }
+                refreshFilesAndGit()
+            }.onFailure { err ->
+                _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionMessage = err.message ?: "Delete failed")) }
+            }
+        }
+    }
+
+    fun uploadWorkspaceFile(targetDir: String, fileName: String, bytes: ByteArray, mimeType: String) {
+        val cleanDir = targetDir.trim().trimEnd('/')
+        val targetPath = if (cleanDir.isBlank() || cleanDir == ".") fileName else "$cleanDir/$fileName"
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.uploadManagedFileStream(
+                    serverId = ctx.serverId,
+                    endpoint = ctx.endpoint,
+                    targetPath = targetPath,
+                    fileName = fileName,
+                    bytes = bytes,
+                    mimeType = mimeType,
+                    overwrite = true,
+                    profile = ctx.profile,
+                    allowInsecureLan = ctx.allowInsecureLan,
+                )
+            }.onSuccess {
+                _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionMessage = "Uploaded $fileName")) }
+                refreshFilesAndGit()
+            }.onFailure { err ->
+                _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionMessage = err.message ?: "Upload failed")) }
+            }
+        }
+    }
+
+    // ── Priority 7: Host Config Schema, Raw YAML & Env Editor ────────────────────────────────
+
+    fun refreshHostConfig() {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { cur ->
+                cur.copy(
+                    parity = cur.parity.copy(
+                        hostConfig = cur.parity.hostConfig.copy(isLoading = true, error = null)
+                    )
+                )
+            }
+            val schema = runCatching { restClient.getConfigSchema(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val values = runCatching { restClient.getConfig(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val raw = runCatching { restClient.getConfigRaw(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val env = runCatching { restClient.listEnvVars(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            _uiState.update { cur ->
+                cur.copy(
+                    parity = cur.parity.copy(
+                        hostConfig = cur.parity.hostConfig.copy(
+                            schema = schema ?: cur.parity.hostConfig.schema,
+                            configValues = values ?: cur.parity.hostConfig.configValues,
+                            rawYaml = raw?.effectiveYaml ?: cur.parity.hostConfig.rawYaml,
+                            envVars = env ?: cur.parity.hostConfig.envVars,
+                            isLoading = false,
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateHostConfigField(dotPath: String, value: kotlinx.serialization.json.JsonElement) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { cur ->
+                cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(isSaving = true, error = null, statusMessage = null)))
+            }
+            val patch = com.hermes.android.ui.controlplane.buildNestedConfigPatch(dotPath, value)
+            runCatching {
+                restClient.updateConfig(ctx.serverId, ctx.endpoint, patch, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(isSaving = false, statusMessage = "Saved $dotPath")))
+                }
+                refreshHostConfig()
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(isSaving = false, error = err.message ?: "Save failed")))
+                }
+            }
+        }
+    }
+
+    fun saveHostConfigRawYaml(yaml: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            _uiState.update { cur ->
+                cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(isSaving = true, error = null, statusMessage = null)))
+            }
+            runCatching {
+                restClient.updateConfigRaw(ctx.serverId, ctx.endpoint, yaml, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(isSaving = false, rawYaml = yaml, statusMessage = "Saved config.yaml")))
+                }
+                refreshHostConfig()
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(isSaving = false, error = err.message ?: "YAML save failed")))
+                }
+            }
+        }
+    }
+
+    fun saveHostEnvVar(key: String, value: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.setEnvVar(ctx.serverId, ctx.endpoint, key, value, ctx.profile, false, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(statusMessage = "Updated $key")))
+                }
+                refreshHostConfig()
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(error = err.message ?: "Env update failed")))
+                }
+            }
+        }
+    }
+
+    fun deleteHostEnvVar(key: String) {
+        viewModelScope.launch {
+            val ctx = activeEndpointContext() ?: return@launch
+            runCatching {
+                restClient.deleteEnvVar(ctx.serverId, ctx.endpoint, key, ctx.profile, ctx.allowInsecureLan)
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(statusMessage = "Removed $key")))
+                }
+                refreshHostConfig()
+            }.onFailure { err ->
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(hostConfig = cur.parity.hostConfig.copy(error = err.message ?: "Env delete failed")))
+                }
+            }
+        }
+    }
+
+    // ── Priority 8: Fast Mode Toggle, Per-Model Presets & Live Account Usage ─────────────────
+
+    fun setFastMode(enabled: Boolean) {
+        val currentModel = _uiState.value.activeModelLabel
+        val wire = _uiState.value.reasoningEffortWire
+        _uiState.update { cur ->
+            cur.copy(parity = cur.parity.copy(fastModeEnabled = enabled))
+        }
+        if (currentModel.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching {
+                    settingsRepository.saveModelPreset(
+                        currentModel,
+                        ModelPreset(reasoningEffortWire = wire, fastMode = enabled),
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshAccountUsage() {
+        val state = _uiState.value
+        if (state.connectionState !is ConnectionState.Connected) return
+        val sid = state.activeSessionId?.takeIf { !LocalSessionIds.isOfflinePlaceholder(it) } ?: return
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.getSessionAccountUsage(
+                    sessionId = resolveRuntimeSessionId(sid),
+                    profile = state.activeProfileName,
+                )
+            }.onSuccess { usage ->
+                _uiState.update { cur ->
+                    cur.copy(parity = cur.parity.copy(accountUsage = usage))
+                }
+            }
+        }
+    }
+
+    // ── Priority 9: Gateway Notice Banners & OIDC PKCE Browser Sign-In ───────────────────────
+
+    fun dismissGatewayNotice(key: String) {
+        _uiState.update { cur ->
+            cur.copy(parity = cur.parity.copy(gatewayNotices = cur.parity.gatewayNotices - key))
+        }
+    }
+
+    suspend fun loginWithOidcLoopback(
+        endpointUrl: String,
+        providerHint: String? = null,
+        allowInsecureLan: Boolean = false,
+        launchBrowser: (String) -> Boolean,
+    ): PairOutcome {
+        val cleanUrl = endpointUrl.trim().trimEnd('/')
+        val kind = when {
+            cleanUrl.contains(".ts.net", ignoreCase = true) || cleanUrl.contains("100.") -> EndpointKind.TAILSCALE
+            cleanUrl.contains("192.168.") || cleanUrl.contains("10.") || cleanUrl.contains("172.") -> EndpointKind.LAN
+            else -> EndpointKind.PUBLIC
+        }
+        val descriptor = EndpointDescriptor(url = cleanUrl, kind = kind)
+        val pkce = com.hermes.android.security.OidcLoopbackAuth.generatePkceSession()
+        val callback = try {
+            com.hermes.android.security.OidcLoopbackAuth.awaitLoopbackCallback { redirectUri ->
+                val authorizeUrl = com.hermes.android.security.OidcLoopbackAuth.buildAuthorizeUrl(
+                    hostOrigin = cleanUrl,
+                    redirectUri = redirectUri,
+                    pkce = pkce,
+                    providerHint = providerHint,
+                )
+                if (!launchBrowser(authorizeUrl)) {
+                    throw IllegalStateException("No browser available to open sign-in page")
+                }
+            }
+        } catch (err: Throwable) {
+            return PairOutcome.Failure(null, err.message ?: "Browser sign-in timed out or was cancelled.")
+        }
+        if (!callback.error.isNullOrBlank()) {
+            return PairOutcome.Failure(null, "Sign-in returned error: ${callback.error}")
+        }
+        if (callback.code.isNullOrBlank() || callback.state != pkce.state) {
+            return PairOutcome.Failure(null, "OIDC state verification failed.")
+        }
+        val outcome = restClient.exchangeNativeOidcCode(
+            endpoint = descriptor,
+            code = callback.code,
+            codeVerifier = pkce.codeVerifier,
+            providerHint = providerHint,
+            allowInsecureLan = allowInsecureLan,
+        )
+        if (outcome is PairOutcome.Success) {
+            persistPairedHost(outcome.response, descriptor, allowInsecureLan)
+        }
+        return outcome
     }
 }
 
@@ -7151,6 +9144,7 @@ class HermesShellViewModelFactory(
     private val serverTransportAuthStore: com.hermes.android.security.ServerTransportAuthStore? = null,
     private val onBackgroundApprovalArrived: ((requestId: String, profileName: String, sessionId: String?, title: String, preview: String) -> Unit)? = null,
     private val onBackgroundReplyArrived: ((profileName: String, sessionId: String, title: String, preview: String) -> Unit)? = null,
+    private val onBackgroundLiveTurnUpdate: ((active: Boolean, title: String, statusText: String, progress: Int?, sessionId: String?, profileName: String?) -> Unit)? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -7167,6 +9161,7 @@ class HermesShellViewModelFactory(
             serverTransportAuthStore = serverTransportAuthStore,
             onBackgroundApprovalArrived = onBackgroundApprovalArrived,
             onBackgroundReplyArrived = onBackgroundReplyArrived,
+            onBackgroundLiveTurnUpdate = onBackgroundLiveTurnUpdate,
         ) as T
     }
 }

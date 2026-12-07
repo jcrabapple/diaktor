@@ -50,12 +50,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.SessionControlSnapshot
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.ExpressiveBottomSheet
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.state.AsideCardState
 import com.hermes.android.ui.state.BackgroundTaskUiItem
 import com.hermes.android.ui.state.PassageComment
@@ -471,7 +475,7 @@ fun SessionControlStrip(
         var subgoalsDraft by remember(control.subgoals) {
             mutableStateOf(control.subgoals.joinToString("\n") { it.title })
         }
-        ModalBottomSheet(
+        ExpressiveBottomSheet(
             onDismissRequest = { sheetOpen = false },
             containerColor = cs.surfaceContainerLow,
             modifier = Modifier.testTag("session_control_sheet"),
@@ -582,6 +586,8 @@ fun MessageQuickReactionBar(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -599,7 +605,10 @@ fun MessageQuickReactionBar(
                 border = BorderStroke(1.dp, if (active) cs.primary else cs.outlineVariant),
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable { onReact(preset) }
+                    .clickable {
+                        DiaktorHaptics.tick(view, hapticsEnabled)
+                        onReact(preset)
+                    }
                     .testTag("quick_reaction_${preset.id}"),
             ) {
                 Text(

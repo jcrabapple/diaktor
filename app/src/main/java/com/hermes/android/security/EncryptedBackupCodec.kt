@@ -65,6 +65,8 @@ object EncryptedBackupCodec {
         val preferredVoiceProfile: String? = null,
         val notifyChatTurnEnd: Boolean = true,
         val cronNotificationMode: String = com.hermes.android.data.repository.CronNotificationMode.OFF.name,
+        val uiDesignStyle: String = com.hermes.android.ui.theme.UiDesignStyle.AUTO.name,
+        val hapticsEnabled: Boolean = true,
     ) {
         companion object {
             fun fromSettings(s: SettingsRepository.Settings): BackupSettingsSnapshot = BackupSettingsSnapshot(
@@ -89,6 +91,8 @@ object EncryptedBackupCodec {
                 preferredVoiceProfile = s.preferredVoiceProfile,
                 notifyChatTurnEnd = s.notifyChatTurnEnd,
                 cronNotificationMode = s.cronNotificationMode.name,
+                uiDesignStyle = s.uiDesignStyle.name,
+                hapticsEnabled = s.hapticsEnabled,
             )
         }
     }
@@ -198,6 +202,8 @@ object EncryptedBackupCodec {
         if (next.preferredVoiceProfile != currentSettings.preferredVoiceProfile) changes += "Voice profile → ${next.preferredVoiceProfile ?: "Follow active"}"
         if (next.notifyChatTurnEnd != currentSettings.notifyChatTurnEnd) changes += "Live chat reply alerts → ${if (next.notifyChatTurnEnd) "On" else "Off"}"
         if (next.cronNotificationMode != currentSettings.cronNotificationMode) changes += "Cron run alerts → ${next.cronNotificationMode}"
+        if (next.uiDesignStyle != currentSettings.uiDesignStyle) changes += "UI Style → ${next.uiDesignStyle}"
+        if (next.hapticsEnabled != currentSettings.hapticsEnabled) changes += "Haptics → ${if (next.hapticsEnabled) "On" else "Off"}"
         return BackupDiffPreview(
             payload = incoming,
             serversToAdd = toAdd,

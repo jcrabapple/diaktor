@@ -11,12 +11,17 @@ import org.junit.Test
 class SkinContrastGateTest {
 
     @Test
-    fun allNineBuiltinSkinsMeetWcagAaContrastInDarkAndLightPolarity() {
-        assertTrue("Expected at least 11 built-in skins including Tokyo Night and Catppuccin", BuiltinSkins.all.size >= 11)
-        assertTrue("Tokyo Night must be the default first skin", BuiltinSkins.all.first().name == "tokyo-night")
-        assertTrue("Catppuccin must be the secondary skin option", BuiltinSkins.all[1].name == "catppuccin")
+    fun allBuiltinSkinsMeetWcagContrastInDarkAndLightPolarity() {
+        assertTrue("Expected at least 15 built-in skins including 4 high-contrast themes", BuiltinSkins.all.size >= 15)
+        assertTrue("Tokyo Night should be included as a regular theme choice", BuiltinSkins.all.any { it.name == "tokyo-night" })
+        assertTrue("Catppuccin should be included as a regular theme choice", BuiltinSkins.all.any { it.name == "catppuccin" })
+        val highContrastSkins = BuiltinSkins.all.filter { BuiltinSkins.isHighContrast(it.name) }
+        assertTrue("Expected 4 high-contrast skins", highContrastSkins.size == 4)
 
         for (skin in BuiltinSkins.all) {
+            val isHc = BuiltinSkins.isHighContrast(skin.name)
+            val minFg = if (isHc) 7.0f else 4.5f
+            val minOutline = if (isHc) 4.5f else 3.0f
             for (dark in listOf(true, false)) {
                 val mode = if (dark) "DARK" else "LIGHT"
                 val bundle = SkinToColorScheme.convert(skin, darkTheme = dark)
@@ -31,31 +36,31 @@ class SkinContrastGateTest {
                     )
                 }
 
-                // Core text & container pairs (>= 4.5:1; primary body text >= 7.0:1)
+                // Core text & container pairs (>= 4.5:1 standard, >= 7.0:1 high-contrast; primary body text >= 7.0:1)
                 assertRatio("onBackground/background", cs.onBackground, cs.background, 7.0f)
                 assertRatio("onSurface/surface", cs.onSurface, cs.surface, 7.0f)
-                assertRatio("onSurfaceVariant/surface", cs.onSurfaceVariant, cs.surface, 4.5f)
-                assertRatio("onSurfaceVariant/surfaceContainerHigh", cs.onSurfaceVariant, cs.surfaceContainerHigh, 4.5f)
+                assertRatio("onSurfaceVariant/surface", cs.onSurfaceVariant, cs.surface, minFg)
+                assertRatio("onSurfaceVariant/surfaceContainerHigh", cs.onSurfaceVariant, cs.surfaceContainerHigh, minFg)
 
-                assertRatio("primary/surface", cs.primary, cs.surface, 4.5f)
-                assertRatio("primary/surfaceContainerHigh", cs.primary, cs.surfaceContainerHigh, 4.5f)
+                assertRatio("primary/surface", cs.primary, cs.surface, minFg)
+                assertRatio("primary/surfaceContainerHigh", cs.primary, cs.surfaceContainerHigh, minFg)
                 assertRatio("onPrimary/primary", cs.onPrimary, cs.primary, 4.5f)
-                assertRatio("onPrimaryContainer/primaryContainer", cs.onPrimaryContainer, cs.primaryContainer, 4.5f)
+                assertRatio("onPrimaryContainer/primaryContainer", cs.onPrimaryContainer, cs.primaryContainer, minFg)
 
-                assertRatio("secondary/surface", cs.secondary, cs.surface, 4.5f)
+                assertRatio("secondary/surface", cs.secondary, cs.surface, minFg)
                 assertRatio("onSecondary/secondary", cs.onSecondary, cs.secondary, 4.5f)
-                assertRatio("onSecondaryContainer/secondaryContainer", cs.onSecondaryContainer, cs.secondaryContainer, 4.5f)
+                assertRatio("onSecondaryContainer/secondaryContainer", cs.onSecondaryContainer, cs.secondaryContainer, minFg)
 
-                assertRatio("tertiary/surface", cs.tertiary, cs.surface, 4.5f)
+                assertRatio("tertiary/surface", cs.tertiary, cs.surface, minFg)
                 assertRatio("onTertiary/tertiary", cs.onTertiary, cs.tertiary, 4.5f)
-                assertRatio("onTertiaryContainer/tertiaryContainer", cs.onTertiaryContainer, cs.tertiaryContainer, 4.5f)
+                assertRatio("onTertiaryContainer/tertiaryContainer", cs.onTertiaryContainer, cs.tertiaryContainer, minFg)
 
-                assertRatio("error/surface", cs.error, cs.surface, 4.5f)
-                assertRatio("error/surfaceContainerHigh", cs.error, cs.surfaceContainerHigh, 4.5f)
+                assertRatio("error/surface", cs.error, cs.surface, minFg)
+                assertRatio("error/surfaceContainerHigh", cs.error, cs.surfaceContainerHigh, minFg)
                 assertRatio("onError/error", cs.onError, cs.error, 4.5f)
-                assertRatio("onErrorContainer/errorContainer", cs.onErrorContainer, cs.errorContainer, 4.5f)
+                assertRatio("onErrorContainer/errorContainer", cs.onErrorContainer, cs.errorContainer, minFg)
 
-                assertRatio("outline/surfaceContainerHigh", cs.outline, cs.surfaceContainerHigh, 3.0f)
+                assertRatio("outline/surfaceContainerHigh", cs.outline, cs.surfaceContainerHigh, minOutline)
 
                 // Extended semantic roles
                 assertRatio("ok/surface", ext.ok, cs.surface, 4.5f)

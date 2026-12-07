@@ -122,6 +122,8 @@ import com.hermes.android.ui.dock.ModelPickerBottomSheet
 import com.hermes.android.ui.interruptions.LaneACardStack
 import com.hermes.android.ui.interruptions.LaneBPrivacyCurtainOverlay
 import com.hermes.android.ui.pairing.PairingScreen
+import com.hermes.android.ui.rooms.CreateGroupRoomSheet
+import com.hermes.android.ui.rooms.GroupRoomScreen
 import com.hermes.android.ui.state.ContextPaneTab
 import com.hermes.android.ui.state.HermesShellUiState
 import com.hermes.android.ui.state.LiveDockState
@@ -166,6 +168,7 @@ fun InstrumentDeckShell(
     onRespondLaneAApproval: (requestId: String, choice: String, reason: String?) -> Unit,
     onRespondLaneAClarify: (requestId: String, answerText: String) -> Unit,
     onCancelLaneAClarify: (requestId: String) -> Unit,
+    onRespondLaneAClarifyBatch: ((requestId: String, answers: Map<String, String?>) -> Unit)? = null,
     onLaneBCurtainLifecycle: (active: Boolean) -> Unit,
     onLaneBFlagSecureChanged: ((Boolean) -> Unit)? = null,
     onSubmitLaneBSecret: (requestId: String, secretChars: CharArray) -> Unit,
@@ -187,8 +190,12 @@ fun InstrumentDeckShell(
     onSelectPreviewSkin: (SkinPayload) -> Unit,
     pureBlackOled: Boolean = false,
     flatNoGlow: Boolean = false,
+    uiDesignStyle: com.hermes.android.ui.theme.UiDesignStyle = com.hermes.android.ui.theme.UiDesignStyle.AUTO,
+    hapticsEnabled: Boolean = true,
     onTogglePureBlackOled: (Boolean) -> Unit = {},
     onToggleFlatNoGlow: (Boolean) -> Unit = {},
+    onSelectUiDesignStyle: (com.hermes.android.ui.theme.UiDesignStyle) -> Unit = {},
+    onToggleHapticsEnabled: (Boolean) -> Unit = {},
     hideComposerMic: Boolean = false,
     onToggleHideComposerMic: (Boolean) -> Unit = {},
     notifyChatTurnEnd: Boolean = true,
@@ -340,6 +347,35 @@ fun InstrumentDeckShell(
     onImportEncryptedBackup: (() -> Unit)? = null,
     canUndoBackupRestore: Boolean = false,
     onUndoBackupRestore: (() -> Unit)? = null,
+    // Group Rooms (`groups.*`)
+    onOpenGroupRoom: (String) -> Unit = {},
+    onOpenCreateGroupRoom: () -> Unit = {},
+    onDismissCreateGroupRoom: () -> Unit = {},
+    onCreateGroupRoom: (
+        name: String,
+        memberProfiles: List<String>,
+        handlesByProfile: Map<String, String>,
+        purpose: String,
+        routing: String,
+        leadProfile: String?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onGroupDraftChange: (String) -> Unit = {},
+    onSendGroupMessage: () -> Unit = {},
+    onRetryPendingGroupSend: () -> Unit = {},
+    onDismissPendingGroupSend: () -> Unit = {},
+    onRemoveGroupAttachment: (String) -> Unit = {},
+    onStopGroupRoom: () -> Unit = {},
+    onContinueGroupDiscussion: (String) -> Unit = {},
+    onApproveGroupTask: (com.hermes.android.protocol.model.RoomPendingAction, String) -> Unit = { _, _ -> },
+    onRetryGroupTask: (com.hermes.android.protocol.model.RoomPendingAction) -> Unit = {},
+    onDiscardGroupTask: (com.hermes.android.protocol.model.RoomPendingAction) -> Unit = {},
+    onOpenGroupRoomSettings: () -> Unit = {},
+    onDismissGroupRoomSettings: () -> Unit = {},
+    onRenameGroupRoom: (String) -> Unit = {},
+    onUpdateGroupRoomContext: (purpose: String, notes: String, routing: String, leadMemberId: String?) -> Unit = { _, _, _, _ -> },
+    onDisbandGroupRoom: () -> Unit = {},
+    onDownloadGroupAttachment: (eventId: String, attachmentId: String) -> Unit = { _, _ -> },
+    parityActions: com.hermes.android.ui.state.ParityRoadmapActions = com.hermes.android.ui.state.ParityRoadmapActions(),
     modifier: Modifier = Modifier,
 ) {
     // Absolute Z-order priority: when Lane B Privacy Curtain is active, conceal all underlying
@@ -524,6 +560,38 @@ fun InstrumentDeckShell(
                 onPinSession = onPinSession,
                 onDeleteSession = onDeleteSession,
                 draftSessionIds = state.draftSessionIds,
+                groupRooms = state.groupRooms.rooms,
+                activeGroupRoomId = if (state.activeWorkspaceDestination == WorkspaceDestination.GROUP_ROOM) {
+                    state.groupRooms.activeRoomId
+                } else null,
+                groupRoomsSupported = state.groupRooms.isSupported,
+                onOpenGroupRoom = { roomId ->
+                    onOpenGroupRoom(roomId)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onCreateGroupRoom = {
+                    onOpenCreateGroupRoom()
+                    drawerScope.launch { drawerState.close() }
+                },
+                botAvatarCache = state.parity.botAvatarCache,
+                onCreateBot = {
+                    parityActions.onCreateBot()
+                    drawerScope.launch { drawerState.close() }
+                },
+                onEditBot = { name ->
+                    parityActions.onEditBot(name)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onStartFreshBotChat = { profile ->
+                    parityActions.onStartFreshBotChat(profile)
+                    drawerScope.launch { drawerState.close() }
+                },
+                projectsState = state.parity.projects,
+                onSelectProjectFilter = parityActions.onSelectProjectFilter,
+                onCreateProject = parityActions.onCreateProject,
+                onRenameProject = parityActions.onRenameProject,
+                onDeleteProject = parityActions.onDeleteProject,
+                onMoveSessionWorkspace = parityActions.onMoveSessionWorkspace,
             )
         }
 
@@ -627,6 +695,52 @@ fun InstrumentDeckShell(
                     onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
                 )
 
+                // Priority 9: Live gateway notification banners (`notification.show` / `notification.clear`)
+                if (state.parity.gatewayNotices.isNotEmpty()) {
+                    state.parity.gatewayNotices.entries.forEach { (noticeKey, notice) ->
+                        val isError = notice.level.equals("error", ignoreCase = true)
+                        val isWarn = notice.level.equals("warn", ignoreCase = true) ||
+                            notice.level.equals("warning", ignoreCase = true)
+                        val containerColor = when {
+                            isError -> MaterialTheme.colorScheme.errorContainer
+                            isWarn -> MaterialTheme.colorScheme.tertiaryContainer
+                            else -> MaterialTheme.colorScheme.secondaryContainer
+                        }
+                        val contentColor = when {
+                            isError -> MaterialTheme.colorScheme.onErrorContainer
+                            isWarn -> MaterialTheme.colorScheme.onTertiaryContainer
+                            else -> MaterialTheme.colorScheme.onSecondaryContainer
+                        }
+                        Surface(
+                            color = containerColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gateway_notice_$noticeKey"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = notice.text,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = contentColor,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                androidx.compose.material3.TextButton(
+                                    onClick = { parityActions.onDismissGatewayNotice(noticeKey) },
+                                    modifier = Modifier.testTag("gateway_notice_dismiss_$noticeKey"),
+                                ) {
+                                    Text("Dismiss", color = contentColor)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (isInChatTimeline && state.pendingSessionMessages.isNotEmpty()) {
                     PendingMessagesTopStrip(
                         entries = state.pendingSessionMessages,
@@ -702,6 +816,7 @@ fun InstrumentDeckShell(
                             PairingScreen(
                                 onPairHost = onPairHost,
                                 onLoginWithPassword = onLoginWithPassword,
+                                onLoginWithOidc = parityActions.onLoginWithOidc,
                                 onDone = onClosePairing,
                                 modifier = contentModifier,
                             )
@@ -759,6 +874,32 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
+                        state.activeWorkspaceDestination == WorkspaceDestination.GROUP_ROOM -> {
+                            GroupRoomScreen(
+                                state = state.groupRooms,
+                                onBack = navigateBack,
+                                onDraftChange = onGroupDraftChange,
+                                onSend = onSendGroupMessage,
+                                onRetryPendingSend = onRetryPendingGroupSend,
+                                onDismissPendingSend = onDismissPendingGroupSend,
+                                onRemoveAttachment = onRemoveGroupAttachment,
+                                onPickPhotos = { onPickPhotos?.invoke() },
+                                onPickFiles = { onPickFiles?.invoke() },
+                                onStopRoom = onStopGroupRoom,
+                                onContinueDiscussion = onContinueGroupDiscussion,
+                                onApproveTask = onApproveGroupTask,
+                                onRetryTask = onRetryGroupTask,
+                                onDiscardTask = onDiscardGroupTask,
+                                onOpenSettings = onOpenGroupRoomSettings,
+                                onDismissSettings = onDismissGroupRoomSettings,
+                                onRenameRoom = onRenameGroupRoom,
+                                onUpdateContext = onUpdateGroupRoomContext,
+                                onDisbandRoom = onDisbandGroupRoom,
+                                onDownloadAttachment = onDownloadGroupAttachment,
+                                onCopyText = onCopyText,
+                                modifier = contentModifier,
+                            )
+                        }
                         state.activeWorkspaceDestination == WorkspaceDestination.KANBAN -> {
                             KanbanScreen(
                                 state = state.controlPlane.kanban,
@@ -790,8 +931,12 @@ fun InstrumentDeckShell(
                                 onSelectPreviewSkin = onSelectPreviewSkin,
                                 pureBlackOled = pureBlackOled,
                                 flatNoGlow = flatNoGlow,
+                                uiDesignStyle = uiDesignStyle,
+                                hapticsEnabled = hapticsEnabled,
                                 onTogglePureBlackOled = onTogglePureBlackOled,
                                 onToggleFlatNoGlow = onToggleFlatNoGlow,
+                                onSelectUiDesignStyle = onSelectUiDesignStyle,
+                                onToggleHapticsEnabled = onToggleHapticsEnabled,
                                 hideComposerMic = hideComposerMic,
                                 onToggleHideComposerMic = onToggleHideComposerMic,
                                 notifyChatTurnEnd = notifyChatTurnEnd,
@@ -934,6 +1079,20 @@ fun InstrumentDeckShell(
                                 onSelectDays = onRefreshAnalytics,
                                 onRefresh = { onRefreshAnalytics(state.controlPlane.analyticsDays) },
                                 onBack = navigateBack,
+                                accountUsage = state.parity.accountUsage,
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.HOST_CONFIG -> {
+                            com.hermes.android.ui.controlplane.HostConfigScreen(
+                                state = state.parity.hostConfig,
+                                activeProfileName = state.activeProfileName,
+                                onRefresh = parityActions.onRefreshHostConfig,
+                                onUpdateConfigField = parityActions.onUpdateHostConfigField,
+                                onSaveRawYaml = parityActions.onSaveHostConfigRawYaml,
+                                onSaveEnvVar = parityActions.onSaveHostEnvVar,
+                                onDeleteEnvVar = parityActions.onDeleteHostEnvVar,
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -980,6 +1139,21 @@ fun InstrumentDeckShell(
                                 onOpenRollbackDiff = onOpenRollbackDiff,
                                 onRestoreRollback = onRestoreRollback,
                                 onDismissRollbackDiff = onDismissRollbackDiff,
+                                gitBranches = state.parity.gitBranches,
+                                gitActionBusy = state.parity.gitActionBusy,
+                                gitActionMessage = state.parity.gitActionMessage,
+                                onGitStage = parityActions.onGitStage,
+                                onGitUnstage = parityActions.onGitUnstage,
+                                onGitRevert = parityActions.onGitRevert,
+                                onGitCommit = parityActions.onGitCommit,
+                                onGitPush = parityActions.onGitPush,
+                                onGitCreatePr = parityActions.onGitCreatePr,
+                                onGitSwitchBranch = parityActions.onGitSwitchBranch,
+                                onWriteFile = parityActions.onWriteWorkspaceFile,
+                                onCreateFolder = parityActions.onCreateWorkspaceFolder,
+                                onDeletePath = parityActions.onDeleteWorkspacePath,
+                                onUploadFile = parityActions.onUploadWorkspaceFile,
+                                onSetSessionCwd = parityActions.onSetSessionCwd,
                                 onBack = navigateBack,
                                 modifier = contentModifier,
                             )
@@ -1027,6 +1201,8 @@ fun InstrumentDeckShell(
                                     onCopyText = onCopyText,
                                     onReadAloud = onReadAloud,
                                     onBranchMessage = onBranchMessage,
+                                    onEditSentMessage = parityActions.onEditSentMessage,
+                                    onRegenerateMessage = parityActions.onRegenerateMessage,
                                     outboundStatusBySubmissionId = state.outboundStatusBySubmissionId,
                                     onCheckUndelivered = onCheckUndelivered,
                                     onResendUndelivered = onResendUndelivered,
@@ -1105,6 +1281,7 @@ fun InstrumentDeckShell(
                         requests = state.foregroundLaneARequests,
                         onRespondApproval = onRespondLaneAApproval,
                         onRespondClarify = onRespondLaneAClarify,
+                        onRespondClarifyBatch = onRespondLaneAClarifyBatch,
                         onCancelClarify = onCancelLaneAClarify,
                         onCopyText = onCopyText,
                     )
@@ -1405,7 +1582,21 @@ fun InstrumentDeckShell(
                     pendingSheetOpen = false
                     onMovePendingToNewChat(key)
                 },
+                onEditQueued = parityActions.onEditQueuedPrompt,
+                onSteerQueued = parityActions.onSteerQueuedPrompt,
                 onDismiss = { pendingSheetOpen = false },
+            )
+        }
+
+        if (state.parity.botEditor.isOpen) {
+            com.hermes.android.ui.controlplane.BotEditorBottomSheet(
+                state = state.parity.botEditor,
+                existingProfileNames = state.profiles.map { it.name },
+                onDismiss = parityActions.onDismissBotEditor,
+                onSave = parityActions.onSaveBotEditor,
+                onPickAvatar = parityActions.onPickBotAvatar,
+                onRemoveAvatar = parityActions.onRemoveBotAvatar,
+                onDeleteProfile = parityActions.onDeleteBotProfile,
             )
         }
 
@@ -1441,6 +1632,9 @@ fun InstrumentDeckShell(
                 onSelectModel = onSelectModel,
                 onSelectReasoning = onSelectReasoning,
                 onToggleStar = onToggleStarModel,
+                fastModeEnabled = state.parity.fastModeEnabled,
+                onToggleFastMode = parityActions.onToggleFastMode,
+                accountUsage = state.parity.accountUsage,
                 onDismiss = onDismissModelPicker,
             )
         }
@@ -1455,6 +1649,17 @@ fun InstrumentDeckShell(
                 onSwitchModel = onOpenModelPicker,
                 onOpenFullAnalytics = { onNavigateWorkspace(WorkspaceDestination.ANALYTICS) },
                 onDismiss = { onDismissUsageModal?.invoke() },
+            )
+        }
+
+        if (state.groupRooms.createRoomSheetOpen) {
+            CreateGroupRoomSheet(
+                profiles = state.profiles,
+                seatableProfiles = state.groupRooms.capabilities?.seatableProfiles,
+                isCreating = state.groupRooms.isCreatingRoom,
+                errorMessage = state.groupRooms.createRoomError,
+                onDismiss = onDismissCreateGroupRoom,
+                onCreate = onCreateGroupRoom,
             )
         }
     }

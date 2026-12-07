@@ -35,6 +35,7 @@ enum class WorkspaceDestination(
     val isSessionAttached: Boolean,
 ) {
     HOME("Home", "Now board & bots", false),
+    GROUP_ROOM("Group Room", "Multi-bot discussion", false),
     KANBAN("Kanban", "Tasks & agent board", false),
     COMMAND_CENTER("Command Center", "Subagents & workers", true),
     FILES_GIT("Files & Git", "Workspace browser", true),
@@ -46,6 +47,7 @@ enum class WorkspaceDestination(
     MEMORY("Memory", "Persistent knowledge", false),
     CONNECTORS("Connectors", "Messaging & webhooks", false),
     ANALYTICS("Analytics", "Usage & billing", false),
+    HOST_CONFIG("Host Config", "Schema, YAML & .env", false),
     LOGS("Host Logs", "Agent & gateway logs", false),
     SETTINGS("Settings", "Theme, hosts & privacy", false),
     PAIRING("Pair Host", "QR & manual code", false),
@@ -202,6 +204,8 @@ data class HermesShellUiState(
     val launchedFromVoiceShortcut: Boolean = false,
     val micPermissionGranted: Boolean = false,
     val tier2: Tier2SessionState = Tier2SessionState(),
+    val groupRooms: GroupRoomsUiState = GroupRoomsUiState(),
+    val parity: ParityRoadmapUiState = ParityRoadmapUiState(),
 ) {
     val activeProfile: ProfileEntity?
         get() = profiles.firstOrNull { it.name == activeProfileName } ?: profiles.firstOrNull()

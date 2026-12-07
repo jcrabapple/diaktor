@@ -120,6 +120,8 @@ import com.hermes.android.audio.readaloud.ReadAloudState
 import com.hermes.android.audio.routing.AudioRouteType
 import com.hermes.android.protocol.model.CompletionItem
 import com.hermes.android.ui.state.LiveDockState
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.LocalFlatNoGlow
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -667,6 +669,8 @@ private fun TextReadyComposerDock(
                 }
 
                 // Secondary contextual right-side action (Queue mid-turn, or quick Voice trigger while composing)
+                val primaryView = androidx.compose.ui.platform.LocalView.current
+                val hapticsEnabled = LocalDiaktorHapticsEnabled.current
                 if (isGenerating && hasSendableContent) {
                     Surface(
                         color = cs.secondaryContainer,
@@ -674,7 +678,10 @@ private fun TextReadyComposerDock(
                         modifier = Modifier
                             .height(38.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onQueuePrompt)
+                            .clickable {
+                                DiaktorHaptics.tick(primaryView, hapticsEnabled)
+                                onQueuePrompt()
+                            }
                             .testTag("composer_queue_button"),
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
@@ -752,9 +759,18 @@ private fun TextReadyComposerDock(
                 IconButton(
                     onClick = {
                         when (primaryMode) {
-                            PrimaryComposerMode.STOP -> onStopGenerating()
-                            PrimaryComposerMode.SEND -> onSend()
-                            PrimaryComposerMode.VOICE -> onStartVoice()
+                            PrimaryComposerMode.STOP -> {
+                                DiaktorHaptics.reject(primaryView, hapticsEnabled)
+                                onStopGenerating()
+                            }
+                            PrimaryComposerMode.SEND -> {
+                                DiaktorHaptics.confirm(primaryView, hapticsEnabled)
+                                onSend()
+                            }
+                            PrimaryComposerMode.VOICE -> {
+                                DiaktorHaptics.click(primaryView, hapticsEnabled)
+                                onStartVoice()
+                            }
                         }
                     },
                     modifier = Modifier

@@ -554,7 +554,7 @@ fun SettingsDestinationView(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = skin.name,
+                                text = BuiltinSkins.displayLabel(skin.name),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (selected) cs.onPrimaryContainer else cs.onSurface,
                                 maxLines = 1,

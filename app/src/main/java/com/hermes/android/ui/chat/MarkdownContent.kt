@@ -72,6 +72,8 @@ sealed interface MarkdownBlock {
     data class NumberedList(val items: List<Pair<String, String>>) : MarkdownBlock
     data class Blockquote(val text: String) : MarkdownBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data class MathBlock(val tex: String) : MarkdownBlock
+    data class RichPreview(val kind: RichPreviewKind, val title: String, val source: String) : MarkdownBlock
     data object Divider : MarkdownBlock
 }
 
@@ -110,6 +112,9 @@ private val TASK_PREFIX_RE = Regex("""^\[([ xX])]\s+(.*)$""")
 private val NUMBERED_RE = Regex("""^\s*(\d+[.)])\s+(.+)$""")
 private val HR_RE = Regex("""^([-*_])(?:\s*\1){2,}$""")
 
+private val PREVIEW_OPEN_RE = Regex("""^:{2,3}preview(?:\[([^\]]*)]|\s+(.*))?$""", RegexOption.IGNORE_CASE)
+private val PREVIEW_CLOSE_RE = Regex("""^:{2,3}$""")
+
 fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
     if (source.isBlank()) return emptyList()
     val lines = source.replace("\r\n", "\n").split('\n')
@@ -125,6 +130,62 @@ fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
             continue
         }
 
+        // 0a. Inline `::preview` / `:::preview` widget blocks
+        val previewOpen = PREVIEW_OPEN_RE.matchEntire(trimmed)
+        if (previewOpen != null) {
+            val title = (previewOpen.groupValues[1].ifBlank { previewOpen.groupValues[2] }).trim()
+            val bodyLines = mutableListOf<String>()
+            i++
+            while (i < lines.size && !PREVIEW_CLOSE_RE.matches(lines[i].trim())) {
+                bodyLines.add(lines[i])
+                i++
+            }
+            if (i < lines.size) i++
+            blocks.add(
+                MarkdownBlock.RichPreview(
+                    kind = RichPreviewKind.PREVIEW,
+                    title = title.ifBlank { "Preview" },
+                    source = bodyLines.joinToString("\n"),
+                )
+            )
+            continue
+        }
+
+        // 0b. Display math block (`$$...$$` or `\[...\]`)
+        if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+            val isDollar = trimmed.startsWith("$$")
+            val openDelim = if (isDollar) "$$" else "\\["
+            val closeDelim = if (isDollar) "$$" else "\\]"
+            val rest = trimmed.removePrefix(openDelim)
+            if (rest.endsWith(closeDelim) && rest.length >= closeDelim.length && rest.removeSuffix(closeDelim).isNotBlank()) {
+                blocks.add(MarkdownBlock.MathBlock(rest.removeSuffix(closeDelim).trim()))
+                i++
+                continue
+            }
+            val mathLines = mutableListOf<String>()
+            if (rest.isNotBlank()) mathLines.add(rest)
+            i++
+            while (i < lines.size) {
+                val curTrim = lines[i].trim()
+                if (curTrim == closeDelim) {
+                    i++
+                    break
+                }
+                if (curTrim.endsWith(closeDelim)) {
+                    mathLines.add(curTrim.removeSuffix(closeDelim))
+                    i++
+                    break
+                }
+                mathLines.add(lines[i])
+                i++
+            }
+            val texBody = mathLines.joinToString("\n").trim()
+            if (texBody.isNotEmpty()) {
+                blocks.add(MarkdownBlock.MathBlock(texBody))
+                continue
+            }
+        }
+
         // 1. Fenced code block (```lang ... ``` or ~~~lang ... ~~~)
         if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
             val fence = if (trimmed.startsWith("```")) "```" else "~~~"
@@ -136,7 +197,20 @@ fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
                 i++
             }
             if (i < lines.size) i++ // consume closing fence
-            blocks.add(MarkdownBlock.CodeBlock(language = lang, code = codeLines.joinToString("\n")))
+            val body = codeLines.joinToString("\n")
+            val langLower = lang.lowercase()
+            val previewKind = when {
+                langLower == "mermaid" -> RichPreviewKind.MERMAID
+                langLower == "svg" || (langLower == "xml" && body.trimStart().startsWith("<svg", ignoreCase = true)) -> RichPreviewKind.SVG
+                langLower == "preview" -> RichPreviewKind.PREVIEW
+                langLower == "html" && (body.contains("<html", ignoreCase = true) || body.contains("<body", ignoreCase = true) || body.contains("<div", ignoreCase = true) || body.contains("<table", ignoreCase = true) || body.contains("<svg", ignoreCase = true)) -> RichPreviewKind.HTML
+                else -> null
+            }
+            if (previewKind != null) {
+                blocks.add(MarkdownBlock.RichPreview(kind = previewKind, title = previewKind.label, source = body))
+            } else {
+                blocks.add(MarkdownBlock.CodeBlock(language = lang, code = body))
+            }
             continue
         }
 
@@ -220,6 +294,9 @@ fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
             if (t.isEmpty() ||
                 t.startsWith("```") ||
                 t.startsWith("~~~") ||
+                t.startsWith("$$") ||
+                t.startsWith("\\[") ||
+                PREVIEW_OPEN_RE.matches(t) ||
                 t.startsWith(">") ||
                 HEADING_RE.matches(t) ||
                 BULLET_RE.matches(cur) ||
@@ -426,6 +503,20 @@ fun MarkdownContent(
                             inlineCodeBg = inlineCodeBg,
                             inlineCodeFg = inlineCodeFg,
                             linkColor = linkColor,
+                        )
+                    }
+                    is MarkdownBlock.MathBlock -> {
+                        DisplayMathCard(
+                            tex = block.tex,
+                            onCopyTex = onCopyCode,
+                        )
+                    }
+                    is MarkdownBlock.RichPreview -> {
+                        RichPreviewCard(
+                            kind = block.kind,
+                            title = block.title,
+                            source = block.source,
+                            onCopy = onCopyCode,
                         )
                     }
                     MarkdownBlock.Divider -> {
@@ -640,7 +731,7 @@ private fun MarkdownTableCard(
 }
 
 private val INLINE_TOKEN_RE = Regex(
-    """(`[^`]+`)|(\*\*\*[^*\n]+\*\*\*)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(\b_[^_\n]+_\b)|(~~[^~\n]+~~)|(\[[^\]]+]\((https?://[^)\s]+|[^)\s]+)\))|(https?://[^\s<>()]+)"""
+    """(`[^`]+`)|(\\\([^\n]+?\\\))|(\$(?!\s)[^$\n]+?(?<!\s)\$)|(\*\*\*[^*\n]+\*\*\*)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(\b_[^_\n]+_\b)|(~~[^~\n]+~~)|(\[[^\]]+]\((https?://[^)\s]+|[^)\s]+)\))|(https?://[^\s<>()]+)"""
 )
 
 fun buildInlineMarkdown(
@@ -669,6 +760,36 @@ fun buildInlineMarkdown(
                     )
                 ) {
                     append(" ${token.substring(1, token.length - 1)} ")
+                }
+            }
+            token.startsWith("\\(") && token.endsWith("\\)") && token.length > 4 -> {
+                val tex = token.substring(2, token.length - 2)
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        background = inlineCodeBg,
+                        color = inlineCodeFg,
+                    )
+                ) {
+                    append(" ${TexMathRenderer.renderUnicode(tex)} ")
+                }
+            }
+            token.startsWith("$") && token.endsWith("$") && token.length > 2 -> {
+                val inner = token.substring(1, token.length - 1)
+                if (TexMathRenderer.isLikelyInlineDollarMath(inner)) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            background = inlineCodeBg,
+                            color = inlineCodeFg,
+                        )
+                    ) {
+                        append(" ${TexMathRenderer.renderUnicode(inner)} ")
+                    }
+                } else {
+                    append(token)
                 }
             }
             token.startsWith("***") && token.endsWith("***") && token.length > 6 -> {

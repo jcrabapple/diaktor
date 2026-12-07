@@ -130,6 +130,7 @@ fun PairingScreen(
     onPairHost: suspend (url: String, code: String, deviceName: String, spki: String?, allowLan: Boolean) -> PairOutcome,
     onDone: () -> Unit,
     onLoginWithPassword: (suspend (url: String, username: String, password: String, deviceName: String, allowLan: Boolean) -> PairOutcome)? = null,
+    onLoginWithOidc: (suspend (url: String, providerHint: String?, allowLan: Boolean) -> PairOutcome)? = null,
     initialMode: PairingMode = PairingMode.MANUAL_ENTRY,
     modifier: Modifier = Modifier,
 ) {
@@ -732,6 +733,59 @@ fun PairingScreen(
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                 } else {
                     Text(if (isPasswordMode) "Sign In" else "Pair Device")
+                }
+            }
+
+            // Priority 9: Custom Tabs OIDC PKCE ("Sign in via Browser / Nous") & Hermes Cloud preset
+            if (onLoginWithOidc != null) {
+                val oidcAllowed = hostUrl.isNotBlank() &&
+                    urlClass != CleartextClassification.PUBLIC_HTTP_BLOCKED &&
+                    (urlClass != CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP || allowInsecureLan)
+                OutlinedButton(
+                    onClick = {
+                        if (pairingInFlight) return@OutlinedButton
+                        pairingInFlight = true
+                        errorMessage = null
+                        infoMessage = "Opening browser for secure PKCE sign-in…"
+                        scope.launch {
+                            val outcome = onLoginWithOidc(
+                                hostUrl.trim(),
+                                if (hostUrl.contains("nousresearch.com", ignoreCase = true)) "nous" else null,
+                                allowInsecureLan,
+                            )
+                            pairingInFlight = false
+                            infoMessage = null
+                            when (outcome) {
+                                is PairOutcome.Success -> pairedSuccess = outcome.response
+                                is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Browser sign-in was rejected."
+                                is PairOutcome.RateLimited -> errorMessage = "Too many attempts. Retry in ${outcome.retryAfterSeconds}s."
+                                is PairOutcome.Failure -> errorMessage = formatFailureMessage(hostUrl, outcome.message)
+                            }
+                        }
+                    },
+                    enabled = !pairingInFlight && oidcAllowed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("pairing_oidc_browser_button"),
+                ) {
+                    Text("Sign in via Browser (SSO / Nous)")
+                }
+
+                com.hermes.android.security.OidcLoopbackAuth.HERMES_CLOUD_PRESETS.forEach { preset ->
+                    TextButton(
+                        onClick = {
+                            hostUrl = preset.url
+                            mode = PairingMode.PASSWORD_LOGIN
+                            errorMessage = null
+                            infoMessage = preset.description
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pairing_cloud_preset_${preset.id}"),
+                    ) {
+                        Text("Use ${preset.label}")
+                    }
                 }
             }
         }

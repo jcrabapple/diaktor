@@ -9,8 +9,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
+import com.hermes.android.ui.theme.UiDesignStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -77,6 +80,9 @@ class SettingsRepository(
         private val HIDE_COMPOSER_MIC = booleanPreferencesKey("hide_composer_mic")
         private val NOTIFY_CHAT_TURN_END = booleanPreferencesKey("notify_chat_turn_end")
         private val CRON_NOTIFICATION_MODE = stringPreferencesKey("cron_notification_mode")
+        private val UI_DESIGN_STYLE = stringPreferencesKey("ui_design_style")
+        private val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        private val MODEL_PRESETS_JSON = stringPreferencesKey("model_presets_json")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -131,6 +137,21 @@ class SettingsRepository(
             cronNotificationMode = prefs[CRON_NOTIFICATION_MODE]?.let { raw ->
                 runCatching { CronNotificationMode.valueOf(raw) }.getOrNull()
             } ?: CronNotificationMode.OFF,
+            uiDesignStyle = prefs[UI_DESIGN_STYLE]?.let { raw ->
+                runCatching { UiDesignStyle.valueOf(raw) }.getOrNull()
+            } ?: UiDesignStyle.AUTO,
+            hapticsEnabled = prefs[HAPTICS_ENABLED] ?: true,
+            modelPresets = prefs[MODEL_PRESETS_JSON]?.let { raw ->
+                runCatching {
+                    com.hermes.android.protocol.HermesJson.decodeFromString(
+                        MapSerializer(
+                            String.serializer(),
+                            com.hermes.android.ui.state.ModelPreset.serializer(),
+                        ),
+                        raw,
+                    )
+                }.getOrNull()
+            } ?: emptyMap(),
         )
     }
 
@@ -250,6 +271,40 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[CRON_NOTIFICATION_MODE] = mode.name }
     }
 
+    suspend fun setUiDesignStyle(style: UiDesignStyle) {
+        dataStore.edit { prefs -> prefs[UI_DESIGN_STYLE] = style.name }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun saveModelPreset(modelId: String, preset: com.hermes.android.ui.state.ModelPreset) {
+        val key = modelId.trim()
+        if (key.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = prefs[MODEL_PRESETS_JSON]?.let { raw ->
+                runCatching {
+                    com.hermes.android.protocol.HermesJson.decodeFromString(
+                        MapSerializer(
+                            String.serializer(),
+                            com.hermes.android.ui.state.ModelPreset.serializer(),
+                        ),
+                        raw,
+                    )
+                }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current[key] = preset
+            prefs[MODEL_PRESETS_JSON] = com.hermes.android.protocol.HermesJson.encodeToString(
+                MapSerializer(
+                    String.serializer(),
+                    com.hermes.android.ui.state.ModelPreset.serializer(),
+                ),
+                current,
+            )
+        }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -284,5 +339,8 @@ class SettingsRepository(
         val hideComposerMic: Boolean = false,
         val notifyChatTurnEnd: Boolean = true,
         val cronNotificationMode: CronNotificationMode = CronNotificationMode.OFF,
+        val uiDesignStyle: UiDesignStyle = UiDesignStyle.AUTO,
+        val hapticsEnabled: Boolean = true,
+        val modelPresets: Map<String, com.hermes.android.ui.state.ModelPreset> = emptyMap(),
     )
 }

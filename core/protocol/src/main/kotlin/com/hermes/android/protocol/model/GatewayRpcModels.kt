@@ -222,6 +222,8 @@ data class PromptSubmitParams(
     @SerialName("api_text") val apiText: String? = null,
     @SerialName("model_override") val modelOverride: CanonicalModelOverride? = null,
     @SerialName("clarify_batch") val clarifyBatch: Boolean? = null,
+    @SerialName("truncate_before_row_id") val truncateBeforeRowId: Long? = null,
+    @SerialName("confirm_truncate") val confirmTruncate: Boolean? = null,
 )
 
 @Serializable
@@ -383,6 +385,8 @@ data class SessionSnapshotResult(
     @SerialName("last_sequence") val lastSequence: Long = 0L,
     val revision: Int? = null,
     @SerialName("execution_generation") val executionGeneration: Int? = null,
+    val prompts: List<CanonicalPendingPrompt> = emptyList(),
+    @SerialName("open_requests") val openRequests: List<OpenRequestEntry> = emptyList(),
     val info: JsonObject? = null,
 ) {
     /** Durable stored conversation ID (distinct from the ephemeral WS runtime `session_id`). */

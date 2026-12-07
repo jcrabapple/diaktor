@@ -28,14 +28,19 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -43,10 +48,12 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.ViewKanban
 import androidx.compose.material3.AlertDialog
@@ -59,6 +66,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -76,7 +84,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -86,7 +96,11 @@ import com.hermes.android.R
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
 import com.hermes.android.database.entity.SessionEntity
+import com.hermes.android.protocol.model.ProjectTreeNode
+import com.hermes.android.protocol.model.Room
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.controlplane.BotAvatarEncoder
+import com.hermes.android.ui.state.ProjectsUiState
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesColors
 import kotlin.math.abs
@@ -132,6 +146,21 @@ fun SessionAndBotRosterContent(
     onPinSession: ((sessionId: String, pinned: Boolean) -> Unit)? = null,
     onDeleteSession: ((sessionId: String) -> Unit)? = null,
     draftSessionIds: Set<String> = emptySet(),
+    groupRooms: List<Room> = emptyList(),
+    activeGroupRoomId: String? = null,
+    groupRoomsSupported: Boolean = true,
+    onOpenGroupRoom: ((String) -> Unit)? = null,
+    onCreateGroupRoom: (() -> Unit)? = null,
+    botAvatarCache: Map<String, String> = emptyMap(),
+    onCreateBot: (() -> Unit)? = null,
+    onEditBot: ((String) -> Unit)? = null,
+    onStartFreshBotChat: ((ProfileEntity) -> Unit)? = null,
+    projectsState: ProjectsUiState = ProjectsUiState(),
+    onSelectProjectFilter: ((String?) -> Unit)? = null,
+    onCreateProject: ((name: String, primaryPath: String?, description: String?) -> Unit)? = null,
+    onRenameProject: ((projectId: String, newName: String) -> Unit)? = null,
+    onDeleteProject: ((projectId: String) -> Unit)? = null,
+    onMoveSessionWorkspace: ((sessionId: String, cwd: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -139,6 +168,9 @@ fun SessionAndBotRosterContent(
     var activeTab by remember { mutableStateOf(DrawerTab.CHATS) }
     var sessionFilter by remember { mutableStateOf(SessionFilter.ALL) }
     var pendingDeleteSession by remember { mutableStateOf<SessionEntity?>(null) }
+    var pendingMoveSession by remember { mutableStateOf<SessionEntity?>(null) }
+    var createProjectDialogOpen by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<ProjectTreeNode?>(null) }
     var undoArchiveEntry by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
 
     LaunchedEffect(undoArchiveEntry) {
@@ -179,8 +211,11 @@ fun SessionAndBotRosterContent(
     val runningSessionsCount = visibleSessions.count { !it.isArchived && it.isRunning }
     val archivedSessionsCount = visibleSessions.count { it.isArchived }
 
-    val filteredSessions = remember(visibleSessions, searchQuery, sessionFilter) {
+    val filteredSessions = remember(visibleSessions, searchQuery, sessionFilter, projectsState.selectedProjectId, projectsState.scopedSessionIds) {
+        val scopedIds = projectsState.scopedSessionIds
+        val projectSelected = projectsState.selectedProjectId != null
         visibleSessions.filter { session ->
+            val matchesProject = !projectSelected || scopedIds.isEmpty() || session.sessionId in scopedIds
             val matchesQuery = searchQuery.isBlank() ||
                 session.title.contains(searchQuery, ignoreCase = true) ||
                 session.preview.contains(searchQuery, ignoreCase = true)
@@ -190,7 +225,7 @@ fun SessionAndBotRosterContent(
                 SessionFilter.NEEDS_YOU -> !session.isArchived && (session.unread || session.isRunning)
                 SessionFilter.ARCHIVED -> session.isArchived
             }
-            matchesQuery && matchesFilter
+            matchesProject && matchesQuery && matchesFilter
         }
     }
 
@@ -329,7 +364,16 @@ fun SessionAndBotRosterContent(
                 BotsTabBody(
                     profiles = profiles,
                     activeProfileName = activeProfileName,
+                    botAvatarCache = botAvatarCache,
                     onOpenBotChat = onOpenBotChat,
+                    onCreateBot = onCreateBot,
+                    onEditBot = onEditBot,
+                    onStartFreshBotChat = onStartFreshBotChat,
+                    groupRooms = groupRooms,
+                    activeGroupRoomId = activeGroupRoomId,
+                    groupRoomsSupported = groupRoomsSupported,
+                    onOpenGroupRoom = onOpenGroupRoom,
+                    onCreateGroupRoom = onCreateGroupRoom,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -357,6 +401,11 @@ fun SessionAndBotRosterContent(
                     onArchiveSession = handleArchiveWithUndo,
                     onPinSession = onPinSession,
                     onRequestDeleteSession = if (onDeleteSession != null) { s -> pendingDeleteSession = s } else null,
+                    onRequestMoveSession = if (onMoveSessionWorkspace != null) { s -> pendingMoveSession = s } else null,
+                    projectsState = projectsState,
+                    onSelectProjectFilter = onSelectProjectFilter,
+                    onRequestCreateProject = if (onCreateProject != null) { { createProjectDialogOpen = true } } else null,
+                    onRequestEditProject = if (onRenameProject != null || onDeleteProject != null) { p -> editingProject = p } else null,
                     onNavigateWorkspace = onNavigateWorkspace,
                     draftSessionIds = draftSessionIds,
                     modifier = Modifier.weight(1f),
@@ -392,6 +441,178 @@ fun SessionAndBotRosterContent(
                     }
                 },
                 modifier = Modifier.testTag("delete_session_dialog"),
+            )
+        }
+
+        // Priority 4: Move session to another project / workspace directory
+        pendingMoveSession?.let { moveTarget ->
+            var cwdDraft by remember(moveTarget.sessionId) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { pendingMoveSession = null },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                title = { Text("Move chat to Project / Folder") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Select a project folder or enter an absolute workspace path on your Hermes host.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        val projectPaths = projectsState.projects.mapNotNull { p ->
+                            p.path?.takeIf { it.isNotBlank() }?.let { p.label to it }
+                        }
+                        if (projectPaths.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                projectPaths.forEach { (label, path) ->
+                                    FilterStatusChip(
+                                        label = label,
+                                        count = null,
+                                        selected = cwdDraft == path,
+                                        onClick = { cwdDraft = path },
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = cwdDraft,
+                            onValueChange = { cwdDraft = it },
+                            singleLine = true,
+                            label = { Text("Workspace path (cwd)") },
+                            placeholder = { Text("/home/user/projects/my-app") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("move_session_cwd_input"),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val sid = moveTarget.sessionId
+                            val dest = cwdDraft.trim()
+                            pendingMoveSession = null
+                            if (dest.isNotEmpty()) onMoveSessionWorkspace?.invoke(sid, dest)
+                        },
+                        enabled = cwdDraft.isNotBlank(),
+                        modifier = Modifier.testTag("move_session_confirm_button"),
+                    ) { Text("Move") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingMoveSession = null }) { Text("Cancel") }
+                },
+            )
+        }
+
+        // Priority 4: Create Project dialog
+        if (createProjectDialogOpen && onCreateProject != null) {
+            var projName by remember { mutableStateOf("") }
+            var projPath by remember { mutableStateOf("") }
+            var projDesc by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { createProjectDialogOpen = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                title = { Text("New Project") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = projName,
+                            onValueChange = { projName = it },
+                            singleLine = true,
+                            label = { Text("Project name") },
+                            placeholder = { Text("e.g. Hermes Android") },
+                            modifier = Modifier.fillMaxWidth().testTag("project_create_name_input"),
+                        )
+                        OutlinedTextField(
+                            value = projPath,
+                            onValueChange = { projPath = it },
+                            singleLine = true,
+                            label = { Text("Primary folder (optional)") },
+                            placeholder = { Text("/home/user/projects/app") },
+                            modifier = Modifier.fillMaxWidth().testTag("project_create_path_input"),
+                        )
+                        OutlinedTextField(
+                            value = projDesc,
+                            onValueChange = { projDesc = it },
+                            singleLine = true,
+                            label = { Text("Description (optional)") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val n = projName.trim()
+                            val p = projPath.trim().ifBlank { null }
+                            val d = projDesc.trim().ifBlank { null }
+                            createProjectDialogOpen = false
+                            if (n.isNotEmpty()) onCreateProject(n, p, d)
+                        },
+                        enabled = projName.isNotBlank(),
+                        modifier = Modifier.testTag("project_create_confirm_button"),
+                    ) { Text("Create") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { createProjectDialogOpen = false }) { Text("Cancel") }
+                },
+            )
+        }
+
+        // Priority 4: Rename / Delete Project dialog (long-press project chip)
+        editingProject?.let { proj ->
+            var renameDraft by remember(proj.id) { mutableStateOf(proj.label) }
+            AlertDialog(
+                onDismissRequest = { editingProject = null },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                title = { Text("Manage Project") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = renameDraft,
+                            onValueChange = { renameDraft = it },
+                            singleLine = true,
+                            label = { Text("Project name") },
+                            modifier = Modifier.fillMaxWidth().testTag("project_rename_input"),
+                        )
+                        proj.path?.takeIf { it.isNotBlank() }?.let { projPath ->
+                            Text(projPath, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (onDeleteProject != null && !proj.isNoProject) {
+                            TextButton(
+                                onClick = {
+                                    val id = proj.id
+                                    editingProject = null
+                                    onDeleteProject(id)
+                                },
+                                modifier = Modifier.testTag("project_delete_button"),
+                            ) { Text("Delete", color = cs.error) }
+                        }
+                        Button(
+                            onClick = {
+                                val id = proj.id
+                                val next = renameDraft.trim()
+                                editingProject = null
+                                if (next.isNotEmpty()) onRenameProject?.invoke(id, next)
+                            },
+                            enabled = renameDraft.isNotBlank(),
+                            modifier = Modifier.testTag("project_rename_save_button"),
+                        ) { Text("Save") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingProject = null }) { Text("Cancel") }
+                },
             )
         }
 
@@ -511,6 +732,11 @@ private fun ChatsTabBody(
     onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)?,
     onPinSession: ((sessionId: String, pinned: Boolean) -> Unit)? = null,
     onRequestDeleteSession: ((SessionEntity) -> Unit)?,
+    onRequestMoveSession: ((SessionEntity) -> Unit)? = null,
+    projectsState: ProjectsUiState = ProjectsUiState(),
+    onSelectProjectFilter: ((String?) -> Unit)? = null,
+    onRequestCreateProject: (() -> Unit)? = null,
+    onRequestEditProject: ((ProjectTreeNode) -> Unit)? = null,
     onNavigateWorkspace: ((WorkspaceDestination) -> Unit)?,
     draftSessionIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
@@ -599,6 +825,93 @@ private fun ChatsTabBody(
                         .weight(1f)
                         .testTag("drawer_tile_KANBAN"),
                 )
+            }
+        }
+
+        // Priority 4: Horizontal Project Filter Chips (All + host projects + New)
+        if (onSelectProjectFilter != null && (projectsState.projects.isNotEmpty() || onRequestCreateProject != null)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("drawer_projects_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterStatusChip(
+                    label = "All Projects",
+                    count = null,
+                    selected = projectsState.selectedProjectId == null,
+                    onClick = { onSelectProjectFilter(null) },
+                    modifier = Modifier.testTag("project_chip_all"),
+                )
+                projectsState.projects.forEach { proj ->
+                    Surface(
+                        color = if (projectsState.selectedProjectId == proj.id) cs.primaryContainer else cs.surfaceContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (projectsState.selectedProjectId == proj.id) cs.primary else cs.outlineVariant,
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    onSelectProjectFilter(if (projectsState.selectedProjectId == proj.id) null else proj.id)
+                                },
+                                onLongClick = { onRequestEditProject?.invoke(proj) },
+                            )
+                            .testTag("project_chip_${proj.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = if (projectsState.selectedProjectId == proj.id) cs.onPrimaryContainer else cs.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = proj.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (projectsState.selectedProjectId == proj.id) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (projectsState.selectedProjectId == proj.id) cs.onPrimaryContainer else cs.onSurface,
+                                maxLines = 1,
+                            )
+                            if (proj.sessionCount > 0) {
+                                Text(
+                                    text = proj.sessionCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (onRequestCreateProject != null) {
+                    Surface(
+                        color = cs.surfaceContainerHigh,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onRequestCreateProject)
+                            .testTag("project_chip_new"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, tint = cs.primary, modifier = Modifier.size(13.dp))
+                            Text("New", style = MaterialTheme.typography.labelSmall, color = cs.onSurface)
+                        }
+                    }
+                }
             }
         }
 
@@ -758,6 +1071,7 @@ private fun ChatsTabBody(
                             onArchiveSession = onArchiveSession,
                             onPinSession = onPinSession,
                             onRequestDeleteSession = onRequestDeleteSession,
+                            onRequestMoveSession = onRequestMoveSession,
                         )
                     }
                 }
@@ -795,6 +1109,7 @@ private fun ChatsTabBody(
                             onArchiveSession = onArchiveSession,
                             onPinSession = onPinSession,
                             onRequestDeleteSession = onRequestDeleteSession,
+                            onRequestMoveSession = onRequestMoveSession,
                         )
                     }
                 }
@@ -807,6 +1122,7 @@ private fun ChatsTabBody(
                         onArchiveSession = onArchiveSession,
                         onPinSession = onPinSession,
                         onRequestDeleteSession = onRequestDeleteSession,
+                        onRequestMoveSession = onRequestMoveSession,
                     )
                 }
             }
@@ -824,11 +1140,12 @@ private fun SessionDrawerRow(
     onArchiveSession: ((sessionId: String, archived: Boolean) -> Unit)?,
     onPinSession: ((sessionId: String, pinned: Boolean) -> Unit)? = null,
     onRequestDeleteSession: ((SessionEntity) -> Unit)?,
+    onRequestMoveSession: ((SessionEntity) -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var menuExpanded by remember(session.sessionId) { mutableStateOf(false) }
-    val hasActions = onArchiveSession != null || onPinSession != null || onRequestDeleteSession != null
+    val hasActions = onArchiveSession != null || onPinSession != null || onRequestDeleteSession != null || onRequestMoveSession != null
     val activeAttention = session.isRunning || session.unread
 
     val rowSurface: @Composable () -> Unit = {
@@ -978,6 +1295,22 @@ private fun SessionDrawerRow(
                                     modifier = Modifier.testTag("session_action_archive_${session.sessionId}"),
                                 )
                             }
+                            if (onRequestMoveSession != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Move to Project…") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DriveFileMove,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRequestMoveSession(session)
+                                    },
+                                    modifier = Modifier.testTag("session_action_move_${session.sessionId}"),
+                                )
+                            }
                             if (onRequestDeleteSession != null) {
                                 DropdownMenuItem(
                                     text = { Text("Delete", color = cs.error) },
@@ -1087,7 +1420,16 @@ private fun SessionDrawerRow(
 private fun BotsTabBody(
     profiles: List<ProfileEntity>,
     activeProfileName: String,
+    botAvatarCache: Map<String, String> = emptyMap(),
     onOpenBotChat: (ProfileEntity) -> Unit,
+    onCreateBot: (() -> Unit)? = null,
+    onEditBot: ((String) -> Unit)? = null,
+    onStartFreshBotChat: ((ProfileEntity) -> Unit)? = null,
+    groupRooms: List<Room> = emptyList(),
+    activeGroupRoomId: String? = null,
+    groupRoomsSupported: Boolean = true,
+    onOpenGroupRoom: ((String) -> Unit)? = null,
+    onCreateGroupRoom: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1154,11 +1496,45 @@ private fun BotsTabBody(
             }
         }
 
-        Text(
-            text = "BOTS & PROFILES",
-            style = MaterialTheme.typography.labelSmall,
-            color = cs.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "BOTS & PROFILES",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+            if (onCreateBot != null) {
+                Surface(
+                    color = cs.primaryContainer,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onCreateBot)
+                        .testTag("drawer_create_bot_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = cs.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "New Bot",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+        }
 
         // 2-column Bot Cards grid
         val rows = profiles.chunked(2)
@@ -1171,12 +1547,132 @@ private fun BotsTabBody(
                     BotProfileCard(
                         profile = profile,
                         isSelected = profile.name == activeProfileName,
+                        avatarDataUrl = botAvatarCache[profile.name],
                         onClick = { onOpenBotChat(profile) },
+                        onEdit = if (onEditBot != null) { { onEditBot(profile.name) } } else null,
+                        onStartFresh = if (onStartFreshBotChat != null) { { onStartFreshBotChat(profile) } } else null,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 if (pair.size == 1) {
                     Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        if (groupRoomsSupported && (groupRooms.isNotEmpty() || (profiles.size >= 2 && onCreateGroupRoom != null))) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "GROUP ROOMS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+                if (profiles.size >= 2 && onCreateGroupRoom != null) {
+                    Surface(
+                        color = cs.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onCreateGroupRoom)
+                            .testTag("drawer_new_group_room_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "New Room",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+            if (groupRooms.isEmpty()) {
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "No group rooms yet. Start one with 2 to 6 bots.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            } else {
+                groupRooms.forEach { room ->
+                    val isSelected = room.roomId == activeGroupRoomId
+                    Surface(
+                        color = if (isSelected) cs.surfaceContainerHigh else cs.surfaceContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (isSelected) cs.primary else cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenGroupRoom?.invoke(room.roomId) }
+                            .testTag("drawer_group_room_row_${room.roomId}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(cs.secondaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Groups,
+                                    contentDescription = null,
+                                    tint = cs.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = room.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = room.members.joinToString(", ") { "@${it.effectiveHandle}" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "${room.members.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1187,12 +1683,17 @@ private fun BotsTabBody(
 private fun BotProfileCard(
     profile: ProfileEntity,
     isSelected: Boolean,
+    avatarDataUrl: String? = null,
     onClick: () -> Unit,
+    onEdit: (() -> Unit)? = null,
+    onStartFresh: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     val avatarColor = BOT_AVATAR_PALETTE[abs(profile.name.hashCode()) % BOT_AVATAR_PALETTE.size]
+    val avatarBitmap = remember(avatarDataUrl) { BotAvatarEncoder.decodeDataUrlBitmap(avatarDataUrl) }
+    var menuOpen by remember(profile.name) { mutableStateOf(false) }
     val nowMs = System.currentTimeMillis()
     val isWorking = !profile.workerSessionId.isNullOrBlank() &&
         profile.updatedAt > 0L &&
@@ -1225,25 +1726,80 @@ private fun BotProfileCard(
                         .background(avatarColor),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = profile.displayName.ifBlank { profile.name }.take(1).uppercase(),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
-                    )
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap.asImageBitmap(),
+                            contentDescription = "${profile.name} avatar",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)),
+                        )
+                    } else {
+                        Text(
+                            text = profile.displayName.ifBlank { profile.name }.take(1).uppercase(),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                needsApproval -> hermesColors.warn
-                                isWorking -> cs.primary
-                                isSelected -> hermesColors.ok
-                                else -> cs.outlineVariant
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    needsApproval -> hermesColors.warn
+                                    isWorking -> cs.primary
+                                    isSelected -> hermesColors.ok
+                                    else -> cs.outlineVariant
+                                }
+                            ),
+                    )
+                    if (onEdit != null || onStartFresh != null) {
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .testTag("bot_card_menu_${profile.name}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Bot options",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
                             }
-                        ),
-                )
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (onEdit != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Edit bot & SOUL") },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onEdit()
+                                        },
+                                        modifier = Modifier.testTag("bot_card_edit_${profile.name}"),
+                                    )
+                                }
+                                if (onStartFresh != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Start fresh chat") },
+                                        leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onStartFresh()
+                                        },
+                                        modifier = Modifier.testTag("bot_card_fresh_${profile.name}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1296,6 +1852,7 @@ private fun ToolsTabBody(
             ),
             "SYSTEM & INSIGHTS" to listOf(
                 Triple(WorkspaceDestination.ANALYTICS, Icons.Outlined.BarChart, "Token usage & billing"),
+                Triple(WorkspaceDestination.HOST_CONFIG, Icons.Outlined.Tune, "Host config.yaml & API keys"),
                 Triple(WorkspaceDestination.LOGS, Icons.Outlined.Description, "Agent & gateway logs"),
                 Triple(WorkspaceDestination.CONNECTORS, Icons.Outlined.Link, "Messaging & webhooks"),
                 Triple(WorkspaceDestination.SETTINGS, Icons.Outlined.Settings, "Theme, skins & hosts"),

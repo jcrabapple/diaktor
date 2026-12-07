@@ -274,4 +274,132 @@ class ChatDisplayAndMarkdownUiTest {
         composeRule.onNodeWithTag("grouped_tool_pill").assertIsDisplayed()
         composeRule.onAllNodesWithTag("tool_telemetry_row").assertCountEquals(0)
     }
+
+    @Test
+    fun streamingToolBurstStaysInSinglePillAndFoldsSmoothlyWhenDone() {
+        val timeline = androidx.compose.runtime.mutableStateOf(
+            listOf(
+                TimelineItemEntity(
+                    itemId = "t-live-1",
+                    serverId = "s1",
+                    profileName = "default",
+                    sessionId = "sess1",
+                    role = "tool",
+                    itemKind = "tool_call",
+                    toolName = "terminal",
+                    toolResultSummary = "Running pytest",
+                    content = "Running pytest",
+                    status = "streaming",
+                    createdAt = 1L,
+                    updatedAt = 1L,
+                )
+            )
+        )
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                reducedMotionOverride = true,
+            ) {
+                InstrumentDeckTimeline(
+                    items = timeline.value,
+                    activeModel = "claude-sonnet-4-6",
+                    activeProfile = "default",
+                    horizontalPadding = 16.dp,
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                    toolCallVerbosity = ToolCallVerbosity.COMPACT,
+                    toolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+                    toolCallsExpandedByDefault = false,
+                )
+            }
+        }
+
+        // While running, stays inside the single grouped pill with live row visible underneath.
+        composeRule.onAllNodesWithTag("grouped_tool_pill").assertCountEquals(1)
+        composeRule.onNodeWithText("Running terminal…").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("tool_telemetry_row").assertCountEquals(1)
+
+        // Second tool starts while first finishes — still one unified pill, zero key swapping.
+        timeline.value = listOf(
+            timeline.value.first().copy(status = "committed"),
+            TimelineItemEntity(
+                itemId = "t-live-2",
+                serverId = "s1",
+                profileName = "default",
+                sessionId = "sess1",
+                role = "tool",
+                itemKind = "tool_call",
+                toolName = "read_file",
+                toolResultSummary = "Reading README.md",
+                content = "Reading README.md",
+                status = "streaming",
+                createdAt = 2L,
+                updatedAt = 2L,
+            ),
+        )
+        composeRule.onAllNodesWithTag("grouped_tool_pill").assertCountEquals(1)
+        composeRule.onNodeWithText("Running read_file (2)…").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("tool_telemetry_row").assertCountEquals(2)
+
+        // Burst completes — smoothly folds back into the compact "Ran 2 tools" pill.
+        timeline.value = timeline.value.map { it.copy(status = "committed") }
+        composeRule.onAllNodesWithTag("grouped_tool_pill").assertCountEquals(1)
+        composeRule.onNodeWithText("Ran 2 tools").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("tool_telemetry_row").assertCountEquals(0)
+    }
+
+    @Test
+    fun texMathAndRichPreviewsRenderSafelyAndPreserveCurrency() {
+        val sample = """
+            Price is ${'$'}5 and ${'$'}10 total, while inline energy is ${'$'}E = mc^2${'$'} and \(\alpha + \beta\).
+
+            $$
+            \frac{a + b}{2} \leq \sqrt{a^2 + b^2}
+            $$
+
+            :::preview[Metrics Card]
+            <div><strong>Latency:</strong> 12ms</div>
+            :::
+
+            ```mermaid
+            graph LR
+              A[Phone] --> B[Hermes]
+            ```
+
+            ```svg
+            <svg width="40" height="40"><circle cx="20" cy="20" r="15"/></svg>
+            ```
+        """.trimIndent()
+
+        val blocks = com.hermes.android.ui.chat.parseMarkdownBlocks(sample)
+        assertTrue(blocks.any { it is com.hermes.android.ui.chat.MarkdownBlock.MathBlock })
+        assertTrue(blocks.any { it is com.hermes.android.ui.chat.MarkdownBlock.RichPreview && it.kind == com.hermes.android.ui.chat.RichPreviewKind.PREVIEW })
+        assertTrue(blocks.any { it is com.hermes.android.ui.chat.MarkdownBlock.RichPreview && it.kind == com.hermes.android.ui.chat.RichPreviewKind.MERMAID })
+        assertTrue(blocks.any { it is com.hermes.android.ui.chat.MarkdownBlock.RichPreview && it.kind == com.hermes.android.ui.chat.RichPreviewKind.SVG })
+
+        val inline = com.hermes.android.ui.chat.buildInlineMarkdown(
+            text = "Costs ${'$'}5 and ${'$'}10 but ${'$'}x^2 + \\alpha${'$'} is math.",
+            inlineCodeBg = androidx.compose.ui.graphics.Color.Transparent,
+            inlineCodeFg = androidx.compose.ui.graphics.Color.White,
+            linkColor = androidx.compose.ui.graphics.Color.Cyan,
+        ).text
+        assertTrue("Currency must remain untouched: $inline", inline.contains("${'$'}5 and ${'$'}10"))
+        assertTrue("Inline TeX should render Unicode math: $inline", inline.contains("x²") && inline.contains("α"))
+
+        composeRule.setContent {
+            HermesTheme(themeSource = ThemeSource.SYNC_WITH_SERVER, polarity = ThemePolarity.DARK, reducedMotionOverride = true) {
+                com.hermes.android.ui.chat.MarkdownContent(
+                    text = sample,
+                    onCopyCode = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("markdown_math_block").assertIsDisplayed()
+        composeRule.onNodeWithTag("rich_preview_card_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("rich_preview_card_mermaid").assertIsDisplayed()
+        composeRule.onNodeWithTag("rich_preview_card_svg").assertIsDisplayed()
+    }
 }

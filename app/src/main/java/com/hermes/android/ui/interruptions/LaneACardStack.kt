@@ -40,7 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,7 +62,10 @@ import com.hermes.android.database.entity.PendingServerRequestEntity
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.model.ApprovalKind
 import com.hermes.android.protocol.model.CanonicalPendingPrompt
+import com.hermes.android.protocol.model.ClarifyQuestion
 import com.hermes.android.protocol.model.ServerRequestPayload
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.LocalHermesColors
 import kotlinx.coroutines.delay
 
@@ -79,6 +85,7 @@ fun LaneACardStack(
     onRespondApproval: (requestId: String, choice: String, reason: String?) -> Unit,
     onRespondClarify: (requestId: String, answerText: String) -> Unit,
     onCancelClarify: (requestId: String) -> Unit,
+    onRespondClarifyBatch: ((requestId: String, answers: Map<String, String?>) -> Unit)? = null,
     onCopyText: (String) -> Unit = {},
     armDelayMs: Long = APPROVAL_ARM_DELAY_MS,
     modifier: Modifier = Modifier,
@@ -175,6 +182,14 @@ fun LaneACardStack(
                 armDelayMs = armDelayMs,
                 onMinimize = { minimizedRequestId = active.requestId },
                 onSubmit = { ans -> onRespondClarify(active.requestId, ans) },
+                onSubmitBatch = { answers ->
+                    if (onRespondClarifyBatch != null) {
+                        onRespondClarifyBatch(active.requestId, answers)
+                    } else {
+                        val combined = answers.values.filterNotNull().joinToString("\n")
+                        onRespondClarify(active.requestId, combined)
+                    }
+                },
                 onCancel = { onCancelClarify(active.requestId) },
             )
         } else {
@@ -508,6 +523,52 @@ private fun ApprovalCard(
     }
 }
 
+internal data class ClarifyCardModel(
+    val questions: List<ClarifyQuestion>,
+    val prelockedAnswers: Map<String, String?> = emptyMap(),
+)
+
+internal fun parseClarifyCardModel(entity: PendingServerRequestEntity): ClarifyCardModel {
+    val asServerReq = runCatching {
+        HermesJson.decodeFromString(ServerRequestPayload.Clarify.serializer(), entity.payloadJson)
+    }.getOrNull()
+    if (asServerReq != null && asServerReq.questions.isNotEmpty()) {
+        return ClarifyCardModel(
+            questions = asServerReq.questions,
+            prelockedAnswers = asServerReq.answers.orEmpty(),
+        )
+    }
+
+    val asCanonical = runCatching {
+        HermesJson.decodeFromString(CanonicalPendingPrompt.serializer(), entity.payloadJson)
+    }.getOrNull()
+    if (asCanonical != null) {
+        return ClarifyCardModel(
+            questions = listOf(
+                ClarifyQuestion(
+                    qid = asCanonical.promptId.ifBlank { entity.requestId },
+                    question = asCanonical.question?.takeIf { it.isNotBlank() }
+                        ?: asCanonical.description?.takeIf { it.isNotBlank() }
+                        ?: "Please clarify how to proceed.",
+                    choices = asCanonical.choices.takeIf { it.isNotEmpty() },
+                    multiSelect = asCanonical.multiSelect == true,
+                )
+            ),
+        )
+    }
+
+    return ClarifyCardModel(
+        questions = listOf(
+            ClarifyQuestion(
+                qid = entity.requestId,
+                question = "Please clarify how to proceed.",
+                choices = null,
+                multiSelect = false,
+            )
+        ),
+    )
+}
+
 @Composable
 private fun ClarifyCard(
     entity: PendingServerRequestEntity,
@@ -515,21 +576,47 @@ private fun ClarifyCard(
     armDelayMs: Long,
     onMinimize: () -> Unit,
     onSubmit: (String) -> Unit,
+    onSubmitBatch: (Map<String, String?>) -> Unit,
     onCancel: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val clarify = remember(entity.payloadJson) {
-        runCatching {
-            HermesJson.decodeFromString(ServerRequestPayload.Clarify.serializer(), entity.payloadJson)
-        }.getOrNull()
-    }
-    val question = clarify?.questions?.firstOrNull()
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
+    val model = remember(entity.payloadJson) { parseClarifyCardModel(entity) }
+    val questions = model.questions
+    val isBatch = questions.size > 1
+
+    var currentIndex by rememberSaveable(entity.requestId) { mutableIntStateOf(0) }
+    val safeIndex = currentIndex.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
+    val question = questions.getOrNull(safeIndex)
+    val qid = question?.qid ?: entity.requestId
     val choices = question?.choices.orEmpty()
     val multiSelect = question?.multiSelect == true
 
-    var selectedSingle by rememberSaveable(entity.requestId) { mutableStateOf("") }
-    val selectedMulti = remember(entity.requestId) { mutableStateListOf<String>() }
-    var customAnswer by rememberSaveable(entity.requestId) { mutableStateOf("") }
+    val lockedAnswers = remember(entity.requestId) {
+        mutableStateMapOf<String, String?>().apply {
+            putAll(model.prelockedAnswers)
+        }
+    }
+    var selectedSingle by remember(entity.requestId, qid) {
+        mutableStateOf(
+            lockedAnswers[qid]?.takeIf { it in choices }.orEmpty()
+        )
+    }
+    val selectedMulti = remember(entity.requestId, qid) {
+        mutableStateListOf<String>().apply {
+            if (multiSelect) {
+                val existing = lockedAnswers[qid].orEmpty()
+                choices.filter { it in existing.split(",").map(String::trim) }.forEach(::add)
+            }
+        }
+    }
+    var customAnswer by remember(entity.requestId, qid) {
+        mutableStateOf(
+            lockedAnswers[qid]?.takeIf { it.isNotBlank() && it !in choices && !multiSelect }.orEmpty()
+        )
+    }
+
     var armed by remember(entity.requestId) { mutableStateOf(armDelayMs <= 0L) }
     LaunchedEffect(entity.requestId, armDelayMs) {
         if (armDelayMs > 0L) {
@@ -541,9 +628,41 @@ private fun ClarifyCard(
         }
     }
 
+    fun currentAnswerForQuestion(): String = when {
+        customAnswer.isNotBlank() -> customAnswer.trim()
+        multiSelect && selectedMulti.isNotEmpty() -> selectedMulti.joinToString(", ")
+        selectedSingle.isNotBlank() -> selectedSingle
+        else -> ""
+    }
+
+    fun commitAnswerAndAdvance(answer: String?) {
+        lockedAnswers[qid] = answer
+        if (!isBatch) {
+            if (answer == null) {
+                DiaktorHaptics.reject(view, hapticsEnabled)
+                onCancel()
+            } else {
+                DiaktorHaptics.confirm(view, hapticsEnabled)
+                onSubmit(answer)
+            }
+            return
+        }
+        if (safeIndex < questions.lastIndex) {
+            DiaktorHaptics.tick(view, hapticsEnabled)
+            currentIndex = safeIndex + 1
+        } else {
+            DiaktorHaptics.confirm(view, hapticsEnabled)
+            val fullMap = linkedMapOf<String, String?>()
+            for (q in questions) {
+                fullMap[q.qid] = lockedAnswers[q.qid]
+            }
+            onSubmitBatch(fullMap)
+        }
+    }
+
     Surface(
         color = cs.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, cs.outlineVariant),
         shadowElevation = 4.dp,
         modifier = Modifier
@@ -553,7 +672,9 @@ private fun ClarifyCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -562,13 +683,16 @@ private fun ClarifyCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Clarification · Q 1/${(clarify?.questions?.size ?: 1).coerceAtLeast(1)}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = cs.onSurface,
+                    text = "Clarification · Q ${safeIndex + 1}/${questions.size.coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.primary,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
-                    onClick = onMinimize,
+                    onClick = {
+                        DiaktorHaptics.tick(view, hapticsEnabled)
+                        onMinimize()
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .semantics { contentDescription = "Minimize question to read chat" }
@@ -582,10 +706,17 @@ private fun ClarifyCard(
                     )
                 }
                 TextButton(
-                    onClick = { if (armed) onCancel() },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = {
+                        if (armed) {
+                            DiaktorHaptics.reject(view, hapticsEnabled)
+                            onCancel()
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("lane_a_clarify_cancel"),
                 ) {
-                    Text("Cancel")
+                    Text(if (isBatch) "Cancel" else "Skip")
                 }
             }
 
@@ -593,84 +724,148 @@ private fun ClarifyCard(
                 text = question?.question ?: "Please clarify how to proceed.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = cs.onSurface,
+                modifier = Modifier.testTag("lane_a_clarify_question_text"),
             )
 
-            for (opt in choices) {
-                Row(
+            for ((choiceIdx, opt) in choices.withIndex()) {
+                val isSelected = if (multiSelect) opt in selectedMulti else selectedSingle == opt
+                Surface(
+                    color = if (isSelected) cs.primaryContainer else cs.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.65f),
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable {
                             if (!armed) return@clickable
                             if (multiSelect) {
+                                DiaktorHaptics.tick(view, hapticsEnabled)
                                 if (opt in selectedMulti) selectedMulti.remove(opt) else selectedMulti.add(opt)
                             } else {
                                 selectedSingle = opt
-                                onSubmit(opt)
+                                customAnswer = ""
+                                commitAnswerAndAdvance(opt)
                             }
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
+                        }
+                        .testTag("lane_a_clarify_choice_$choiceIdx"),
                 ) {
-                    if (multiSelect) {
-                        Checkbox(
-                            checked = opt in selectedMulti,
-                            onCheckedChange = { checked ->
-                                if (!armed) return@Checkbox
-                                if (checked) selectedMulti.add(opt) else selectedMulti.remove(opt)
-                            },
-                        )
-                    } else {
-                        RadioButton(
-                            selected = selectedSingle == opt,
-                            onClick = {
-                                if (!armed) return@RadioButton
-                                selectedSingle = opt
-                                onSubmit(opt)
-                            },
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (multiSelect) {
+                            Checkbox(
+                                checked = opt in selectedMulti,
+                                onCheckedChange = { checked ->
+                                    if (!armed) return@Checkbox
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    if (checked) selectedMulti.add(opt) else selectedMulti.remove(opt)
+                                },
+                            )
+                        } else {
+                            RadioButton(
+                                selected = selectedSingle == opt,
+                                onClick = {
+                                    if (!armed) return@RadioButton
+                                    selectedSingle = opt
+                                    customAnswer = ""
+                                    commitAnswerAndAdvance(opt)
+                                },
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = opt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(opt, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
                 }
             }
 
             OutlinedTextField(
                 value = customAnswer,
                 onValueChange = { customAnswer = it },
-                singleLine = true,
-                placeholder = { Text("Type custom answer…") },
-                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 3,
+                shape = RoundedCornerShape(16.dp),
+                placeholder = {
+                    Text(if (choices.isEmpty()) "Type your answer…" else "Or type a custom answer…")
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("lane_a_clarify_custom_input"),
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (stackCount > 1) {
-                    Text(
-                        text = "1 of $stackCount",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier
-                            .align(Alignment.CenterVertically)
-                            .padding(end = 12.dp),
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isBatch && safeIndex > 0) {
+                        TextButton(
+                            onClick = {
+                                DiaktorHaptics.tick(view, hapticsEnabled)
+                                currentIndex = safeIndex - 1
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lane_a_clarify_prev"),
+                        ) {
+                            Text("Back")
+                        }
+                    }
+                    if (isBatch) {
+                        TextButton(
+                            onClick = {
+                                if (armed) commitAnswerAndAdvance(null)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lane_a_clarify_skip_question"),
+                        ) {
+                            Text("Skip Q")
+                        }
+                    } else if (stackCount > 1) {
+                        Text(
+                            text = "1 of $stackCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
                 }
+
+                val pendingAnswer = currentAnswerForQuestion()
                 Button(
                     onClick = {
                         if (!armed) return@Button
-                        val answer = when {
-                            customAnswer.isNotBlank() -> customAnswer.trim()
-                            multiSelect && selectedMulti.isNotEmpty() -> selectedMulti.joinToString(", ")
-                            selectedSingle.isNotBlank() -> selectedSingle
-                            else -> ""
+                        if (pendingAnswer.isNotEmpty()) {
+                            commitAnswerAndAdvance(pendingAnswer)
                         }
-                        if (answer.isNotEmpty()) onSubmit(answer)
                     },
-                    enabled = armed,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    enabled = armed && pendingAnswer.isNotEmpty(),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("lane_a_clarify_submit"),
                 ) {
-                    Text("Lock Answer")
+                    Text(
+                        when {
+                            isBatch && safeIndex < questions.lastIndex -> "Next"
+                            isBatch -> "Submit All"
+                            else -> "Lock Answer"
+                        }
+                    )
                 }
             }
         }

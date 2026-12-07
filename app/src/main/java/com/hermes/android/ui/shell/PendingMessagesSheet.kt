@@ -26,6 +26,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -123,11 +125,15 @@ fun PendingMessagesModalSheet(
     onRetry: (String) -> Unit,
     onDiscard: (String) -> Unit,
     onStartNewConversation: (String) -> Unit,
+    onEditQueued: ((idempotencyKey: String, newText: String) -> Unit)? = null,
+    onSteerQueued: ((idempotencyKey: String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     var pendingDiscardEntry by remember { mutableStateOf<PendingMessageEntry?>(null) }
+    var editingEntry by remember { mutableStateOf<PendingMessageEntry?>(null) }
+    var editDraft by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -229,7 +235,7 @@ fun PendingMessagesModalSheet(
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 TextButton(
@@ -239,6 +245,20 @@ fun PendingMessagesModalSheet(
                                         .testTag("pending_discard_${entry.idempotencyKey}"),
                                 ) {
                                     Text("Discard", color = cs.error)
+                                }
+                                if (onEditQueued != null && !entry.isSessionNotOwned) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            editingEntry = entry
+                                            editDraft = entry.text
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .testTag("pending_edit_${entry.idempotencyKey}"),
+                                    ) {
+                                        Text("Edit")
+                                    }
                                 }
                                 if (entry.isSessionNotOwned) {
                                     Button(
@@ -255,6 +275,17 @@ fun PendingMessagesModalSheet(
                                         Text("New conversation")
                                     }
                                 } else {
+                                    if (onSteerQueued != null && entry.status == "queued") {
+                                        OutlinedButton(
+                                            onClick = { onSteerQueued(entry.idempotencyKey) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 44.dp)
+                                                .testTag("pending_steer_${entry.idempotencyKey}"),
+                                        ) {
+                                            Text("Steer")
+                                        }
+                                    }
                                     Button(
                                         onClick = { onRetry(entry.idempotencyKey) },
                                         shape = RoundedCornerShape(999.dp),
@@ -275,6 +306,41 @@ fun PendingMessagesModalSheet(
                 }
             }
         }
+    }
+
+    editingEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { editingEntry = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            title = { Text("Edit queued prompt") },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { editDraft = it },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pending_edit_input"),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val key = entry.idempotencyKey
+                        val next = editDraft.trim()
+                        editingEntry = null
+                        if (next.isNotEmpty()) onEditQueued?.invoke(key, next)
+                    },
+                    enabled = editDraft.isNotBlank(),
+                    modifier = Modifier.testTag("pending_edit_save_button"),
+                ) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingEntry = null }) { Text("Cancel") }
+            },
+        )
     }
 
     pendingDiscardEntry?.let { entry ->

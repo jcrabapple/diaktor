@@ -564,6 +564,14 @@ class JsonRpcGatewayClient(
     suspend fun respondApproval(params: ApprovalRespondParams): PromptResponseResult =
         request("approval.respond", ApprovalRespondParams.serializer(), params, PromptResponseResult.serializer())
 
+    suspend fun respondClarify(params: com.hermes.android.protocol.model.ClarifyRespondParams): PromptResponseResult =
+        request(
+            "clarify.respond",
+            com.hermes.android.protocol.model.ClarifyRespondParams.serializer(),
+            params,
+            PromptResponseResult.serializer(),
+        )
+
     suspend fun lockClarifyAnswer(params: ClarifyLockParams): ClarifyLockResult =
         request("clarify.lock", ClarifyLockParams.serializer(), params, ClarifyLockResult.serializer())
 
@@ -900,6 +908,531 @@ class JsonRpcGatewayClient(
                 profile = profile,
             ),
             com.hermes.android.protocol.model.MessageReactResult.serializer(),
+        )
+
+    // ── Hosted Multi-Bot Group Rooms (`groups.*`) ───────────────────────────────────────────
+
+    suspend fun getGroupCapabilities(profile: String? = null): com.hermes.android.protocol.model.GroupsCapabilitiesResult =
+        request(
+            "groups.capabilities",
+            com.hermes.android.protocol.model.GroupsCapabilitiesParams.serializer(),
+            com.hermes.android.protocol.model.GroupsCapabilitiesParams(profile = profile),
+            com.hermes.android.protocol.model.GroupsCapabilitiesResult.serializer(),
+        )
+
+    suspend fun listGroupRooms(
+        includeDisbanded: Boolean? = null,
+        limit: Int? = null,
+        offset: Int? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsListResult =
+        request(
+            "groups.list",
+            com.hermes.android.protocol.model.GroupsListParams.serializer(),
+            com.hermes.android.protocol.model.GroupsListParams(
+                profile = profile,
+                includeDisbanded = includeDisbanded,
+                limit = limit,
+                offset = offset,
+            ),
+            com.hermes.android.protocol.model.GroupsListResult.serializer(),
+        )
+
+    suspend fun createGroupRoom(
+        roomId: String,
+        name: String,
+        members: List<com.hermes.android.protocol.model.RoomMemberInput>,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsCreateResult =
+        request(
+            "groups.create",
+            com.hermes.android.protocol.model.GroupsCreateParams.serializer(),
+            com.hermes.android.protocol.model.GroupsCreateParams(
+                profile = profile,
+                roomId = roomId,
+                name = name,
+                members = members,
+            ),
+            com.hermes.android.protocol.model.GroupsCreateResult.serializer(),
+        )
+
+    suspend fun getGroupRoomState(
+        roomId: String,
+        includeDisbanded: Boolean? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsStateResult =
+        request(
+            "groups.state",
+            com.hermes.android.protocol.model.GroupsStateParams.serializer(),
+            com.hermes.android.protocol.model.GroupsStateParams(
+                profile = profile,
+                roomId = roomId,
+                includeDisbanded = includeDisbanded,
+            ),
+            com.hermes.android.protocol.model.GroupsStateResult.serializer(),
+        )
+
+    suspend fun getGroupRoomLog(
+        roomId: String,
+        sinceSeq: Long? = null,
+        limit: Int? = null,
+        includeDisbanded: Boolean? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsLogResult =
+        request(
+            "groups.log",
+            com.hermes.android.protocol.model.GroupsLogParams.serializer(),
+            com.hermes.android.protocol.model.GroupsLogParams(
+                profile = profile,
+                roomId = roomId,
+                sinceSeq = sinceSeq,
+                limit = limit,
+                includeDisbanded = includeDisbanded,
+            ),
+            com.hermes.android.protocol.model.GroupsLogResult.serializer(),
+        )
+
+    suspend fun sendGroupMessage(
+        roomId: String,
+        eventId: String?,
+        text: String,
+        threadId: String,
+        attachments: List<com.hermes.android.protocol.model.RoomAttachmentManifestItem>? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsSendResult =
+        request(
+            "groups.send",
+            com.hermes.android.protocol.model.GroupsSendParams.serializer(),
+            com.hermes.android.protocol.model.GroupsSendParams(
+                profile = profile,
+                roomId = roomId,
+                eventId = eventId,
+                payload = com.hermes.android.protocol.model.GroupsSendUserPayload(
+                    text = text,
+                    threadId = threadId,
+                    attachments = attachments,
+                ),
+            ),
+            com.hermes.android.protocol.model.GroupsSendResult.serializer(),
+        )
+
+    suspend fun renameGroupRoom(
+        roomId: String,
+        eventId: String,
+        name: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsRenameResult =
+        request(
+            "groups.rename",
+            com.hermes.android.protocol.model.GroupsRenameParams.serializer(),
+            com.hermes.android.protocol.model.GroupsRenameParams(
+                profile = profile,
+                roomId = roomId,
+                eventId = eventId,
+                name = name,
+            ),
+            com.hermes.android.protocol.model.GroupsRenameResult.serializer(),
+        )
+
+    suspend fun setGroupRoomContext(
+        roomId: String,
+        eventId: String,
+        purpose: String,
+        notes: String,
+        routing: String? = null,
+        leadMemberId: String? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsContextResult =
+        request(
+            "groups.context",
+            com.hermes.android.protocol.model.GroupsContextParams.serializer(),
+            com.hermes.android.protocol.model.GroupsContextParams(
+                profile = profile,
+                roomId = roomId,
+                eventId = eventId,
+                purpose = purpose,
+                notes = notes,
+                routing = routing,
+                leadMemberId = leadMemberId,
+            ),
+            com.hermes.android.protocol.model.GroupsContextResult.serializer(),
+        )
+
+    suspend fun stopGroupRoom(
+        roomId: String,
+        cancelId: String? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsStopResult =
+        request(
+            "groups.stop",
+            com.hermes.android.protocol.model.GroupsStopParams.serializer(),
+            com.hermes.android.protocol.model.GroupsStopParams(
+                profile = profile,
+                roomId = roomId,
+                cancelId = cancelId,
+            ),
+            com.hermes.android.protocol.model.GroupsStopResult.serializer(),
+        )
+
+    suspend fun continueGroupRoom(
+        roomId: String,
+        discussionEventId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsContinueResult =
+        request(
+            "groups.continue",
+            com.hermes.android.protocol.model.GroupsContinueParams.serializer(),
+            com.hermes.android.protocol.model.GroupsContinueParams(
+                profile = profile,
+                roomId = roomId,
+                discussionEventId = discussionEventId,
+            ),
+            com.hermes.android.protocol.model.GroupsContinueResult.serializer(),
+        )
+
+    suspend fun retryGroupTask(
+        roomId: String,
+        taskId: String,
+        memberId: String? = null,
+        executionGeneration: Int? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsRetryResult =
+        request(
+            "groups.retry",
+            com.hermes.android.protocol.model.GroupsRetryParams.serializer(),
+            com.hermes.android.protocol.model.GroupsRetryParams(
+                profile = profile,
+                roomId = roomId,
+                taskId = taskId,
+                memberId = memberId,
+                executionGeneration = executionGeneration,
+            ),
+            com.hermes.android.protocol.model.GroupsRetryResult.serializer(),
+        )
+
+    suspend fun discardGroupTask(
+        roomId: String,
+        memberId: String,
+        taskId: String,
+        executionGeneration: Int,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsDiscardResult =
+        request(
+            "groups.discard",
+            com.hermes.android.protocol.model.GroupsDiscardParams.serializer(),
+            com.hermes.android.protocol.model.GroupsDiscardParams(
+                profile = profile,
+                roomId = roomId,
+                memberId = memberId,
+                taskId = taskId,
+                executionGeneration = executionGeneration,
+            ),
+            com.hermes.android.protocol.model.GroupsDiscardResult.serializer(),
+        )
+
+    suspend fun approveGroupTask(
+        roomId: String,
+        memberId: String,
+        taskId: String,
+        executionGeneration: Int,
+        choice: String,
+        requestId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsApproveResult =
+        request(
+            "groups.approve",
+            com.hermes.android.protocol.model.GroupsApproveParams.serializer(),
+            com.hermes.android.protocol.model.GroupsApproveParams(
+                profile = profile,
+                roomId = roomId,
+                memberId = memberId,
+                taskId = taskId,
+                executionGeneration = executionGeneration,
+                choice = choice,
+                requestId = requestId,
+            ),
+            com.hermes.android.protocol.model.GroupsApproveResult.serializer(),
+            timeoutMs = JsonRpcRequestChannel.APPROVAL_RESPOND_TIMEOUT_MS,
+        )
+
+    suspend fun disbandGroupRoom(
+        roomId: String,
+        cancelId: String? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.GroupsDisbandResult =
+        request(
+            "groups.disband",
+            com.hermes.android.protocol.model.GroupsDisbandParams.serializer(),
+            com.hermes.android.protocol.model.GroupsDisbandParams(
+                profile = profile,
+                roomId = roomId,
+                cancelId = cancelId,
+            ),
+            com.hermes.android.protocol.model.GroupsDisbandResult.serializer(),
+        )
+
+    suspend fun uploadGroupAttachment(
+        roomId: String,
+        uploadId: String,
+        kind: String,
+        name: String,
+        mime: String,
+        dataBase64: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.RoomAttachment =
+        request(
+            "groups.attachment.upload",
+            com.hermes.android.protocol.model.GroupsAttachmentUploadParams.serializer(),
+            com.hermes.android.protocol.model.GroupsAttachmentUploadParams(
+                profile = profile,
+                roomId = roomId,
+                uploadId = uploadId,
+                kind = kind,
+                name = name,
+                mime = mime,
+                dataBase64 = dataBase64,
+            ),
+            com.hermes.android.protocol.model.RoomAttachment.serializer(),
+        )
+
+    suspend fun downloadGroupAttachment(
+        roomId: String,
+        eventId: String,
+        attachmentId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.RoomAttachmentBytes =
+        request(
+            "groups.attachment.download",
+            com.hermes.android.protocol.model.GroupsAttachmentDownloadParams.serializer(),
+            com.hermes.android.protocol.model.GroupsAttachmentDownloadParams(
+                profile = profile,
+                roomId = roomId,
+                eventId = eventId,
+                attachmentId = attachmentId,
+            ),
+            com.hermes.android.protocol.model.RoomAttachmentBytes.serializer(),
+        )
+
+    // ── Priority 3: Profile / Bot CRUD & Asset RPCs ──────────────────────────────────────────
+
+    suspend fun createProfile(
+        params: com.hermes.android.protocol.model.ProfilesCreateParams,
+    ): com.hermes.android.protocol.model.ProfilesCreateResult =
+        request(
+            "profiles.create",
+            com.hermes.android.protocol.model.ProfilesCreateParams.serializer(),
+            params,
+            com.hermes.android.protocol.model.ProfilesCreateResult.serializer(),
+            timeoutMs = 45_000L,
+        )
+
+    suspend fun describeProfile(
+        name: String? = null,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.ProfilesDescribeResult =
+        request(
+            "profiles.describe",
+            com.hermes.android.protocol.model.ProfileNameParams.serializer(),
+            com.hermes.android.protocol.model.ProfileNameParams(profile = profile, name = name),
+            com.hermes.android.protocol.model.ProfilesDescribeResult.serializer(),
+        )
+
+    suspend fun configureProfile(
+        params: com.hermes.android.protocol.model.ProfilesConfigureParams,
+    ): com.hermes.android.protocol.model.ProfilesConfigureResult =
+        request(
+            "profiles.configure",
+            com.hermes.android.protocol.model.ProfilesConfigureParams.serializer(),
+            params,
+            com.hermes.android.protocol.model.ProfilesConfigureResult.serializer(),
+        )
+
+    suspend fun setProfileAsset(
+        params: com.hermes.android.protocol.model.ProfilesSetAssetParams,
+    ): com.hermes.android.protocol.model.ProfilesSetAssetResult =
+        request(
+            "profiles.set_asset",
+            com.hermes.android.protocol.model.ProfilesSetAssetParams.serializer(),
+            params,
+            com.hermes.android.protocol.model.ProfilesSetAssetResult.serializer(),
+        )
+
+    suspend fun getProfileAsset(
+        name: String? = null,
+        asset: String = "avatar",
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.ProfilesGetAssetResult =
+        request(
+            "profiles.get_asset",
+            com.hermes.android.protocol.model.ProfilesGetAssetParams.serializer(),
+            com.hermes.android.protocol.model.ProfilesGetAssetParams(
+                profile = profile,
+                name = name,
+                asset = asset,
+            ),
+            com.hermes.android.protocol.model.ProfilesGetAssetResult.serializer(),
+        )
+
+    // ── Priority 4: Projects & Workspace Move RPCs ───────────────────────────────────────────
+
+    suspend fun listProjects(
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.ProjectsPayload =
+        request(
+            "projects.list",
+            com.hermes.android.protocol.model.ProfileNameParams.serializer(),
+            com.hermes.android.protocol.model.ProfileNameParams(profile = profile),
+            com.hermes.android.protocol.model.ProjectsPayload.serializer(),
+        )
+
+    suspend fun getProjectsTree(
+        profile: String? = null,
+        previewLimit: Int? = null,
+        sessionLimit: Int? = null,
+    ): com.hermes.android.protocol.model.ProjectsTreeResult =
+        request(
+            "projects.tree",
+            com.hermes.android.protocol.model.ProjectsTreeParams.serializer(),
+            com.hermes.android.protocol.model.ProjectsTreeParams(
+                profile = profile,
+                previewLimit = previewLimit,
+                sessionLimit = sessionLimit,
+            ),
+            com.hermes.android.protocol.model.ProjectsTreeResult.serializer(),
+        )
+
+    suspend fun getProjectSessions(
+        projectId: String,
+        profile: String? = null,
+        sessionLimit: Int? = null,
+    ): com.hermes.android.protocol.model.ProjectsProjectSessionsResult =
+        request(
+            "projects.project_sessions",
+            com.hermes.android.protocol.model.ProjectsProjectSessionsParams.serializer(),
+            com.hermes.android.protocol.model.ProjectsProjectSessionsParams(
+                profile = profile,
+                projectId = projectId,
+                sessionLimit = sessionLimit,
+            ),
+            com.hermes.android.protocol.model.ProjectsProjectSessionsResult.serializer(),
+        )
+
+    suspend fun createProject(
+        params: com.hermes.android.protocol.model.ProjectsCreateParams,
+    ): com.hermes.android.protocol.model.OptionalProjectResult =
+        request(
+            "projects.create",
+            com.hermes.android.protocol.model.ProjectsCreateParams.serializer(),
+            params,
+            com.hermes.android.protocol.model.OptionalProjectResult.serializer(),
+        )
+
+    suspend fun updateProject(
+        params: com.hermes.android.protocol.model.ProjectsUpdateParams,
+    ): com.hermes.android.protocol.model.ProjectResult =
+        request(
+            "projects.update",
+            com.hermes.android.protocol.model.ProjectsUpdateParams.serializer(),
+            params,
+            com.hermes.android.protocol.model.ProjectResult.serializer(),
+        )
+
+    suspend fun deleteProject(
+        projectId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.ProjectsPayload =
+        request(
+            "projects.delete",
+            com.hermes.android.protocol.model.ProjectIdParams.serializer(),
+            com.hermes.android.protocol.model.ProjectIdParams(profile = profile, id = projectId),
+            com.hermes.android.protocol.model.ProjectsPayload.serializer(),
+        )
+
+    suspend fun setActiveProject(
+        projectId: String?,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.ActiveProjectIdResult =
+        request(
+            "projects.set_active",
+            com.hermes.android.protocol.model.ProjectsSetActiveParams.serializer(),
+            com.hermes.android.protocol.model.ProjectsSetActiveParams(profile = profile, id = projectId),
+            com.hermes.android.protocol.model.ActiveProjectIdResult.serializer(),
+        )
+
+    suspend fun moveSessionWorkspace(
+        sessionKey: String,
+        cwd: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.SessionWorkspaceMoveResult =
+        request(
+            "session.workspace.move",
+            com.hermes.android.protocol.model.SessionWorkspaceMoveParams.serializer(),
+            com.hermes.android.protocol.model.SessionWorkspaceMoveParams(
+                profile = profile,
+                sessionKey = sessionKey,
+                cwd = cwd,
+            ),
+            com.hermes.android.protocol.model.SessionWorkspaceMoveResult.serializer(),
+        )
+
+    suspend fun setSessionCwd(
+        sessionId: String,
+        cwd: String,
+        profile: String? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        request(
+            "session.cwd.set",
+            com.hermes.android.protocol.model.SessionCwdSetParams.serializer(),
+            com.hermes.android.protocol.model.SessionCwdSetParams(
+                sessionId = sessionId,
+                profile = profile,
+                cwd = cwd,
+            ),
+            kotlinx.serialization.json.JsonObject.serializer(),
+        )
+
+    // ── Priority 5: Queued Prompt Edit / Steer ───────────────────────────────────────────────
+
+    suspend fun replaceQueuedPrompt(
+        params: com.hermes.android.protocol.model.PromptReplaceQueuedParams,
+    ): PromptSubmitResult =
+        request(
+            "prompt.replace_queued",
+            com.hermes.android.protocol.model.PromptReplaceQueuedParams.serializer(),
+            params,
+            PromptSubmitResult.serializer(),
+        )
+
+    suspend fun steerQueuedPrompt(
+        sessionId: String,
+        admissionId: String,
+        profile: String? = null,
+    ): PromptSubmitResult =
+        request(
+            "prompt.steer_queued",
+            com.hermes.android.protocol.model.PromptSteerQueuedParams.serializer(),
+            com.hermes.android.protocol.model.PromptSteerQueuedParams(
+                sessionId = sessionId,
+                profile = profile,
+                admissionId = admissionId,
+            ),
+            PromptSubmitResult.serializer(),
+        )
+
+    // ── Priority 8: Live Account Usage / Quota Bars ──────────────────────────────────────────
+
+    suspend fun getSessionAccountUsage(
+        sessionId: String,
+        profile: String? = null,
+    ): com.hermes.android.protocol.model.SessionAccountUsage =
+        request(
+            "session.account_usage",
+            com.hermes.android.protocol.model.SessionAccountUsageParams.serializer(),
+            com.hermes.android.protocol.model.SessionAccountUsageParams(
+                sessionId = sessionId,
+                profile = profile,
+            ),
+            com.hermes.android.protocol.model.SessionAccountUsage.serializer(),
         )
 
     internal fun computeBackoffMs(attempt: Int): Long {

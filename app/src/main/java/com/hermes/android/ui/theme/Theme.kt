@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.hermes.android.protocol.model.SkinPayload
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 
 private val DefaultDarkBundle = SkinToColorScheme.convert(BuiltinSkins.tokyoNight, darkTheme = true)
 
@@ -24,6 +25,7 @@ val LocalHermesColors = staticCompositionLocalOf { DefaultDarkBundle.extendedCol
 val LocalHermesBranding = staticCompositionLocalOf { DefaultDarkBundle.branding }
 val LocalReducedMotion = staticCompositionLocalOf { false }
 val LocalFlatNoGlow = staticCompositionLocalOf { false }
+val LocalUiDesignStyle = staticCompositionLocalOf { UiDesignStyle.EXPRESSIVE }
 
 @Composable
 fun HermesTheme(
@@ -32,6 +34,8 @@ fun HermesTheme(
     polarity: ThemePolarity = ThemePolarity.SYSTEM,
     pureBlackOled: Boolean = false,
     flatNoGlow: Boolean = false,
+    uiDesignStyle: UiDesignStyle = UiDesignStyle.AUTO,
+    hapticsEnabled: Boolean = true,
     forceDarkStatusBarIcons: Boolean = false,
     reducedMotionOverride: Boolean? = null,
     content: @Composable () -> Unit,
@@ -83,11 +87,14 @@ fun HermesTheme(
         }
     }
 
+    val resolvedUiDesign = remember(uiDesignStyle) { uiDesignStyle.resolve() }
     CompositionLocalProvider(
         LocalHermesColors provides bundle.extendedColors,
         LocalHermesBranding provides bundle.branding,
         LocalReducedMotion provides reducedMotion,
         LocalFlatNoGlow provides flatNoGlow,
+        LocalUiDesignStyle provides resolvedUiDesign,
+        LocalDiaktorHapticsEnabled provides hapticsEnabled,
     ) {
         MaterialTheme(
             colorScheme = bundle.colorScheme,

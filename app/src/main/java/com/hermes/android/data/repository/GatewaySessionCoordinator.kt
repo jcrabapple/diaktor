@@ -398,6 +398,7 @@ class GatewaySessionCoordinator(
                 ensureSessionExists(key, nowMs)
                 val prompt = event.payload
                 val kind = if (prompt.kind == "clarify") "clarify" else "approval"
+                val method = if (kind == "clarify") "clarify.request" else "approval.request"
                 val payloadJson = DatabaseSecretGuard.redactSecrets(
                     HermesJson.encodeToString(CanonicalPendingPrompt.serializer(), prompt)
                 )
@@ -408,7 +409,7 @@ class GatewaySessionCoordinator(
                         profileName = defaultProfileName,
                         sessionId = key.sessionId,
                         kind = kind,
-                        method = "approval.request",
+                        method = method,
                         payloadJson = payloadJson,
                         status = "pending",
                         executionGeneration = prompt.executionGeneration,
@@ -417,6 +418,49 @@ class GatewaySessionCoordinator(
                     )
                 )
                 if (event.meta.seq != null) {
+                    store.advanceReplayCursor(key, event.meta.replayEpoch, event.meta.seq!!, nowMs)
+                }
+            }
+
+            is GatewayEvent.ClarifyRequest -> {
+                val key = sessionKeyOrNull(serverId, defaultProfileName, event) ?: return
+                ensureSessionExists(key, nowMs)
+                val prompt = event.payload
+                val payloadJson = DatabaseSecretGuard.redactSecrets(
+                    HermesJson.encodeToString(CanonicalPendingPrompt.serializer(), prompt)
+                )
+                store.upsertPendingServerRequest(
+                    PendingServerRequestEntity(
+                        serverId = serverId,
+                        requestId = prompt.promptId,
+                        profileName = defaultProfileName,
+                        sessionId = key.sessionId,
+                        kind = "clarify",
+                        method = "clarify.request",
+                        payloadJson = payloadJson,
+                        status = "pending",
+                        executionGeneration = prompt.executionGeneration,
+                        createdAt = nowMs,
+                        updatedAt = nowMs,
+                    )
+                )
+                if (event.meta.seq != null) {
+                    store.advanceReplayCursor(key, event.meta.replayEpoch, event.meta.seq!!, nowMs)
+                }
+            }
+
+            is GatewayEvent.PromptSettled -> {
+                val pid = event.payload.promptId
+                if (pid.isNotBlank()) {
+                    store.resolvePendingServerRequest(
+                        serverId = serverId,
+                        requestId = pid,
+                        status = "settled",
+                        nowMs = nowMs,
+                    )
+                }
+                val key = sessionKeyOrNull(serverId, defaultProfileName, event)
+                if (key != null && event.meta.seq != null) {
                     store.advanceReplayCursor(key, event.meta.replayEpoch, event.meta.seq!!, nowMs)
                 }
             }
@@ -578,6 +622,14 @@ class GatewaySessionCoordinator(
         val rawRows = snapshot.displayMessages.ifEmpty { snapshot.messages }
         if (rawRows.isEmpty()) {
             store.setSessionRunning(key, isRunning = snapshot.running)
+            reconcileSnapshotPrompts(
+                serverId = serverId,
+                profileName = profileName,
+                sessionId = canonicalSessionId,
+                prompts = snapshot.prompts,
+                openRequests = snapshot.openRequests,
+                nowMs = nowMs,
+            )
             return
         }
         val infoStartedMs = normalizeEpochMs((snapshot.info?.get("started_at") as? JsonPrimitive)?.doubleOrNull)
@@ -610,6 +662,94 @@ class GatewaySessionCoordinator(
             )
         } else {
             store.setSessionRunning(key, isRunning = snapshot.running)
+        }
+        reconcileSnapshotPrompts(
+            serverId = serverId,
+            profileName = profileName,
+            sessionId = canonicalSessionId,
+            prompts = snapshot.prompts,
+            openRequests = snapshot.openRequests,
+            nowMs = nowMs,
+        )
+    }
+
+    /**
+     * Reconciles active Lane A (`approval` / `clarify`) prompts returned by `session.resume`
+     * into Room so resuming a chat that is already parked on a question or approval renders its
+     * card immediately, while retiring any stale prompts already settled elsewhere.
+     */
+    suspend fun reconcileSnapshotPrompts(
+        serverId: String,
+        profileName: String,
+        sessionId: String,
+        prompts: List<CanonicalPendingPrompt>,
+        openRequests: List<com.hermes.android.protocol.model.OpenRequestEntry> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (serverId in wipedServerIds || isSessionPendingDelete(sessionId)) return
+        val canonicalSid = resolveCanonicalSessionId(sessionId)
+        val key = SessionKey(serverId, profileName, canonicalSid)
+        val activeIds = mutableSetOf<String>()
+
+        if (prompts.isNotEmpty() || openRequests.isNotEmpty()) {
+            ensureSessionExists(key, nowMs)
+        }
+
+        for (prompt in prompts) {
+            if (prompt.promptId.isBlank()) continue
+            activeIds += prompt.promptId
+            val kind = if (prompt.kind == "clarify") "clarify" else "approval"
+            val method = if (kind == "clarify") "clarify.request" else "approval.request"
+            val payloadJson = DatabaseSecretGuard.redactSecrets(
+                HermesJson.encodeToString(CanonicalPendingPrompt.serializer(), prompt)
+            )
+            store.upsertPendingServerRequest(
+                PendingServerRequestEntity(
+                    serverId = serverId,
+                    requestId = prompt.promptId,
+                    profileName = profileName,
+                    sessionId = canonicalSid,
+                    kind = kind,
+                    method = method,
+                    payloadJson = payloadJson,
+                    status = "pending",
+                    executionGeneration = prompt.executionGeneration,
+                    createdAt = nowMs,
+                    updatedAt = nowMs,
+                )
+            )
+        }
+
+        for (entry in openRequests) {
+            if (entry.id.isBlank()) continue
+            val decoded = com.hermes.android.protocol.model.ServerRequestDecoder.decode(entry.method, entry.params)
+            if (decoded is ServerRequestPayload.Clarify || decoded is ServerRequestPayload.Approval) {
+                activeIds += entry.id
+                onServerRequest(
+                    serverId = serverId,
+                    profileName = profileName,
+                    requestId = entry.id,
+                    payload = decoded,
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        // Retire stale canonical prompts for this session that are no longer open on the host.
+        val existingForSession = store.database.pendingRequestDao()
+            .listOpenRequestsForServer(serverId)
+            .filter {
+                it.profileName == profileName &&
+                    it.sessionId == canonicalSid &&
+                    it.requestId !in activeIds
+            }
+        for (stale in existingForSession) {
+            store.resolvePendingServerRequest(
+                serverId = serverId,
+                requestId = stale.requestId,
+                status = "settled",
+                nowMs = nowMs,
+            )
         }
     }
 

@@ -112,6 +112,20 @@ class MainActivity : ComponentActivity() {
                         serverId = shellViewModel.uiState.value.activeServer?.serverId,
                     )
                 },
+                onBackgroundLiveTurnUpdate = { active, title, statusText, progress, sessionId, profileName ->
+                    if (active) {
+                        com.hermes.android.push.Android16LiveUpdateNotifier.postLiveTurnUpdate(
+                            context = appContext,
+                            title = title,
+                            statusText = statusText,
+                            progressPercent = progress,
+                            sessionId = sessionId,
+                            profileName = profileName,
+                        )
+                    } else {
+                        com.hermes.android.push.Android16LiveUpdateNotifier.cancelLiveTurnUpdate(appContext)
+                    }
+                },
             ),
         )[HermesShellViewModel::class.java]
 
@@ -263,6 +277,39 @@ class MainActivity : ComponentActivity() {
                         val label = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "client.p12" } ?: "client.p12"
                         if (bytes != null && bytes.isNotEmpty()) {
                             pendingCertImportBytes = bytes to label
+                        }
+                    }
+                }
+            }
+
+            // Priority 3: Bot Avatar image picker (256px square center-crop PNG)
+            val botAvatarPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.PickVisualMedia(),
+            ) { uri ->
+                val targetProfile = shellViewModel.uiState.value.parity.botEditor.profileName
+                if (uri != null && targetProfile.isNotBlank()) {
+                    scope.launch(Dispatchers.IO) {
+                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            shellViewModel.uploadBotAvatar(targetProfile, bytes)
+                        }
+                    }
+                }
+            }
+
+            // Priority 6: Managed Workspace File Upload picker (`POST /api/files/upload-stream`)
+            var pendingWorkspaceUploadDir by remember { mutableStateOf(".") }
+            val workspaceUploadLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                val targetDir = pendingWorkspaceUploadDir
+                if (uri != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                        val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+                        val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "upload.bin" } ?: "upload.bin"
+                        if (bytes != null) {
+                            shellViewModel.uploadWorkspaceFile(targetDir, name, bytes, mime)
                         }
                     }
                 }
@@ -423,6 +470,8 @@ class MainActivity : ComponentActivity() {
                 polarity = settings.themePolarity,
                 pureBlackOled = settings.pureBlackOled,
                 flatNoGlow = settings.flatNoGlow,
+                uiDesignStyle = settings.uiDesignStyle,
+                hapticsEnabled = settings.hapticsEnabled,
                 forceDarkStatusBarIcons = uiState.dockState == LiveDockState.FULL_VOICE_STAGE ||
                     uiState.activeLaneBPrompt != null,
             ) {
@@ -445,8 +494,15 @@ class MainActivity : ComponentActivity() {
                     onContinueGoneSession = shellViewModel::continueGoneSessionInNewChat,
                     onDismissGoneSession = shellViewModel::dismissGoneSessionRescue,
                     onRespondLaneAApproval = shellViewModel::respondToLaneAApproval,
-                    onRespondLaneAClarify = { id, ans -> shellViewModel.respondToLaneAApproval(id, ans) },
-                    onCancelLaneAClarify = { id -> shellViewModel.respondToLaneAApproval(id, "cancel") },
+                    onRespondLaneAClarify = { id, ans -> shellViewModel.respondToLaneAClarify(id, ans) },
+                    onRespondLaneAClarifyBatch = { id, answers ->
+                        shellViewModel.respondToLaneAClarify(
+                            requestId = id,
+                            answerText = answers.values.filterNotNull().joinToString("\n"),
+                            answersByQid = answers,
+                        )
+                    },
+                    onCancelLaneAClarify = { id -> shellViewModel.cancelLaneAClarify(id) },
                     onLaneBCurtainLifecycle = { active -> dispatchVoiceCurtainIntent(active) },
                     onSubmitLaneBSecret = shellViewModel::submitLaneBSecret,
                     onCancelLaneBSecret = shellViewModel::cancelLaneBSecret,
@@ -551,11 +607,19 @@ class MainActivity : ComponentActivity() {
                     onSelectPreviewSkin = shellViewModel::previewSkin,
                     pureBlackOled = settings.pureBlackOled,
                     flatNoGlow = settings.flatNoGlow,
+                    uiDesignStyle = settings.uiDesignStyle,
+                    hapticsEnabled = settings.hapticsEnabled,
                     onTogglePureBlackOled = { enabled ->
                         scope.launch { app.settingsRepository.setPureBlackOled(enabled) }
                     },
                     onToggleFlatNoGlow = { enabled ->
                         scope.launch { app.settingsRepository.setFlatNoGlow(enabled) }
+                    },
+                    onSelectUiDesignStyle = { style ->
+                        scope.launch { app.settingsRepository.setUiDesignStyle(style) }
+                    },
+                    onToggleHapticsEnabled = { enabled ->
+                        scope.launch { app.settingsRepository.setHapticsEnabled(enabled) }
                     },
                     hideComposerMic = settings.hideComposerMic,
                     onToggleHideComposerMic = { enabled ->
@@ -647,7 +711,11 @@ class MainActivity : ComponentActivity() {
                     onDismissUsageModal = shellViewModel::dismissUsageModal,
                     onRefreshUsageModal = shellViewModel::refreshSessionUsage,
                     onDismissChatActionBanner = shellViewModel::dismissChatActionBanner,
-                    onDrawerOpened = { shellViewModel.refreshRecentSessionsForActiveProfile() },
+                    onDrawerOpened = {
+                        shellViewModel.refreshRecentSessionsForActiveProfile()
+                        shellViewModel.refreshGroupRooms()
+                        shellViewModel.refreshProjects()
+                    },
                     onOpenSkillDetail = shellViewModel::openSkillDetail,
                     onDismissSkillDetail = shellViewModel::dismissSkillDetail,
                     onRefreshHome = shellViewModel::refreshHomeOverview,
@@ -725,6 +793,39 @@ class MainActivity : ComponentActivity() {
                             shellViewModel.undoLastBackupRestore()
                             canUndoBackupRestore = shellViewModel.hasUndoableBackupRestore()
                         }
+                    },
+                    onOpenGroupRoom = shellViewModel::openGroupRoom,
+                    onOpenCreateGroupRoom = shellViewModel::openCreateGroupRoomSheet,
+                    onDismissCreateGroupRoom = shellViewModel::dismissCreateGroupRoomSheet,
+                    onCreateGroupRoom = shellViewModel::createGroupRoom,
+                    onGroupDraftChange = shellViewModel::updateGroupComposerDraft,
+                    onSendGroupMessage = shellViewModel::sendGroupMessage,
+                    onRetryPendingGroupSend = shellViewModel::retryPendingGroupSend,
+                    onDismissPendingGroupSend = shellViewModel::dismissPendingGroupSend,
+                    onRemoveGroupAttachment = shellViewModel::removeGroupAttachment,
+                    onStopGroupRoom = shellViewModel::stopGroupRoom,
+                    onContinueGroupDiscussion = shellViewModel::continueGroupDiscussion,
+                    onApproveGroupTask = shellViewModel::approveGroupTask,
+                    onRetryGroupTask = shellViewModel::retryGroupTask,
+                    onDiscardGroupTask = shellViewModel::discardGroupTask,
+                    onOpenGroupRoomSettings = shellViewModel::openGroupRoomSettings,
+                    onDismissGroupRoomSettings = shellViewModel::dismissGroupRoomSettings,
+                    onRenameGroupRoom = shellViewModel::renameGroupRoom,
+                    onUpdateGroupRoomContext = shellViewModel::updateGroupRoomContext,
+                    onDisbandGroupRoom = shellViewModel::disbandGroupRoom,
+                    onDownloadGroupAttachment = shellViewModel::downloadGroupAttachment,
+                    parityActions = remember(shellViewModel) {
+                        buildParityRoadmapActions(
+                            onPickBotAvatar = {
+                                botAvatarPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onUploadWorkspaceFile = { targetDir ->
+                                pendingWorkspaceUploadDir = targetDir
+                                workspaceUploadLauncher.launch(arrayOf("*/*"))
+                            },
+                        )
                     },
                 )
 
@@ -1081,4 +1182,59 @@ class MainActivity : ComponentActivity() {
             startService(Intent(this, HermesVoiceService::class.java).setAction(action))
         }
     }
+
+    private fun buildParityRoadmapActions(
+        onPickBotAvatar: () -> Unit,
+        onUploadWorkspaceFile: (targetDir: String) -> Unit,
+    ): com.hermes.android.ui.state.ParityRoadmapActions = com.hermes.android.ui.state.ParityRoadmapActions(
+        onCreateBot = shellViewModel::openCreateBotEditor,
+        onEditBot = shellViewModel::openEditBotEditor,
+        onDismissBotEditor = shellViewModel::closeBotEditor,
+        onSaveBotEditor = shellViewModel::saveBotEditor,
+        onPickBotAvatar = onPickBotAvatar,
+        onRemoveBotAvatar = {
+            val target = shellViewModel.uiState.value.parity.botEditor.profileName
+            if (target.isNotBlank()) shellViewModel.removeBotAvatar(target)
+        },
+        onDeleteBotProfile = shellViewModel::deleteBotProfile,
+        onStartFreshBotChat = shellViewModel::startFreshBotChat,
+        onSelectProjectFilter = shellViewModel::selectProjectFilter,
+        onCreateProject = shellViewModel::createProject,
+        onRenameProject = shellViewModel::renameProject,
+        onDeleteProject = shellViewModel::deleteProject,
+        onMoveSessionWorkspace = shellViewModel::moveSessionToWorkspace,
+        onEditQueuedPrompt = shellViewModel::editQueuedPrompt,
+        onSteerQueuedPrompt = shellViewModel::steerQueuedPrompt,
+        onEditSentMessage = shellViewModel::editAndResendSentMessage,
+        onRegenerateMessage = shellViewModel::regenerateFromMessage,
+        onGitStage = shellViewModel::gitStageFile,
+        onGitUnstage = shellViewModel::gitUnstageFile,
+        onGitRevert = shellViewModel::gitRevertFile,
+        onGitCommit = shellViewModel::gitCommit,
+        onGitPush = shellViewModel::gitPush,
+        onGitCreatePr = shellViewModel::gitCreatePr,
+        onGitSwitchBranch = shellViewModel::gitSwitchBranch,
+        onWriteWorkspaceFile = shellViewModel::writeWorkspaceFile,
+        onCreateWorkspaceFolder = shellViewModel::createWorkspaceDirectory,
+        onDeleteWorkspacePath = shellViewModel::deleteWorkspacePath,
+        onUploadWorkspaceFile = onUploadWorkspaceFile,
+        onSetSessionCwd = shellViewModel::setActiveSessionCwd,
+        onRefreshHostConfig = shellViewModel::refreshHostConfig,
+        onUpdateHostConfigField = shellViewModel::updateHostConfigField,
+        onSaveHostConfigRawYaml = shellViewModel::saveHostConfigRawYaml,
+        onSaveHostEnvVar = shellViewModel::saveHostEnvVar,
+        onDeleteHostEnvVar = shellViewModel::deleteHostEnvVar,
+        onToggleFastMode = shellViewModel::setFastMode,
+        onDismissGatewayNotice = shellViewModel::dismissGatewayNotice,
+        onLoginWithOidc = { url, providerHint, allowLan ->
+            shellViewModel.loginWithOidcLoopback(
+                endpointUrl = url,
+                providerHint = providerHint,
+                allowInsecureLan = allowLan,
+                launchBrowser = { authUrl ->
+                    com.hermes.android.security.OidcLoopbackAuth.launchCustomTab(this, authUrl)
+                },
+            )
+        },
+    )
 }

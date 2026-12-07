@@ -1,9 +1,21 @@
 package com.hermes.android.ui.shell
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,11 +55,14 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +91,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -103,8 +120,11 @@ import com.hermes.android.ui.chat.MessageQuickReactionBar
 import com.hermes.android.ui.chat.splitInlineThinking
 import com.hermes.android.ui.state.GoneSessionRescue
 import com.hermes.android.ui.state.QuickReactionPreset
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReducedMotion
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -302,12 +322,12 @@ private fun groupTimelineItems(
     var i = 0
     while (i < visible.size) {
         val item = visible[i]
-        val isCompletedTool = (item.itemKind == "tool_call" || item.role == "tool") && item.status != "streaming"
-        if (isCompletedTool && toolCallLayout == ToolCallLayout.COLLAPSED_GROUP) {
+        val isTool = item.itemKind == "tool_call" || item.role == "tool"
+        if (isTool && toolCallLayout == ToolCallLayout.COLLAPSED_GROUP) {
             val burst = mutableListOf<TimelineItemEntity>()
             while (i < visible.size) {
                 val cur = visible[i]
-                if ((cur.itemKind == "tool_call" || cur.role == "tool") && cur.status != "streaming") {
+                if (cur.itemKind == "tool_call" || cur.role == "tool") {
                     burst.add(cur)
                     i++
                 } else {
@@ -342,6 +362,8 @@ fun InstrumentDeckTimeline(
     onCopyText: (String) -> Unit = {},
     onReadAloud: ((String) -> Unit)? = null,
     onBranchMessage: ((TimelineItemEntity) -> Unit)? = null,
+    onEditSentMessage: ((item: TimelineItemEntity, editedText: String) -> Unit)? = null,
+    onRegenerateMessage: ((TimelineItemEntity) -> Unit)? = null,
     outboundStatusBySubmissionId: Map<String, String> = emptyMap(),
     onCheckUndelivered: ((TimelineItemEntity) -> Unit)? = null,
     onResendUndelivered: ((TimelineItemEntity) -> Unit)? = null,
@@ -369,6 +391,9 @@ fun InstrumentDeckTimeline(
     val hermesColors = LocalHermesColors.current
     var inspectedTool by remember { mutableStateOf<TimelineItemEntity?>(null) }
     var selectTextSheetState by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var editingSentItem by remember { mutableStateOf<TimelineItemEntity?>(null) }
+    var editingSentDraft by remember { mutableStateOf("") }
+    var pendingRegenerateItem by remember { mutableStateOf<TimelineItemEntity?>(null) }
     val visibleItems = remember(items) {
         items.filterIndexed { idx, item ->
             !com.hermes.android.protocol.model.SmartStartSeedBuilder.isHiddenSeedContent(
@@ -595,6 +620,14 @@ fun InstrumentDeckTimeline(
                             accentColor = hermesColors.toolAccent,
                             okColor = hermesColors.ok,
                             onInspectTool = { inspectedTool = it },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(160),
+                                fadeOutSpec = tween(140),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            ),
                         )
                     }
                     is GroupedTimelineRow.SingleItem -> {
@@ -632,6 +665,12 @@ fun InstrumentDeckTimeline(
                                     onCheckDelivery = if (onCheckUndelivered != null) { { onCheckUndelivered(item) } } else null,
                                     onResend = if (onResendUndelivered != null) { { onResendUndelivered(item) } } else null,
                                     onEditUndelivered = if (onEditUndelivered != null) { { onEditUndelivered(item) } } else null,
+                                    onEditSent = if (onEditSentMessage != null) {
+                                        {
+                                            editingSentItem = item
+                                            editingSentDraft = item.content
+                                        }
+                                    } else null,
                                 )
                             }
                             else -> {
@@ -649,6 +688,9 @@ fun InstrumentDeckTimeline(
                                     onSelectText = { body -> selectTextSheetState = body to "Assistant reply" },
                                     onReadAloud = onReadAloud,
                                     onBranchMessage = onBranchMessage,
+                                    onRegenerateMessage = if (onRegenerateMessage != null) {
+                                        { pendingRegenerateItem = item }
+                                    } else null,
                                 )
                             }
                         }
@@ -717,6 +759,73 @@ fun InstrumentDeckTimeline(
                 }
             }
         }
+    }
+
+    // Priority 5: Edit & Resend sent user message with explicit turn-truncation confirmation
+    editingSentItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingSentItem = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            title = { Text("Edit & Resend?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Editing and resending rewinds conversation turns from this message onward.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = editingSentDraft,
+                        onValueChange = { editingSentDraft = it },
+                        minLines = 2,
+                        maxLines = 8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("timeline_edit_sent_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val next = editingSentDraft.trim()
+                        editingSentItem = null
+                        if (next.isNotEmpty()) onEditSentMessage?.invoke(target, next)
+                    },
+                    enabled = editingSentDraft.isNotBlank(),
+                    modifier = Modifier.testTag("timeline_edit_sent_confirm"),
+                ) { Text("Rewind & Resend") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingSentItem = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Priority 5: Regenerate assistant reply with explicit truncation confirmation
+    pendingRegenerateItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRegenerateItem = null },
+            title = { Text("Regenerate response?") },
+            text = {
+                Text(
+                    "Regenerating rewinds the conversation to the preceding prompt and replaces this reply and any later turns."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRegenerateItem = null
+                        onRegenerateMessage?.invoke(target)
+                    },
+                    modifier = Modifier.testTag("timeline_regenerate_confirm"),
+                ) { Text("Regenerate") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRegenerateItem = null }) { Text("Cancel") }
+            },
+        )
     }
 
     inspectedTool?.let { tool ->
@@ -899,6 +1008,7 @@ private fun UserMessageBubble(
     onCheckDelivery: (() -> Unit)? = null,
     onResend: (() -> Unit)? = null,
     onEditUndelivered: (() -> Unit)? = null,
+    onEditSent: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
@@ -1040,27 +1150,55 @@ private fun UserMessageBubble(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable {
-                    onCopyText(item.content)
-                    copied = true
-                }
-                .padding(horizontal = 6.dp, vertical = 3.dp)
-                .testTag("user_message_copy_button"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                contentDescription = "Copy message",
-                tint = if (copied) cs.primary else cs.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = if (copied) "Copied" else "Copy",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (copied) cs.primary else cs.onSurfaceVariant,
-            )
+            if (!isFailed && !isPending && onEditSent != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onEditSent)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .testTag("user_message_edit_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit and resend message",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Edit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        onCopyText(item.content)
+                        copied = true
+                    }
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .testTag("user_message_copy_button"),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy message",
+                    tint = if (copied) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = if (copied) "Copied" else "Copy",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) cs.primary else cs.onSurfaceVariant,
+                )
+            }
         }
         AgentReactionBadgesRow(emojis = agentReactions)
     }
@@ -1081,6 +1219,7 @@ private fun AssistantMessageBlock(
     onSelectText: (String) -> Unit,
     onReadAloud: ((String) -> Unit)?,
     onBranchMessage: ((TimelineItemEntity) -> Unit)?,
+    onRegenerateMessage: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val isStreaming = item.status == "streaming"
@@ -1186,6 +1325,21 @@ private fun AssistantMessageBlock(
                             tint = cs.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
+                    }
+                    if (onRegenerateMessage != null) {
+                        IconButton(
+                            onClick = onRegenerateMessage,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("message_regenerate_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Regenerate response",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                     if (onBranchMessage != null) {
                         IconButton(
@@ -1317,20 +1471,63 @@ private fun GroupedToolBurstPill(
     accentColor: androidx.compose.ui.graphics.Color,
     okColor: androidx.compose.ui.graphics.Color,
     onInspectTool: (TimelineItemEntity) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    var expanded by rememberSaveable(tools.firstOrNull()?.itemId, defaultExpanded) {
-        mutableStateOf(defaultExpanded)
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
+    val reducedMotion = LocalReducedMotion.current
+
+    val runningTools = remember(tools) { tools.filter { it.status == "streaming" } }
+    val hasRunning = runningTools.isNotEmpty()
+    val burstId = tools.firstOrNull()?.itemId
+
+    var userExpandedOverride by rememberSaveable(burstId, defaultExpanded) {
+        mutableStateOf<Boolean?>(null)
     }
-    val count = tools.size
-    val label = if (count == 1) {
-        "Ran ${tools.first().toolName ?: "tool"}"
-    } else {
-        "Ran $count tools"
+    var autoExpandedForLive by remember(burstId) {
+        mutableStateOf(hasRunning)
     }
 
+    // Keep the drawer open while tools are actively running and hold a short settle grace
+    // (~450ms) once finished so back-to-back tools never flap closed/open, then glide shut smoothly.
+    LaunchedEffect(hasRunning, tools.size, reducedMotion) {
+        if (hasRunning) {
+            autoExpandedForLive = true
+        } else if (autoExpandedForLive) {
+            if (!reducedMotion) {
+                delay(450L)
+            }
+            autoExpandedForLive = false
+        }
+    }
+
+    val expanded = userExpandedOverride ?: (defaultExpanded || autoExpandedForLive)
+    val count = tools.size
+    val activeToolName = runningTools.lastOrNull()?.toolName?.takeIf { it.isNotBlank() }
+    val label = when {
+        hasRunning && count == 1 -> "Running ${activeToolName ?: "tool"}…"
+        hasRunning -> "Running ${activeToolName ?: "tool"} ($count)…"
+        count == 1 -> "Ran ${tools.first().toolName ?: "tool"}"
+        else -> "Ran $count tools"
+    }
+
+    val pillBorderColor by animateColorAsState(
+        targetValue = if (hasRunning) accentColor.copy(alpha = 0.55f) else cs.outlineVariant,
+        animationSpec = tween(220),
+        label = "tool_pill_border",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "tool_pill_chevron",
+    )
+
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("grouped_tool_pill"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1338,38 +1535,107 @@ private fun GroupedToolBurstPill(
         Surface(
             color = cs.surfaceContainer,
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, cs.outlineVariant),
+            border = BorderStroke(1.dp, pillBorderColor),
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .clickable { expanded = !expanded },
+                .clickable {
+                    DiaktorHaptics.tick(view, hapticsEnabled)
+                    userExpandedOverride = !expanded
+                }
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                ),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                AnimatedContent(
+                    targetState = hasRunning,
+                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    label = "tool_pill_leading_icon",
+                ) { running ->
+                    if (running) {
+                        CircularProgressIndicator(
+                            strokeWidth = 1.75.dp,
+                            color = accentColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+                AnimatedContent(
+                    targetState = label,
+                    transitionSpec = {
+                        val enter = if (reducedMotion) {
+                            fadeIn(tween(80))
+                        } else {
+                            fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 }
+                        }
+                        val exit = if (reducedMotion) {
+                            fadeOut(tween(60))
+                        } else {
+                            fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 3 }
+                        }
+                        (enter togetherWith exit).using(SizeTransform(clip = false))
+                    },
+                    label = "tool_pill_label",
+                ) { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Icon(
-                    imageVector = Icons.Outlined.Terminal,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurface,
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                    imageVector = Icons.Outlined.ChevronRight,
                     contentDescription = if (expanded) "Collapse tools" else "Expand tools",
                     tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
                 )
             }
         }
 
-        AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(180)) + expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                expandFrom = Alignment.Top,
+            ),
+            exit = fadeOut(tween(160)) + shrinkVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                shrinkTowards = Alignment.Top,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                ),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 for (tool in tools) {
                     ToolTelemetryRow(
                         toolPrefix = toolPrefix,
@@ -1377,7 +1643,7 @@ private fun GroupedToolBurstPill(
                         summary = tool.toolResultSummary ?: tool.content,
                         argsPreview = tool.toolArgsJson,
                         detailed = detailed,
-                        isRunning = false,
+                        isRunning = tool.status == "streaming",
                         accentColor = accentColor,
                         okColor = okColor,
                         onClick = { onInspectTool(tool) },
@@ -1674,10 +1940,16 @@ private fun ToolTelemetryRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(cs.surfaceContainer, RoundedCornerShape(10.dp))
-            .border(1.dp, cs.outlineVariant, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(cs.surfaceContainer, RoundedCornerShape(12.dp))
+            .border(1.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("tool_telemetry_row"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1687,19 +1959,25 @@ private fun ToolTelemetryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (isRunning) {
-                CircularProgressIndicator(
-                    strokeWidth = 2.dp,
-                    color = accentColor,
-                    modifier = Modifier.size(14.dp),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
-                    contentDescription = null,
-                    tint = okColor,
-                    modifier = Modifier.size(15.dp),
-                )
+            AnimatedContent(
+                targetState = isRunning,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "tool_row_status_icon",
+            ) { running ->
+                if (running) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = accentColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = okColor,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
             Text(
                 text = toolPrefix,

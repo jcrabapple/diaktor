@@ -452,6 +452,71 @@ class HermesRestClient(
         )
     }
 
+    /**
+     * Exchanges an RFC 8252 PKCE authorization code received via Android Custom Tabs loopback
+     * redirect (`http://127.0.0.1:<port>/callback`) at `POST /auth/native/token`.
+     */
+    suspend fun exchangeNativeOidcCode(
+        endpoint: EndpointDescriptor,
+        code: String,
+        codeVerifier: String,
+        providerHint: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): PairOutcome {
+        LanSecurityPolicy.validate(
+            endpoint = endpoint,
+            allowInsecureLan = allowInsecureLan,
+            allowLoopbackCleartext = allowLoopbackCleartext,
+        )
+        return withScopedHttpClient(endpoint, allowInsecureLan) { client ->
+            try {
+                val origin = cleanOrigin(endpoint.url)
+                val tokenResp = client.post("$origin/auth/native/token") {
+                    contentType(ContentType.Application.Json)
+                    setBody(NativeTokenExchangeRequest(code = code, codeVerifier = codeVerifier))
+                }
+                val tokenStatus = tokenResp.status.value
+                val tokenBody = tokenResp.bodyAsText()
+                if (!tokenResp.status.isSuccess()) {
+                    return@withScopedHttpClient PairOutcome.Failure(tokenStatus, SecretRedactor.redact(tokenBody))
+                }
+                val tokenPayload = HermesJson.decodeFromString(NativeTokenExchangeResponse.serializer(), tokenBody)
+                if (tokenPayload.accessToken.isBlank()) {
+                    return@withScopedHttpClient PairOutcome.Failure(null, "Host returned an empty access token.")
+                }
+                val hostUri = runCatching { java.net.URI(origin) }.getOrNull()
+                val hostLabel = hostUri?.host?.takeIf { it.isNotBlank() } ?: "Hermes Host"
+                val originDigest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(origin.lowercase().toByteArray(Charsets.UTF_8))
+                    .take(16)
+                    .joinToString("") { "%02x".format(it) }
+                val expiresAtMs = resolveAccessTokenExpiresAtMs(
+                    expiresAt = tokenPayload.expiresAt,
+                    expiresIn = tokenPayload.expiresIn,
+                    nowMs = clockMs(),
+                )
+                val resolvedProvider = tokenPayload.provider.trim().takeIf { it.isNotBlank() }
+                    ?: providerHint?.trim()?.takeIf { it.isNotBlank() }
+                PairOutcome.Success(
+                    MobilePairResponse(
+                        serverId = originDigest,
+                        serverName = hostLabel,
+                        deviceId = "native_${originDigest.take(12)}",
+                        bearerToken = tokenPayload.accessToken,
+                        defaultProfile = "default",
+                        profileScope = "host",
+                        endpoints = listOf(endpoint),
+                        refreshToken = tokenPayload.refreshToken.takeIf { it.isNotBlank() },
+                        accessTokenExpiresAtMs = expiresAtMs,
+                        authProvider = resolvedProvider,
+                    )
+                )
+            } catch (err: Throwable) {
+                PairOutcome.Failure(null, SecretRedactor.redact(err.message ?: "OIDC token exchange failed"))
+            }
+        }
+    }
+
     suspend fun probeServerHealth(
         endpoint: EndpointDescriptor,
         allowInsecureLan: Boolean = false,
@@ -1908,6 +1973,520 @@ class HermesRestClient(
         ) {}
     }
 
+    // ── Priority 3: Profile REST CRUD & SOUL.md ──────────────────────────────────────────────
+
+    suspend fun deleteProfile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.ProfileDeleteResponse {
+        val encoded = encodePathSegment(name, "name")
+        return authenticatedDelete(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/profiles/$encoded",
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(com.hermes.android.protocol.model.ProfileDeleteResponse.serializer(), it) }
+    }
+
+    suspend fun getProfileSoul(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.ProfileSoulResponse {
+        val encoded = encodePathSegment(name, "name")
+        return authenticatedGet(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/profiles/$encoded/soul",
+            allowInsecureLan = allowInsecureLan,
+        ) { HermesJson.decodeFromString(com.hermes.android.protocol.model.ProfileSoulResponse.serializer(), it) }
+    }
+
+    suspend fun updateProfileSoul(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        name: String,
+        content: String,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val encoded = encodePathSegment(name, "name")
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.ProfileSoulUpdateBody.serializer(),
+            com.hermes.android.protocol.model.ProfileSoulUpdateBody(content = content),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/profiles/$encoded/soul",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    // ── Priority 6: Git Write Ops & Workspace File Mutations ─────────────────────────────────
+
+    suspend fun gitListBranches(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitBranchesResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/git/branches",
+        query = buildList {
+            if (!path.isNullOrBlank()) add("path" to path)
+            if (!profile.isNullOrBlank()) add("profile" to profile)
+        },
+        allowInsecureLan = allowInsecureLan,
+    ) { raw ->
+        runCatching {
+            HermesJson.decodeFromString(com.hermes.android.protocol.model.GitBranchesResponse.serializer(), raw)
+        }.getOrElse {
+            val obj = HermesJson.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+            val current = (obj?.get("current") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            val list = (obj?.get("branches") as? kotlinx.serialization.json.JsonArray)
+                ?.mapNotNull { el ->
+                    (el as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: ((el as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                }.orEmpty()
+            com.hermes.android.protocol.model.GitBranchesResponse(current = current, branches = list)
+        }
+    }
+
+    suspend fun gitStageFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        file: String,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitFileBody.serializer(),
+            com.hermes.android.protocol.model.GitFileBody(path = repoPath, file = file),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/review/stage",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun gitUnstageFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        file: String,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitFileBody.serializer(),
+            com.hermes.android.protocol.model.GitFileBody(path = repoPath, file = file),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/review/unstage",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun gitRevertFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        file: String,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitFileBody.serializer(),
+            com.hermes.android.protocol.model.GitFileBody(path = repoPath, file = file),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/review/revert",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun gitCommit(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        message: String,
+        push: Boolean = false,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitCommitBody.serializer(),
+            com.hermes.android.protocol.model.GitCommitBody(path = repoPath, message = message, push = push),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/review/commit",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun gitPush(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitPathBody.serializer(),
+            com.hermes.android.protocol.model.GitPathBody(path = repoPath),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/review/push",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun gitCreatePr(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitPathBody.serializer(),
+            com.hermes.android.protocol.model.GitPathBody(path = repoPath),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/review/create-pr",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun gitSwitchBranch(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        branch: String,
+        repoPath: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.GitActionResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.GitBranchSwitchBody.serializer(),
+            com.hermes.android.protocol.model.GitBranchSwitchBody(path = repoPath, branch = branch),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/git/branch/switch",
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) { decodeGitActionResult(it) }
+    }
+
+    suspend fun writeWorkspaceTextFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        content: String,
+        sessionId: String? = null,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.FileMutationResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.FsWriteTextBody.serializer(),
+            com.hermes.android.protocol.model.FsWriteTextBody(
+                path = path,
+                content = content,
+                sessionId = sessionId,
+            ),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/fs/write-text",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {
+            runCatching {
+                HermesJson.decodeFromString(com.hermes.android.protocol.model.FileMutationResult.serializer(), it)
+            }.getOrDefault(com.hermes.android.protocol.model.FileMutationResult(ok = true, path = path))
+        }
+    }
+
+    suspend fun createManagedDirectory(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.FileMutationResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.ManagedDirectoryCreateBody.serializer(),
+            com.hermes.android.protocol.model.ManagedDirectoryCreateBody(path = path),
+        )
+        return authenticatedPost(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/files/mkdir",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {
+            runCatching {
+                HermesJson.decodeFromString(com.hermes.android.protocol.model.FileMutationResult.serializer(), it)
+            }.getOrDefault(com.hermes.android.protocol.model.FileMutationResult(ok = true, path = path))
+        }
+    }
+
+    suspend fun deleteManagedFile(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        path: String,
+        recursive: Boolean = false,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.FileMutationResult {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.ManagedFileDeleteBody.serializer(),
+            com.hermes.android.protocol.model.ManagedFileDeleteBody(path = path, recursive = recursive),
+        )
+        return authenticatedDelete(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/files",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {
+            runCatching {
+                HermesJson.decodeFromString(com.hermes.android.protocol.model.FileMutationResult.serializer(), it)
+            }.getOrDefault(com.hermes.android.protocol.model.FileMutationResult(ok = true, path = path))
+        }
+    }
+
+    suspend fun uploadManagedFileStream(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        targetPath: String,
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+        overwrite: Boolean = true,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.FileMutationResult =
+        withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan, timeoutMs = 120_000L) { client, origin, token ->
+            val response = client.post {
+                url("$origin/api/files/upload-stream")
+                if (!profile.isNullOrBlank()) parameter("profile", profile)
+                header(HttpHeaders.Authorization, "Bearer $token")
+                setBody(
+                    io.ktor.client.request.forms.MultiPartFormDataContent(
+                        io.ktor.client.request.forms.formData {
+                            append("path", targetPath)
+                            append("overwrite", overwrite.toString())
+                            append(
+                                key = "file",
+                                value = bytes,
+                                headers = io.ktor.http.Headers.build {
+                                    append(HttpHeaders.ContentType, mimeType)
+                                    append(HttpHeaders.ContentDisposition, "filename=\"${fileName.replace("\"", "_")}\"")
+                                },
+                            )
+                        }
+                    )
+                )
+            }
+            ensureNonRedirectAndAuthorized(serverId, response)
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) throw RestApiException(response.status.value, body)
+            runCatching {
+                HermesJson.decodeFromString(com.hermes.android.protocol.model.FileMutationResult.serializer(), body)
+            }.getOrDefault(com.hermes.android.protocol.model.FileMutationResult(ok = true, path = targetPath, size = bytes.size.toLong()))
+        }
+
+    // ── Priority 7: Host Config Schema, Raw YAML & Env Editor ────────────────────────────────
+
+    suspend fun getConfigSchema(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.ConfigSchemaResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/config/schema",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(com.hermes.android.protocol.model.ConfigSchemaResponse.serializer(), it) }
+
+    suspend fun getConfig(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): kotlinx.serialization.json.JsonObject = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/config",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { raw ->
+        (HermesJson.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject)
+            ?: kotlinx.serialization.json.JsonObject(emptyMap())
+    }
+
+    suspend fun updateConfig(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        configPatch: kotlinx.serialization.json.JsonObject,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.ConfigUpdateBody.serializer(),
+            com.hermes.android.protocol.model.ConfigUpdateBody(config = configPatch, profile = profile),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/config",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun getConfigRaw(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): com.hermes.android.protocol.model.ConfigRawResponse = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/config/raw",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { HermesJson.decodeFromString(com.hermes.android.protocol.model.ConfigRawResponse.serializer(), it) }
+
+    suspend fun updateConfigRaw(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        yamlContent: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.ConfigRawUpdateBody.serializer(),
+            com.hermes.android.protocol.model.ConfigRawUpdateBody(
+                raw = yamlContent,
+                content = yamlContent,
+                profile = profile,
+            ),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/config/raw",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun listEnvVars(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ): List<com.hermes.android.protocol.model.EnvVarRow> = authenticatedGet(
+        serverId = serverId,
+        endpoint = endpoint,
+        path = "/api/env",
+        query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+        allowInsecureLan = allowInsecureLan,
+    ) { raw ->
+        val obj = HermesJson.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+            ?: return@authenticatedGet emptyList()
+        obj.entries.mapNotNull { (k, v) ->
+            val rowObj = v as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            runCatching {
+                val parsed = HermesJson.decodeFromJsonElement(com.hermes.android.protocol.model.EnvVarRow.serializer(), rowObj)
+                if (parsed.key.isBlank()) parsed.copy(key = k) else parsed
+            }.getOrNull()
+        }
+    }
+
+    suspend fun setEnvVar(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        key: String,
+        value: String,
+        profile: String? = null,
+        providerSetup: Boolean = false,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.EnvVarUpdateBody.serializer(),
+            com.hermes.android.protocol.model.EnvVarUpdateBody(
+                key = key,
+                value = value,
+                profile = profile,
+                providerSetup = providerSetup,
+            ),
+        )
+        authenticatedPut(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/env",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    suspend fun deleteEnvVar(
+        serverId: String,
+        endpoint: EndpointDescriptor,
+        key: String,
+        profile: String? = null,
+        allowInsecureLan: Boolean = false,
+    ) {
+        val payload = HermesJson.encodeToString(
+            com.hermes.android.protocol.model.EnvVarDeleteBody.serializer(),
+            com.hermes.android.protocol.model.EnvVarDeleteBody(key = key, profile = profile),
+        )
+        authenticatedDelete(
+            serverId = serverId,
+            endpoint = endpoint,
+            path = "/api/env",
+            query = listOfNotNull(profile?.takeIf { it.isNotBlank() }?.let { "profile" to it }),
+            jsonBody = payload,
+            allowInsecureLan = allowInsecureLan,
+        ) {}
+    }
+
+    private fun decodeGitActionResult(raw: String): com.hermes.android.protocol.model.GitActionResult =
+        runCatching {
+            HermesJson.decodeFromString(com.hermes.android.protocol.model.GitActionResult.serializer(), raw)
+        }.getOrDefault(com.hermes.android.protocol.model.GitActionResult(ok = true, message = raw.take(200)))
+
     private suspend fun <T> authenticatedGet(
         serverId: String,
         endpoint: EndpointDescriptor,
@@ -2000,6 +2579,7 @@ class HermesRestClient(
         endpoint: EndpointDescriptor,
         path: String,
         query: List<Pair<String, String>> = emptyList(),
+        jsonBody: String? = null,
         allowInsecureLan: Boolean = false,
         decode: (String) -> T,
     ): T = withAuthenticatedHttpRequest(serverId, endpoint, allowInsecureLan) { client, origin, token ->
@@ -2007,6 +2587,10 @@ class HermesRestClient(
             url("$origin$path")
             for ((k, v) in query) parameter(k, v)
             header(HttpHeaders.Authorization, "Bearer $token")
+            if (jsonBody != null) {
+                contentType(ContentType.Application.Json)
+                setBody(jsonBody)
+            }
         }
         ensureNonRedirectAndAuthorized(serverId, response)
         val body = response.bodyAsText()

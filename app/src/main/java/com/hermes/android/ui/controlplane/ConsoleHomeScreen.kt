@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +57,8 @@ import com.hermes.android.audio.VoiceSessionState
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.protocol.model.CronJobSummary
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesColors
 import kotlin.math.abs
@@ -107,6 +110,8 @@ fun ConsoleHomeScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
 
     val activeProfileObj = profiles.firstOrNull { it.name == activeProfileName }
     val activeProfileLabel = activeProfileObj?.displayName?.ifBlank { activeProfileName }
@@ -342,7 +347,10 @@ fun ConsoleHomeScreen(
                                             ),
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .clickable { onSelectProfile(profile) }
+                                                .clickable {
+                                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                                    onSelectProfile(profile)
+                                                }
                                                 .testTag("home_voice_profile_${profile.name}"),
                                         ) {
                                             Text(
@@ -364,7 +372,10 @@ fun ConsoleHomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Button(
-                                    onClick = { if (isLiveCall) onExpandVoiceStage() else onStartVoice() },
+                                    onClick = {
+                                        DiaktorHaptics.confirm(view, hapticsEnabled)
+                                        if (isLiveCall) onExpandVoiceStage() else onStartVoice()
+                                    },
                                     shape = RoundedCornerShape(999.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = heroAccent,
@@ -392,7 +403,10 @@ fun ConsoleHomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     OutlinedButton(
-                                        onClick = onNewChat,
+                                        onClick = {
+                                            DiaktorHaptics.click(view, hapticsEnabled)
+                                            onNewChat()
+                                        },
                                         shape = RoundedCornerShape(999.dp),
                                         border = BorderStroke(1.dp, cs.outlineVariant),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),

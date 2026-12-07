@@ -186,64 +186,69 @@ object SkinToColorScheme {
         // so all foregrounds guarantee >= 4.5:1 across surface, surfaceContainer, AND surfaceContainerHigh!
         val worstCaseSurface = pickWorstCaseBg(listOf(surface, surfaceContainer, surfaceContainerHigh, surfaceContainerHighest), darkTheme)
 
+        val highContrast = BuiltinSkins.isHighContrast(skin.name)
+        val fgMinRatio = if (highContrast) 7.0f else 4.6f
+        val outlineMinRatio = if (highContrast) 4.6f else 3.1f
+        val outlineVariantMix = if (highContrast) 0.65f else 0.42f
+
         val rawOnSurfaceVariant = pick(merged, "banner_dim", "status_bar_dim")
             ?: mix(onSurface, surface, 0.38f)
         val onSurfaceVariant = clampAgainstAll(
             rawOnSurfaceVariant,
             listOf(surface, surfaceContainer, surfaceContainerHigh, surfaceContainerHighest),
-            minRatio = 4.6f,
+            minRatio = fgMinRatio,
             preferLight = darkTheme,
         )
 
         val primary = clampAgainstAll(
             accentSeed,
             listOf(surface, surfaceContainer, surfaceContainerHigh),
-            minRatio = 4.6f,
+            minRatio = fgMinRatio,
             preferLight = darkTheme,
         )
         val onPrimary = bestOnColor(primary)
 
         val primaryContainer = mix(surface, primary, if (darkTheme) 0.22f else 0.14f)
         val rawOnPrimaryContainer = pick(merged, "banner_title") ?: onSurface
-        val onPrimaryContainer = clampAA(rawOnPrimaryContainer, primaryContainer, minRatio = 4.6f, preferLight = darkTheme)
+        val onPrimaryContainer = clampAA(rawOnPrimaryContainer, primaryContainer, minRatio = fgMinRatio, preferLight = darkTheme)
 
         val rawSecondary = pick(merged, "ui_label", "session_label") ?: mix(primary, onSurface, 0.30f)
         val secondary = clampAgainstAll(
             rawSecondary,
             listOf(surface, surfaceContainer, surfaceContainerHigh),
-            minRatio = 4.6f,
+            minRatio = fgMinRatio,
             preferLight = darkTheme,
         )
         val onSecondary = bestOnColor(secondary)
         val secondaryContainer = mix(surface, secondary, if (darkTheme) 0.20f else 0.12f)
-        val onSecondaryContainer = clampAA(onSurface, secondaryContainer, minRatio = 4.6f, preferLight = darkTheme)
+        val onSecondaryContainer = clampAA(onSurface, secondaryContainer, minRatio = fgMinRatio, preferLight = darkTheme)
 
         val rawTertiary = pick(merged, "shell_dollar", "banner_border") ?: mix(primary, Color(0xFF4DABF7), 0.50f)
         val tertiary = clampAgainstAll(
             rawTertiary,
             listOf(surface, surfaceContainer, surfaceContainerHigh),
-            minRatio = 4.6f,
+            minRatio = fgMinRatio,
             preferLight = darkTheme,
         )
         val onTertiary = bestOnColor(tertiary)
         val tertiaryContainer = mix(surface, tertiary, if (darkTheme) 0.20f else 0.12f)
-        val onTertiaryContainer = clampAA(onSurface, tertiaryContainer, minRatio = 4.6f, preferLight = darkTheme)
+        val onTertiaryContainer = clampAA(onSurface, tertiaryContainer, minRatio = fgMinRatio, preferLight = darkTheme)
 
         val rawOutline = pick(merged, "input_rule", "session_border") ?: mix(onSurface, surface, 0.45f)
-        val outline = clampAA(rawOutline, worstCaseSurface, minRatio = 3.1f, preferLight = darkTheme)
-        val outlineVariant = mix(surface, outline, 0.42f)
+        val outline = clampAA(rawOutline, worstCaseSurface, minRatio = outlineMinRatio, preferLight = darkTheme)
+        val outlineVariant = mix(surface, outline, outlineVariantMix)
 
         val rawError = pick(merged, "ui_error", "status_bar_critical")
             ?: if (darkTheme) Color(0xFFFF6B6B) else Color(0xFFB91C1C)
         val error = clampAgainstAll(
             rawError,
             listOf(surface, surfaceContainer, surfaceContainerHigh),
-            minRatio = 4.6f,
+            minRatio = fgMinRatio,
             preferLight = darkTheme,
         )
         val onError = bestOnColor(error)
         val errorContainer = mix(surface, error, if (darkTheme) 0.24f else 0.12f)
-        val onErrorContainer = clampAA(onSurface, errorContainer, minRatio = 4.6f, preferLight = darkTheme)
+        val onErrorContainer = clampAA(onSurface, errorContainer, minRatio = fgMinRatio, preferLight = darkTheme)
 
         val colorScheme = if (darkTheme) {
             darkColorScheme(
