@@ -134,12 +134,21 @@ fun ConnectionStatusStrip(
     connectionState: ConnectionState,
     serverName: String,
     hasPairedHost: Boolean = true,
+    suppressInitialConnectBanner: Boolean = false,
     onRetry: () -> Unit,
     onOpenPairing: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val hermesColors = LocalHermesColors.current
     val cs = MaterialTheme.colorScheme
+
+    if (
+        suppressInitialConnectBanner &&
+        connectionState !is ConnectionState.AuthRevoked &&
+        !(connectionState is ConnectionState.Reconnecting && connectionState.attempt >= 2)
+    ) {
+        return
+    }
 
     if (!hasPairedHost && connectionState is ConnectionState.Disconnected && onOpenPairing != null) {
         Surface(
@@ -1026,7 +1035,8 @@ private fun UserMessageBubble(
     }
 
     val isFailed = deliveryStatus == "failed"
-    val isPending = deliveryStatus == "queued" || deliveryStatus == "in_flight"
+    val isPending = deliveryStatus == "queued"
+    val isServerQueued = deliveryStatus == "server_queued"
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1080,6 +1090,14 @@ private fun UserMessageBubble(
                     )
                 }
             }
+        }
+        if (isServerQueued) {
+            Text(
+                text = "Queued for next turn",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.testTag("user_delivery_server_queued"),
+            )
         }
         if (isFailed || isPending) {
             Row(

@@ -312,6 +312,10 @@ class JsonRpcGatewayClient(
     @Volatile
     private var activeChannel: JsonRpcRequestChannel? = null
 
+    /** True when the active gateway advertised `canonical_clarify_batch` during `client.capabilities`. */
+    val backendClarifyBatch: Boolean
+        get() = activeChannel?.backendClarifyBatch == true
+
     @Volatile
     private var activeSession: GatewayWebSocketSession? = null
 

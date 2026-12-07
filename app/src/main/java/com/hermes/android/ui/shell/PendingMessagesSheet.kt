@@ -58,14 +58,17 @@ fun PendingMessagesTopStrip(
     onOpenSheet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (entries.isEmpty()) return
+    val visibleEntries = entries.filterNot { it.status == "in_flight" }
+    if (visibleEntries.isEmpty()) return
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
-    val hasConflictOrFailure = entries.any { it.isSessionNotOwned || it.status == "failed" }
-    val count = entries.size
+    val hasConflictOrFailure = visibleEntries.any { it.isSessionNotOwned || it.status == "failed" }
+    val count = visibleEntries.size
     val label = when {
-        entries.any { it.isSessionNotOwned } ->
+        visibleEntries.any { it.isSessionNotOwned } ->
             if (count == 1) "1 pending message · open in another window" else "$count pending messages · ownership conflict"
+        visibleEntries.all { it.status == "server_queued" } ->
+            if (count == 1) "1 queued message" else "$count queued messages"
         else ->
             if (count == 1) "1 pending message" else "$count pending messages"
     }
@@ -201,6 +204,8 @@ fun PendingMessagesModalSheet(
                                     entry.errorDetail
                                 entry.status == "failed" ->
                                     "Delivery failed. You can retry or move this message to a new chat."
+                                entry.status == "server_queued" ->
+                                    "Queued on server — will run after the current turn."
                                 else ->
                                     "Queued locally — will deliver automatically when connected."
                             }

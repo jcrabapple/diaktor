@@ -145,6 +145,8 @@ class HermesShellViewModel(
             activeWorkspaceDestination = WorkspaceDestination.HOME,
             lockedProfileName = profileLockStore?.readLockedProfile(),
             activeProfileName = profileLockStore?.readLockedProfile() ?: "default",
+            serversLoaded = false,
+            suppressInitialConnectBanner = true,
         )
     )
     val uiState: StateFlow<HermesShellUiState> = _uiState.asStateFlow()
@@ -284,16 +286,45 @@ class HermesShellViewModel(
     private var sessionsJob: Job? = null
     private var profilesJob: Job? = null
     private var pendingRequestsJob: Job? = null
+    private var initialConnectGraceJob: Job? = null
     private var lastEndpointKind: EndpointKind? = null
     @Volatile
     private var inEphemeralNewChat: Boolean = false
     private var registeredServerRequestHandler: ServerRequestHandler? = null
 
     init {
+        armConnectBannerGrace()
         observePersistedTheme()
         observeGateway()
         observeServers()
         observeLaneB()
+    }
+
+    private fun armConnectBannerGrace(durationMs: Long = INITIAL_CONNECT_BANNER_GRACE_MS) {
+        initialConnectGraceJob?.cancel()
+        _uiState.update { it.copy(suppressInitialConnectBanner = true) }
+        initialConnectGraceJob = viewModelScope.launch {
+            delay(durationMs)
+            _uiState.update { current ->
+                if (current.suppressInitialConnectBanner) {
+                    current.copy(suppressInitialConnectBanner = false)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun clearConnectBannerGrace() {
+        initialConnectGraceJob?.cancel()
+        initialConnectGraceJob = null
+        _uiState.update { current ->
+            if (current.suppressInitialConnectBanner) {
+                current.copy(suppressInitialConnectBanner = false)
+            } else {
+                current
+            }
+        }
     }
 
     override fun onCleared() {
@@ -429,9 +460,17 @@ class HermesShellViewModel(
                 } else {
                     null
                 }
+                val clearGraceNow = conn is ConnectionState.Connected ||
+                    conn is ConnectionState.AuthRevoked ||
+                    (conn is ConnectionState.Reconnecting && conn.attempt >= 2)
+                if (clearGraceNow) {
+                    initialConnectGraceJob?.cancel()
+                    initialConnectGraceJob = null
+                }
                 _uiState.update {
                     it.copy(
                         connectionState = conn,
+                        suppressInitialConnectBanner = if (clearGraceNow) false else it.suppressInitialConnectBanner,
                         roamingMessage = roaming ?: it.roamingMessage,
                     )
                 }
@@ -731,12 +770,17 @@ class HermesShellViewModel(
                     val completedSubId = event.payload.persistedTurn?.submissionId
                     if (!completedSubId.isNullOrBlank()) {
                         serverQueuedBySession[completedSid]?.remove(completedSubId)
+                        failedPendingBySession[completedSid]?.remove(completedSubId)
+                        viewModelScope.launch {
+                            runCatching { store.ackOutboundAction(completedSubId) }
+                        }
                         if (completedSid == _uiState.value.activeSessionId) {
                             _uiState.update { cur ->
                                 val remaining = cur.pendingSessionMessages.filterNot { it.idempotencyKey == completedSubId }
                                 cur.copy(
                                     pendingSessionMessages = remaining,
-                                    queuedPromptCount = remaining.count { it.status == "queued" },
+                                    queuedPromptCount = remaining.count { it.status == "queued" || it.status == "server_queued" },
+                                    outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - completedSubId,
                                 )
                             }
                         }
@@ -760,7 +804,8 @@ class HermesShellViewModel(
                                 val remaining = cur.pendingSessionMessages.filterNot { it.idempotencyKey == oldestKey }
                                 cur.copy(
                                     pendingSessionMessages = remaining,
-                                    queuedPromptCount = remaining.count { it.status == "queued" },
+                                    queuedPromptCount = remaining.count { it.status == "queued" || it.status == "server_queued" },
+                                    outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - oldestKey,
                                 )
                             }
                         }
@@ -1066,8 +1111,13 @@ class HermesShellViewModel(
                     base.copy(
                         servers = servers,
                         activeServer = active,
+                        serversLoaded = true,
+                        suppressInitialConnectBanner = if (servers.isEmpty()) false else base.suppressInitialConnectBanner,
                         showPairingScreen = servers.isEmpty() && current.showPairingScreen,
                     )
+                }
+                if (servers.isEmpty()) {
+                    clearConnectBannerGrace()
                 }
                 pendingSharedDraft.getAndSet(null)?.let { deferred ->
                     applySharedDraftImmediate(deferred)
@@ -1077,6 +1127,9 @@ class HermesShellViewModel(
                 }
                 if (active != null) {
                     attachServerObservers(active)
+                    if (_uiState.value.connectionState is ConnectionState.Disconnected) {
+                        retryConnection()
+                    }
                 }
             }
         }
@@ -1240,9 +1293,6 @@ class HermesShellViewModel(
                 .observePendingForSession(key.serverId, key.profileName, key.sessionId)
                 .collect { pending ->
                     val statusMap = LinkedHashMap<String, String>()
-                    // Preserve any already-marked failed badges for this session while reflecting live pending rows.
-                    val existingFailed = _uiState.value.outboundStatusBySubmissionId.filterValues { it == "failed" }
-                    statusMap.putAll(existingFailed)
                     val mergedEntries = LinkedHashMap<String, PendingMessageEntry>()
                     failedPendingBySession[key.sessionId]?.values?.forEach { failedEntry ->
                         mergedEntries[failedEntry.idempotencyKey] = failedEntry
@@ -1252,8 +1302,16 @@ class HermesShellViewModel(
                         mergedEntries[queuedEntry.idempotencyKey] = queuedEntry
                         statusMap[queuedEntry.idempotencyKey] = queuedEntry.status
                     }
+                    // Preserve explicit failed badges only for items still present in this session's
+                    // failed or pending outbox rows so acknowledged turns never stay stuck as failed.
+                    val pendingKeys = pending.map { it.idempotencyKey }.toHashSet()
+                    val existingFailed = _uiState.value.outboundStatusBySubmissionId
+                        .filter { (k, v) -> v == "failed" && (k in pendingKeys || k in statusMap) }
+                    statusMap.putAll(existingFailed)
                     for (row in pending) {
-                        statusMap[row.idempotencyKey] = row.status
+                        if (statusMap[row.idempotencyKey] != "failed") {
+                            statusMap[row.idempotencyKey] = row.status
+                        }
                         if (row.actionType == "prompt.submit") {
                             val promptText = runCatching {
                                 HermesJson.decodeFromString(PromptSubmitParams.serializer(), row.payloadJson).text
@@ -1268,7 +1326,7 @@ class HermesShellViewModel(
                                 sessionId = row.sessionId,
                                 profileName = row.profileName,
                                 text = promptText,
-                                status = row.status,
+                                status = statusMap[row.idempotencyKey] ?: row.status,
                                 createdAt = row.createdAt,
                                 admissionId = mergedEntries[row.idempotencyKey]?.admissionId,
                             )
@@ -1277,7 +1335,7 @@ class HermesShellViewModel(
                     val sortedEntries = mergedEntries.values.sortedBy { it.createdAt }
                     _uiState.update {
                         it.copy(
-                            queuedPromptCount = sortedEntries.count { p -> p.status == "queued" },
+                            queuedPromptCount = sortedEntries.count { p -> p.status == "queued" || p.status == "server_queued" },
                             outboundStatusBySubmissionId = statusMap,
                             pendingSessionMessages = sortedEntries,
                         )
@@ -1314,7 +1372,10 @@ class HermesShellViewModel(
         if (st.activeServer == null) return
         when (st.connectionState) {
             is ConnectionState.Disconnected,
-            is ConnectionState.Reconnecting -> retryConnection()
+            is ConnectionState.Reconnecting -> {
+                armConnectBannerGrace(RESUME_CONNECT_BANNER_GRACE_MS)
+                retryConnection()
+            }
             else -> Unit
         }
     }
@@ -2435,7 +2496,7 @@ class HermesShellViewModel(
                     text = finalText,
                     submissionId = submissionId,
                     queued = if (queued) true else null,
-                    clarifyBatch = true,
+                    clarifyBatch = if (gatewayClient.backendClarifyBatch) true else null,
                     attachments = uploadedAttachments.takeIf { it.isNotEmpty() },
                     modelOverride = modelOverride,
                 )
@@ -2445,6 +2506,14 @@ class HermesShellViewModel(
                     text = DatabaseSecretGuard.redactSecrets(params.text),
                 )
                 val payloadJson = HermesJson.encodeToString(PromptSubmitParams.serializer(), sanitizedOutboxParams)
+                val initialOutboxStatus = if (
+                    _uiState.value.connectionState is ConnectionState.Connected &&
+                    !LocalSessionIds.isOfflinePlaceholder(sessionId)
+                ) {
+                    "in_flight"
+                } else {
+                    "queued"
+                }
                 runCatching {
                     store.enqueueOutboundAction(
                         PendingOutboundActionEntity(
@@ -2454,7 +2523,7 @@ class HermesShellViewModel(
                             sessionId = sessionId,
                             actionType = "prompt.submit",
                             payloadJson = payloadJson,
-                            status = "queued",
+                            status = initialOutboxStatus,
                             createdAt = nowMs,
                         )
                     )
@@ -2499,18 +2568,48 @@ class HermesShellViewModel(
                             gatewayClient.submitPrompt(params.copy(sessionId = wireSid))
                         }.onSuccess { submitResult ->
                             store.ackOutboundAction(submissionId)
-                            if (submitResult is com.hermes.android.protocol.model.PromptSubmitResult.AdmissionStatus &&
-                                submitResult.status == com.hermes.android.protocol.model.AdmissionState.QUEUED &&
-                                submitResult.admissionId.isNotBlank()
+                            failedPendingBySession[sessionId]?.remove(submissionId)
+                            if (submitResult is com.hermes.android.protocol.model.PromptSubmitResult.SidecarAccepted &&
+                                submitResult.userRowId != null
                             ) {
+                                runCatching {
+                                    val existing = store.database.timelineDao().getItem(
+                                        serverId = serverId,
+                                        profileName = profileName,
+                                        sessionId = sessionId,
+                                        itemId = "user:$submissionId",
+                                    )
+                                    if (existing != null && existing.serverRowId == null) {
+                                        store.database.timelineDao().upsertDeduped(
+                                            existing.copy(serverRowId = submitResult.userRowId)
+                                        )
+                                    }
+                                }
+                            }
+                            val queuedAdmissionId = when (submitResult) {
+                                is com.hermes.android.protocol.model.PromptSubmitResult.AdmissionStatus ->
+                                    if (submitResult.status == com.hermes.android.protocol.model.AdmissionState.QUEUED) {
+                                        submitResult.admissionId.takeIf { it.isNotBlank() }
+                                    } else {
+                                        null
+                                    }
+                                is com.hermes.android.protocol.model.PromptSubmitResult.SidecarAccepted ->
+                                    if (submitResult.status.equals("queued", ignoreCase = true)) {
+                                        submitResult.admissionId?.takeIf { it.isNotBlank() } ?: ""
+                                    } else {
+                                        null
+                                    }
+                                is com.hermes.android.protocol.model.PromptSubmitResult.VoiceStopped -> null
+                            }
+                            if (queuedAdmissionId != null) {
                                 val queuedEntry = PendingMessageEntry(
                                     idempotencyKey = submissionId,
                                     sessionId = sessionId,
                                     profileName = profileName,
                                     text = finalText,
-                                    status = "queued",
+                                    status = "server_queued",
                                     createdAt = nowMs,
-                                    admissionId = submitResult.admissionId,
+                                    admissionId = queuedAdmissionId.takeIf { it.isNotBlank() },
                                 )
                                 serverQueuedBySession
                                     .computeIfAbsent(sessionId) { ConcurrentHashMap() }[submissionId] = queuedEntry
@@ -2519,10 +2618,17 @@ class HermesShellViewModel(
                                         val nextPending = (cur.pendingSessionMessages.filterNot { it.idempotencyKey == submissionId } + queuedEntry)
                                             .sortedBy { it.createdAt }
                                         cur.copy(
-                                            queuedPromptCount = nextPending.count { it.status == "queued" },
+                                            queuedPromptCount = nextPending.count { it.status == "queued" || it.status == "server_queued" },
                                             pendingSessionMessages = nextPending,
+                                            outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId + (submissionId to "server_queued"),
                                         )
                                     }
+                                }
+                            } else if (_uiState.value.activeSessionId == sessionId) {
+                                _uiState.update { cur ->
+                                    cur.copy(
+                                        outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - submissionId,
+                                    )
                                 }
                             }
                         }.onFailure { err ->
@@ -2540,6 +2646,10 @@ class HermesShellViewModel(
                                 )
                                 if (recovered) {
                                     store.ackOutboundAction(submissionId)
+                                    failedPendingBySession[sessionId]?.remove(submissionId)
+                                    _uiState.update {
+                                        it.copy(outboundStatusBySubmissionId = it.outboundStatusBySubmissionId - submissionId)
+                                    }
                                 } else {
                                     store.database.outboundActionDao().updateStatus(
                                         idempotencyKey = submissionId,
@@ -2648,7 +2758,12 @@ class HermesShellViewModel(
                         titleHint = entry.text.take(48),
                         forceCreateNew = LocalSessionIds.isOfflinePlaceholder(params.sessionId),
                     )
-                    gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(targetSid)))
+                    gatewayClient.submitPrompt(
+                        params.copy(
+                            sessionId = resolveRuntimeSessionId(targetSid),
+                            clarifyBatch = if (gatewayClient.backendClarifyBatch) true else null,
+                        )
+                    )
                 }.onSuccess {
                     store.ackOutboundAction(idempotencyKey)
                     failedPendingBySession[entry.sessionId]?.remove(idempotencyKey)
@@ -6919,8 +7034,25 @@ class HermesShellViewModel(
                     )
                 }
 
-                runCatching { gatewayClient.submitPrompt(params.copy(sessionId = resolveRuntimeSessionId(targetSid))) }
-                    .onSuccess { store.ackOutboundAction(action.idempotencyKey) }
+                runCatching {
+                    gatewayClient.submitPrompt(
+                        params.copy(
+                            sessionId = resolveRuntimeSessionId(targetSid),
+                            clarifyBatch = if (gatewayClient.backendClarifyBatch) true else null,
+                        )
+                    )
+                }
+                    .onSuccess {
+                        store.ackOutboundAction(action.idempotencyKey)
+                        failedPendingBySession[targetSid]?.remove(action.idempotencyKey)
+                        if (_uiState.value.activeSessionId == targetSid) {
+                            _uiState.update { cur ->
+                                cur.copy(
+                                    outboundStatusBySubmissionId = cur.outboundStatusBySubmissionId - action.idempotencyKey,
+                                )
+                            }
+                        }
+                    }
                     .onFailure { err ->
                         if (isPermissionDeniedError(err)) {
                             val recovered = recoverPromptAfterPermissionDenied(
@@ -7035,6 +7167,8 @@ class HermesShellViewModel(
     companion object {
         private const val LOCAL_OFFLINE_SERVER_ID = "local_offline_host"
         private const val MAX_OUTBOX_ATTEMPTS = 5
+        private const val INITIAL_CONNECT_BANNER_GRACE_MS = 2_500L
+        private const val RESUME_CONNECT_BANNER_GRACE_MS = 1_500L
 
         fun isSessionNotOwnedError(message: String): Boolean =
             message.contains("SESSION_NOT_OWNED", ignoreCase = true) ||
@@ -9244,7 +9378,7 @@ class HermesShellViewModel(
                             profile = state.activeProfileName,
                             text = trimmed,
                             submissionId = submissionId,
-                            clarifyBatch = true,
+                            clarifyBatch = if (gatewayClient.backendClarifyBatch) true else null,
                             modelOverride = modelOverride,
                             truncateBeforeRowId = if (useLegacyTruncate) rowId else null,
                             confirmTruncate = if (useLegacyTruncate && rowId != null) true else null,

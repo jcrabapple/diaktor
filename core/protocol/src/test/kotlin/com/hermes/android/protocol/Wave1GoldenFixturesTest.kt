@@ -293,6 +293,27 @@ class Wave1GoldenFixturesTest {
         val voiceStoppedJson = HermesJson.parseToJsonElement("""{"voice_stopped":true}""")
         val voiceStopped = assertRoundTrip(PromptSubmitResult.serializer(), voiceStoppedJson)
         assertTrue(voiceStopped is PromptSubmitResult.VoiceStopped)
+
+        val sidecarStreaming = HermesJson.decodeFromString(
+            PromptSubmitResult.serializer(),
+            """{"status":"streaming","user_row_id":42}""",
+        ) as PromptSubmitResult.SidecarAccepted
+        assertEquals("streaming", sidecarStreaming.status)
+        assertEquals(42L, sidecarStreaming.userRowId)
+
+        val sidecarQueued = HermesJson.decodeFromString(
+            PromptSubmitResult.serializer(),
+            """{"status":"queued","forwarded":true}""",
+        ) as PromptSubmitResult.SidecarAccepted
+        assertEquals("queued", sidecarQueued.status)
+        assertEquals(true, sidecarQueued.forwarded)
+
+        val sidecarSteered = HermesJson.decodeFromString(
+            PromptSubmitResult.serializer(),
+            """{"status":"steered","user_row_id":99}""",
+        ) as PromptSubmitResult.SidecarAccepted
+        assertEquals("steered", sidecarSteered.status)
+        assertEquals(99L, sidecarSteered.userRowId)
     }
 
     @Test

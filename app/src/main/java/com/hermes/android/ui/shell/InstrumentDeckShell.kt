@@ -691,6 +691,7 @@ fun InstrumentDeckShell(
                     connectionState = state.connectionState,
                     serverName = state.activeServer?.serverName ?: "Hermes",
                     hasPairedHost = state.servers.isNotEmpty() || state.activeServer != null,
+                    suppressInitialConnectBanner = !state.serversLoaded || state.suppressInitialConnectBanner,
                     onRetry = onRetryConnection,
                     onOpenPairing = { onNavigateWorkspace(WorkspaceDestination.PAIRING) },
                 )
@@ -842,6 +843,12 @@ fun InstrumentDeckShell(
                             ConsoleHomeScreen(
                                 serverName = state.activeServer?.serverName ?: "Hermes",
                                 isOnline = state.connectionState is ConnectionState.Connected,
+                                isConnecting = state.connectionState !is ConnectionState.Connected &&
+                                    state.connectionState !is ConnectionState.AuthRevoked &&
+                                    (!state.serversLoaded ||
+                                        state.suppressInitialConnectBanner ||
+                                        state.connectionState is ConnectionState.Connecting ||
+                                        state.connectionState is ConnectionState.ProbingEndpoints),
                                 activeProfileName = state.activeProfileName,
                                 selectedVoiceProfileName = state.effectiveVoiceProfileName,
                                 lockedProfileName = state.lockedProfileName,
@@ -1877,12 +1884,20 @@ private fun InstrumentDeckTopBar(
                 Column(modifier = Modifier.weight(1f, fill = false)) {
                     if (isHomeScreen) {
                         val srvName = state.activeServer?.serverName?.ifBlank { "Hermes" } ?: "Hermes"
-                        val (statusColor, statusLabel) = when (state.connectionState) {
+                        val suppressOffline = !state.serversLoaded || state.suppressInitialConnectBanner
+                        val (statusColor, statusLabel) = when (val conn = state.connectionState) {
                             is ConnectionState.Connected -> hermesColors.ok to "online"
-                            is ConnectionState.Reconnecting -> hermesColors.warn to "reconnecting"
+                            is ConnectionState.AuthRevoked -> cs.error to "revoked"
+                            is ConnectionState.Reconnecting ->
+                                if (suppressOffline && conn.attempt < 2) cs.onSurfaceVariant to "connecting"
+                                else hermesColors.warn to "reconnecting"
                             is ConnectionState.Connecting,
-                            is ConnectionState.ProbingEndpoints -> hermesColors.warn to "connecting"
-                            else -> cs.error to "offline"
+                            is ConnectionState.ProbingEndpoints ->
+                                if (suppressOffline) cs.onSurfaceVariant to "connecting"
+                                else hermesColors.warn to "connecting"
+                            else ->
+                                if (suppressOffline) cs.onSurfaceVariant to "connecting"
+                                else cs.error to "offline"
                         }
                         Text(
                             text = "Diaktor",

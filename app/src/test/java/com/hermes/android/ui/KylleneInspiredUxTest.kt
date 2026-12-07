@@ -2,15 +2,21 @@ package com.hermes.android.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.hermes.android.data.repository.DraftStore
 import com.hermes.android.database.entity.PendingServerRequestEntity
 import com.hermes.android.database.entity.TimelineItemEntity
+import com.hermes.android.protocol.model.EndpointDescriptor
+import com.hermes.android.protocol.model.EndpointKind
+import com.hermes.android.protocol.ws.ConnectionState
 import com.hermes.android.ui.controlplane.buildConnectionFixHint
 import com.hermes.android.ui.dock.scoreModelSearchMatch
 import com.hermes.android.ui.interruptions.LaneACardStack
+import com.hermes.android.ui.shell.ConnectionStatusStrip
 import com.hermes.android.ui.shell.InstrumentDeckTimeline
 import com.hermes.android.ui.state.ModelChoiceItem
 import com.hermes.android.ui.theme.HermesTheme
@@ -193,5 +199,102 @@ class KylleneInspiredUxTest {
         composeRule.onNodeWithTag("delivery_check_chip").performClick()
         composeRule.onNodeWithTag("delivery_edit_chip").performClick()
         assertEquals(listOf("check:sub-2", "edit:sub-1"), actions)
+    }
+
+    @Test
+    fun inFlightAndServerQueuedMessagesDoNotShowUndeliveredWarning() {
+        val inFlightItem = TimelineItemEntity(
+            serverId = "srv-1",
+            profileName = "default",
+            sessionId = "sess-1",
+            itemId = "user:sub-inflight",
+            submissionId = "sub-inflight",
+            role = "user",
+            content = "Hello Hermes",
+            createdAt = 1_000L,
+        )
+        val serverQueuedItem = TimelineItemEntity(
+            serverId = "srv-1",
+            profileName = "default",
+            sessionId = "sess-1",
+            itemId = "user:sub-server-queued",
+            submissionId = "sub-server-queued",
+            role = "user",
+            content = "Follow-up after current turn",
+            createdAt = 2_000L,
+        )
+
+        composeRule.setContent {
+            HermesTheme {
+                InstrumentDeckTimeline(
+                    items = listOf(inFlightItem, serverQueuedItem),
+                    activeModel = "opus-5.5",
+                    activeProfile = "Default",
+                    horizontalPadding = androidx.compose.ui.unit.Dp(16f),
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                    outboundStatusBySubmissionId = mapOf(
+                        "sub-inflight" to "in_flight",
+                        "sub-server-queued" to "server_queued",
+                    ),
+                    onCheckUndelivered = {},
+                    onResendUndelivered = {},
+                    onEditUndelivered = {},
+                )
+            }
+        }
+
+        assertEquals(0, composeRule.onAllNodesWithText("May not have arrived").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Not delivered").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("delivery_check_chip").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("delivery_resend_chip").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Queued for next turn").assertIsDisplayed()
+    }
+
+    @Test
+    fun connectionStatusStripSuppressesColdStartFlashUnlessRealFailureOccurs() {
+        var connectionState: ConnectionState = ConnectionState.Disconnected
+        var suppress = true
+        val stateHolder = androidx.compose.runtime.mutableStateOf(connectionState)
+        val suppressHolder = androidx.compose.runtime.mutableStateOf(suppress)
+
+        composeRule.setContent {
+            HermesTheme {
+                ConnectionStatusStrip(
+                    connectionState = stateHolder.value,
+                    serverName = "Hermes",
+                    hasPairedHost = true,
+                    suppressInitialConnectBanner = suppressHolder.value,
+                    onRetry = {},
+                )
+            }
+        }
+
+        // Initial Disconnected / Connecting / first Reconnecting attempt are hidden during grace window.
+        assertEquals(0, composeRule.onAllNodesWithTag("connection_offline_banner").fetchSemanticsNodes().size)
+        stateHolder.value = ConnectionState.Connecting(
+            endpoint = EndpointDescriptor(url = "https://hermes.local", kind = EndpointKind.LAN),
+            attempt = 1,
+        )
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("connection_connecting_banner").fetchSemanticsNodes().size)
+        stateHolder.value = ConnectionState.Reconnecting(attempt = 1, nextRetryMs = 1_000L, lastError = "transient")
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("connection_reconnecting_banner").fetchSemanticsNodes().size)
+
+        // AuthRevoked and persistent Reconnecting(attempt >= 2) still surface immediately.
+        stateHolder.value = ConnectionState.Reconnecting(attempt = 2, nextRetryMs = 2_000L, lastError = "timeout")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("connection_reconnecting_banner").assertIsDisplayed()
+
+        stateHolder.value = ConnectionState.AuthRevoked(reason = "revoked")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("connection_offline_banner").assertIsDisplayed()
+
+        // Once grace expires, Disconnected shows offline banner normally.
+        suppressHolder.value = false
+        stateHolder.value = ConnectionState.Disconnected
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("connection_offline_banner").assertIsDisplayed()
     }
 }

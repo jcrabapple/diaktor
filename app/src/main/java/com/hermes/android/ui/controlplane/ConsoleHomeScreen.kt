@@ -85,6 +85,7 @@ private val HOME_AVATAR_PALETTE = listOf(
 fun ConsoleHomeScreen(
     serverName: String,
     isOnline: Boolean,
+    isConnecting: Boolean = false,
     activeProfileName: String,
     profiles: List<ProfileEntity>,
     sessions: List<SessionEntity>,
@@ -162,10 +163,16 @@ fun ConsoleHomeScreen(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (isOnline) hermesColors.ok else cs.error),
+                                    .background(
+                                        when {
+                                            isOnline -> hermesColors.ok
+                                            isConnecting -> cs.onSurfaceVariant
+                                            else -> cs.error
+                                        }
+                                    ),
                             )
                             Text(
-                                text = "${if (isOnline) "online" else "offline"} · $serverName · $activeProfileName",
+                                text = "${when { isOnline -> "online"; isConnecting -> "connecting"; else -> "offline" }} · $serverName · $activeProfileName",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onSurfaceVariant,
                                 maxLines = 1,

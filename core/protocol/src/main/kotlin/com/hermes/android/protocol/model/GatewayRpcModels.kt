@@ -257,6 +257,17 @@ sealed interface PromptSubmitResult {
     data class VoiceStopped(
         @SerialName("voice_stopped") val voiceStopped: Boolean = true,
     ) : PromptSubmitResult
+
+    /**
+     * Direct `tui_gateway` sidecar acceptance payload (`{"status": "streaming" | "queued" | "steered" | "redirected", ...}`).
+     */
+    @Serializable
+    data class SidecarAccepted(
+        val status: String = "streaming",
+        @SerialName("user_row_id") val userRowId: Long? = null,
+        @SerialName("admission_id") val admissionId: String? = null,
+        val forwarded: Boolean? = null,
+    ) : PromptSubmitResult
 }
 
 object PromptSubmitResultSerializer : KSerializer<PromptSubmitResult> {
@@ -270,10 +281,13 @@ object PromptSubmitResultSerializer : KSerializer<PromptSubmitResult> {
         val obj = element as? JsonObject
             ?: throw SerializationException("Expected JSON object for PromptSubmitResult")
         val voiceStopped = (obj["voice_stopped"] as? JsonPrimitive)?.booleanOrNull
-        return if (voiceStopped == true) {
-            jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.VoiceStopped.serializer(), obj)
-        } else {
-            jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.AdmissionStatus.serializer(), obj)
+        return when {
+            voiceStopped == true ->
+                jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.VoiceStopped.serializer(), obj)
+            "admission_id" in obj && "ref" in obj && "authority_epoch" in obj ->
+                jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.AdmissionStatus.serializer(), obj)
+            else ->
+                jsonDecoder.json.decodeFromJsonElement(PromptSubmitResult.SidecarAccepted.serializer(), obj)
         }
     }
 
@@ -309,6 +323,8 @@ object PromptSubmitResultSerializer : KSerializer<PromptSubmitResult> {
             }
             is PromptSubmitResult.VoiceStopped ->
                 jsonEncoder.encodeSerializableValue(PromptSubmitResult.VoiceStopped.serializer(), value)
+            is PromptSubmitResult.SidecarAccepted ->
+                jsonEncoder.encodeSerializableValue(PromptSubmitResult.SidecarAccepted.serializer(), value)
         }
     }
 }
