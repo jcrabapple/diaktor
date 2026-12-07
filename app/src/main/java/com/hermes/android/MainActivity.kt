@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -248,6 +249,10 @@ class MainActivity : ComponentActivity() {
                         encrypted.onSuccess { bytes ->
                             runCatching {
                                 contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            }.onFailure { err ->
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(applicationContext, "Backup export failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     }
@@ -259,10 +264,18 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) {
                     scope.launch(Dispatchers.IO) {
-                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            backupImportError = null
-                            pendingBackupImportBytes = bytes
+                        val res = readBoundedUriBytes(uri, maxBytes = 10 * 1024 * 1024)
+                        res.onSuccess { bytes ->
+                            if (bytes.isNotEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    backupImportError = null
+                                    pendingBackupImportBytes = bytes
+                                }
+                            }
+                        }.onFailure { err ->
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(applicationContext, err.message ?: "Could not read backup file", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -273,10 +286,18 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) {
                     scope.launch(Dispatchers.IO) {
-                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                        val label = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "client.p12" } ?: "client.p12"
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            pendingCertImportBytes = bytes to label
+                        val label = resolveSafDisplayName(uri, fallback = "client.p12")
+                        val res = readBoundedUriBytes(uri, maxBytes = 10 * 1024 * 1024)
+                        res.onSuccess { bytes ->
+                            if (bytes.isNotEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    pendingCertImportBytes = bytes to label
+                                }
+                            }
+                        }.onFailure { err ->
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(applicationContext, err.message ?: "Could not read certificate file", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -289,27 +310,37 @@ class MainActivity : ComponentActivity() {
                 val targetProfile = shellViewModel.uiState.value.parity.botEditor.profileName
                 if (uri != null && targetProfile.isNotBlank()) {
                     scope.launch(Dispatchers.IO) {
-                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            shellViewModel.uploadBotAvatar(targetProfile, bytes)
+                        val res = readBoundedUriBytes(uri, maxBytes = 15 * 1024 * 1024)
+                        res.onSuccess { bytes ->
+                            if (bytes.isNotEmpty()) {
+                                shellViewModel.uploadBotAvatar(targetProfile, bytes)
+                            }
+                        }.onFailure { err ->
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(applicationContext, err.message ?: "Image too large", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
             }
 
             // Priority 6: Managed Workspace File Upload picker (`POST /api/files/upload-stream`)
-            var pendingWorkspaceUploadDir by remember { mutableStateOf(".") }
+            var pendingWorkspaceUploadDir by rememberSaveable { mutableStateOf(".") }
             val workspaceUploadLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument(),
             ) { uri ->
                 val targetDir = pendingWorkspaceUploadDir
                 if (uri != null) {
                     scope.launch(Dispatchers.IO) {
-                        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
                         val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
-                        val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "upload.bin" } ?: "upload.bin"
-                        if (bytes != null) {
+                        val name = resolveSafDisplayName(uri, fallback = "upload.bin")
+                        val res = readBoundedUriBytes(uri, maxBytes = 25 * 1024 * 1024)
+                        res.onSuccess { bytes ->
                             shellViewModel.uploadWorkspaceFile(targetDir, name, bytes, mime)
+                        }.onFailure { err ->
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(applicationContext, err.message ?: "Upload file exceeds 25 MB limit", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -814,7 +845,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateGroupRoomContext = shellViewModel::updateGroupRoomContext,
                     onDisbandGroupRoom = shellViewModel::disbandGroupRoom,
                     onDownloadGroupAttachment = shellViewModel::downloadGroupAttachment,
-                    parityActions = remember(shellViewModel) {
+                    parityActions = remember(shellViewModel, botAvatarPickerLauncher, workspaceUploadLauncher) {
                         buildParityRoadmapActions(
                             onPickBotAvatar = {
                                 botAvatarPickerLauncher.launch(
@@ -1225,6 +1256,7 @@ class MainActivity : ComponentActivity() {
         onSaveHostEnvVar = shellViewModel::saveHostEnvVar,
         onDeleteHostEnvVar = shellViewModel::deleteHostEnvVar,
         onToggleFastMode = shellViewModel::setFastMode,
+        onLockClarifyAnswer = shellViewModel::lockLaneAClarifyAnswer,
         onDismissGatewayNotice = shellViewModel::dismissGatewayNotice,
         onLoginWithOidc = { url, providerHint, allowLan ->
             shellViewModel.loginWithOidcLoopback(
@@ -1237,4 +1269,40 @@ class MainActivity : ComponentActivity() {
             )
         },
     )
+
+    private fun resolveSafDisplayName(uri: Uri, fallback: String): String {
+        val queried = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }
+        }.getOrNull()
+        val raw = queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: fallback
+        return com.hermes.android.os.SharePayloadExtractor.sanitizeFileName(raw).ifBlank { fallback }
+    }
+
+    private fun readBoundedUriBytes(uri: Uri, maxBytes: Int): Result<ByteArray> = runCatching {
+        val stream = contentResolver.openInputStream(uri)
+            ?: throw java.io.IOException("Unable to open selected file")
+        stream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    val mb = maxBytes / (1024 * 1024)
+                    throw IllegalArgumentException("Selected file exceeds $mb MB limit")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
 }

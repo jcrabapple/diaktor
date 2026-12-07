@@ -1282,6 +1282,7 @@ fun InstrumentDeckShell(
                         onRespondApproval = onRespondLaneAApproval,
                         onRespondClarify = onRespondLaneAClarify,
                         onRespondClarifyBatch = onRespondLaneAClarifyBatch,
+                        onLockClarifyAnswer = parityActions.onLockClarifyAnswer,
                         onCancelClarify = onCancelLaneAClarify,
                         onCopyText = onCopyText,
                     )
@@ -1546,6 +1547,8 @@ fun InstrumentDeckShell(
                             requests = state.foregroundLaneARequests,
                             onRespondApproval = onRespondLaneAApproval,
                             onRespondClarify = onRespondLaneAClarify,
+                            onRespondClarifyBatch = onRespondLaneAClarifyBatch,
+                            onLockClarifyAnswer = parityActions.onLockClarifyAnswer,
                             onCancelClarify = onCancelLaneAClarify,
                             onCopyText = onCopyText,
                         )

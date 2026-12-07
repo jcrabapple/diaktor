@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -393,19 +395,31 @@ fun ExpressiveToggleRow(
     val view = LocalView.current
     val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     ExpressiveGroupItemSurface {
-        Row(
-            modifier = modifier
+        val rowModifier = if (enabled) {
+            modifier
+                .then(switchModifier)
                 .fillMaxWidth()
                 .heightIn(min = 60.dp)
-                .clickable {
-                    if (enabled) {
-                        DiaktorHaptics.toggle(view, checked = !checked, enabled = hapticsEnabled)
-                        onCheckedChange(!checked)
-                    } else if (onDisabledClick != null) {
-                        DiaktorHaptics.reject(view, hapticsEnabled)
-                        onDisabledClick()
-                    }
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = { next ->
+                        DiaktorHaptics.toggle(view, checked = next, enabled = hapticsEnabled)
+                        onCheckedChange(next)
+                    },
+                )
+        } else {
+            modifier
+                .then(switchModifier)
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .clickable(enabled = onDisabledClick != null) {
+                    DiaktorHaptics.reject(view, hapticsEnabled)
+                    onDisabledClick?.invoke()
                 }
+        }
+        Row(
+            modifier = rowModifier
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .alpha(if (enabled) 1f else 0.55f),
             verticalAlignment = Alignment.CenterVertically,
@@ -444,9 +458,8 @@ fun ExpressiveToggleRow(
             }
             ExpressiveSwitch(
                 checked = checked,
-                onCheckedChange = if (enabled) onCheckedChange else null,
+                onCheckedChange = null,
                 enabled = enabled,
-                modifier = switchModifier,
             )
         }
     }
@@ -498,14 +511,18 @@ fun <T> ExpressiveSegmentedPillRow(
                     border = if (selected) BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f)) else null,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(corner))
-                        .clickable {
-                            if (!selected) {
-                                DiaktorHaptics.tick(view, hapticsEnabled)
-                                onSelect(item)
-                            }
-                        }
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = {
+                                if (!selected) {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    onSelect(item)
+                                }
+                            },
+                        )
                         .then(
                             if (itemTag != null) {
                                 Modifier.testTag(itemTag(item))
@@ -550,10 +567,15 @@ fun ThemeSwatchCard(
     val view = LocalView.current
     val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     val paletteMap = if (!isDarkPreview && skin.lightColors.isNotEmpty()) skin.lightColors else skin.colors
-    val canvasColor = parseHexColor(
+    val parsedRawCanvas = parseHexColor(
         paletteMap["background"] ?: paletteMap["status_bar_bg"],
         fallback = if (isDarkPreview) Color(0xFF14161F) else Color(0xFFFAF9F6),
     )
+    val canvasColor = if (!isDarkPreview && com.hermes.android.ui.theme.SkinToColorScheme.relativeLuminance(parsedRawCanvas) < 0.45f) {
+        Color(0xFFFAF9F6)
+    } else {
+        parsedRawCanvas
+    }
     val accentColor = parseHexColor(
         paletteMap["ui_accent"] ?: paletteMap["banner_accent"],
         fallback = cs.primary,
@@ -582,10 +604,14 @@ fun ThemeSwatchCard(
             }
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable {
-                DiaktorHaptics.tick(view, hapticsEnabled)
-                onClick()
-            },
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = {
+                    DiaktorHaptics.tick(view, hapticsEnabled)
+                    onClick()
+                },
+            ),
     ) {
         Column(
             modifier = Modifier
@@ -657,9 +683,10 @@ fun ExpressiveBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .padding(
                         PaddingValues(
-                            top = 28.dp,
+                            top = 36.dp,
                             bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp,
                         )
                     ),

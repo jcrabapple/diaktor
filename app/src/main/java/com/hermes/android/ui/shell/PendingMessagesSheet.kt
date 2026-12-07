@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -118,7 +120,7 @@ fun PendingMessagesTopStrip(
  * Bottom sheet for inspecting, retrying, discarding, or moving `SESSION_NOT_OWNED` pending
  * messages into a fresh conversation (inspired by Hermes Mobile's Pending Messages sheet).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PendingMessagesModalSheet(
     entries: List<PendingMessageEntry>,
@@ -233,10 +235,10 @@ fun PendingMessagesModalSheet(
                                 )
                             }
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 TextButton(
                                     onClick = { pendingDiscardEntry = entry },
@@ -254,7 +256,7 @@ fun PendingMessagesModalSheet(
                                         },
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("pending_edit_${entry.idempotencyKey}"),
                                     ) {
                                         Text("Edit")
@@ -269,7 +271,7 @@ fun PendingMessagesModalSheet(
                                             contentColor = cs.onPrimary,
                                         ),
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("pending_new_chat_${entry.idempotencyKey}"),
                                     ) {
                                         Text("New conversation")
@@ -280,7 +282,7 @@ fun PendingMessagesModalSheet(
                                             onClick = { onSteerQueued(entry.idempotencyKey) },
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier
-                                                .heightIn(min = 44.dp)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("pending_steer_${entry.idempotencyKey}"),
                                         ) {
                                             Text("Steer")
@@ -294,7 +296,7 @@ fun PendingMessagesModalSheet(
                                             contentColor = cs.onPrimary,
                                         ),
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("pending_retry_${entry.idempotencyKey}"),
                                     ) {
                                         Text("Send now")

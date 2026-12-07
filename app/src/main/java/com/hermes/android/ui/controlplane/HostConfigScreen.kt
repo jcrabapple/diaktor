@@ -375,14 +375,14 @@ fun HostConfigScreen(
                 Button(
                     onClick = {
                         val k = envKeyDraft.trim()
-                        val v = envValueDraft.trim()
+                        val v = envValueDraft
                         envValueDraft = ""
                         envDialogOpen = false
                         if (k.isNotEmpty() && v.isNotEmpty()) {
                             onSaveEnvVar(k, v)
                         }
                     },
-                    enabled = envKeyDraft.isNotBlank() && envValueDraft.isNotBlank(),
+                    enabled = envKeyDraft.isNotBlank() && envValueDraft.isNotEmpty(),
                     modifier = Modifier.testTag("host_config_env_save_button"),
                 ) {
                     Text("Save")
@@ -409,8 +409,18 @@ private fun SchemaFieldCard(
     val cs = MaterialTheme.colorScheme
     val prim = currentValue as? JsonPrimitive
     val boolVal = prim?.booleanOrNull ?: (field.default as? JsonPrimitive)?.booleanOrNull
-    val strVal = prim?.contentOrNull ?: (field.default as? JsonPrimitive)?.contentOrNull.orEmpty()
+    val isStructuredType = currentValue is kotlinx.serialization.json.JsonArray ||
+        currentValue is JsonObject ||
+        field.type.equals("array", ignoreCase = true) ||
+        field.type.equals("list", ignoreCase = true) ||
+        field.type.equals("object", ignoreCase = true) ||
+        field.type.equals("dict", ignoreCase = true)
+    val strVal = when {
+        isStructuredType -> (currentValue ?: field.default)?.toString().orEmpty()
+        else -> prim?.contentOrNull ?: (field.default as? JsonPrimitive)?.contentOrNull.orEmpty()
+    }
     var textDraft by remember(field.effectiveKey, strVal) { mutableStateOf(strVal) }
+    var parseError by remember(field.effectiveKey, strVal) { mutableStateOf<String?>(null) }
 
     Surface(
         color = cs.surfaceContainer,
@@ -474,19 +484,49 @@ private fun SchemaFieldCard(
                 ) {
                     OutlinedTextField(
                         value = textDraft,
-                        onValueChange = { textDraft = it },
-                        singleLine = true,
+                        onValueChange = {
+                            textDraft = it
+                            parseError = null
+                        },
+                        singleLine = !isStructuredType,
+                        maxLines = if (isStructuredType) 5 else 1,
+                        isError = parseError != null,
+                        supportingText = parseError?.let { err -> { Text(err) } },
+                        textStyle = if (isStructuredType) {
+                            MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
                         visualTransformation = if (field.isSecret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                         modifier = Modifier.weight(1f),
                     )
                     Button(
                         onClick = {
-                            val typed: JsonElement = when (field.type.lowercase()) {
-                                "integer", "int" -> textDraft.trim().toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(textDraft.trim())
-                                "number", "float" -> textDraft.trim().toDoubleOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(textDraft.trim())
-                                else -> JsonPrimitive(textDraft.trim())
+                            val trimmed = textDraft.trim()
+                            val typed: JsonElement? = when {
+                                isStructuredType -> runCatching {
+                                    com.hermes.android.protocol.HermesJson.parseToJsonElement(trimmed)
+                                }.onFailure {
+                                    parseError = "Enter valid JSON (${field.type})"
+                                }.getOrNull()
+                                field.type.equals("integer", ignoreCase = true) || field.type.equals("int", ignoreCase = true) -> {
+                                    trimmed.toLongOrNull()?.let(::JsonPrimitive) ?: run {
+                                        parseError = "Enter a valid whole number"
+                                        null
+                                    }
+                                }
+                                field.type.equals("number", ignoreCase = true) || field.type.equals("float", ignoreCase = true) -> {
+                                    trimmed.toDoubleOrNull()?.let(::JsonPrimitive) ?: run {
+                                        parseError = "Enter a valid number"
+                                        null
+                                    }
+                                }
+                                else -> JsonPrimitive(if (field.isSecret) textDraft else trimmed)
                             }
-                            onSaveValue(typed)
+                            if (typed != null) {
+                                parseError = null
+                                onSaveValue(typed)
+                            }
                         },
                         enabled = textDraft != strVal,
                         modifier = Modifier.heightIn(min = 48.dp),

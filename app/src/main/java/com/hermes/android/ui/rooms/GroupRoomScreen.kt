@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -143,9 +144,33 @@ fun GroupRoomScreen(
     val listState = rememberLazyListState()
     var pendingDiscardAction by remember { mutableStateOf<RoomPendingAction?>(null) }
 
-    LaunchedEffect(state.activeRoomEvents.size) {
-        if (state.activeRoomEvents.isNotEmpty()) {
-            listState.animateScrollToItem(state.activeRoomEvents.lastIndex)
+    val visibleEvents = remember(state.activeRoomEvents) {
+        state.activeRoomEvents.filter { ev ->
+            ev.kind in setOf(
+                "message.user",
+                "message.member",
+                "room.activity",
+                "room.continued",
+                "room.renamed",
+                "room.context_set",
+                "room.stop_requested",
+                "room.disbanded",
+                "turn.failed",
+                "turn.cancelled",
+                "turn.deferred",
+                "member.unavailable",
+            )
+        }
+    }
+
+    LaunchedEffect(visibleEvents.size) {
+        if (visibleEvents.isNotEmpty()) {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val isNearBottom = layout.totalItemsCount <= 1 || lastVisible >= (visibleEvents.lastIndex - 2)
+            if (isNearBottom) {
+                listState.animateScrollToItem(visibleEvents.lastIndex)
+            }
         }
     }
 
@@ -307,24 +332,6 @@ fun GroupRoomScreen(
 
         // Timeline
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val visibleEvents = remember(state.activeRoomEvents) {
-                state.activeRoomEvents.filter { ev ->
-                    ev.kind in setOf(
-                        "message.user",
-                        "message.member",
-                        "room.activity",
-                        "room.continued",
-                        "room.renamed",
-                        "room.context_set",
-                        "room.stop_requested",
-                        "room.disbanded",
-                        "turn.failed",
-                        "turn.cancelled",
-                        "turn.deferred",
-                        "member.unavailable",
-                    )
-                }
-            }
             if (state.isLoadingActiveRoom && visibleEvents.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(modifier = Modifier.size(28.dp))
@@ -568,7 +575,7 @@ fun GroupRoomScreen(
                                     Text(
                                         text = member.effectiveLabel.take(1).uppercase(),
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White,
+                                        color = com.hermes.android.ui.theme.SkinToColorScheme.bestOnColor(color),
                                     )
                                 }
                                 Text(
@@ -1043,7 +1050,7 @@ private fun RoomTimelineItem(
                         Text(
                             text = label.take(1).uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
+                            color = com.hermes.android.ui.theme.SkinToColorScheme.bestOnColor(color),
                         )
                     }
                     Text(
@@ -1145,15 +1152,21 @@ private fun RoomAttachmentsRow(
             val downloaded = downloadedAttachments[key]
             val loading = key in downloadingAttachmentIds
             if (downloaded != null && item.kind == "image") {
-                val bitmap = remember(downloaded.dataBase64) {
-                    runCatching {
-                        val raw = Base64.decode(downloaded.dataBase64, Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
-                    }.getOrNull()
+                val bitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+                    initialValue = null,
+                    key1 = downloaded.dataBase64,
+                ) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        runCatching {
+                            val raw = Base64.decode(downloaded.dataBase64, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+                        }.getOrNull()
+                    }
                 }
-                if (bitmap != null) {
+                val decodedBitmap = bitmap
+                if (decodedBitmap != null) {
                     Image(
-                        bitmap = bitmap,
+                        bitmap = decodedBitmap,
                         contentDescription = item.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -1238,6 +1251,19 @@ fun CreateGroupRoomSheet(
     var routing by remember { mutableStateOf("everyone") }
     var leadProfile by remember { mutableStateOf(selectedProfiles.firstOrNull()) }
 
+    LaunchedEffect(availableProfiles) {
+        val validNames = availableProfiles.mapTo(HashSet()) { it.name }
+        val filtered = selectedProfiles.filter { it in validNames }
+        selectedProfiles = if (filtered.isEmpty() && availableProfiles.isNotEmpty()) {
+            availableProfiles.take(2).map { it.name }
+        } else {
+            filtered
+        }
+        if (leadProfile !in selectedProfiles) {
+            leadProfile = selectedProfiles.firstOrNull()
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1245,6 +1271,7 @@ fun CreateGroupRoomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .testTag("create_group_room_sheet"),
@@ -1434,6 +1461,7 @@ private fun GroupRoomSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

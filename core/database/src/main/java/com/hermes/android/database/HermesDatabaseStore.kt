@@ -391,6 +391,7 @@ class HermesDatabaseStore(
         turnId: String? = null,
         submissionId: String? = null,
         serverRowId: Long? = null,
+        userRowId: Long? = null,
         interrupted: Boolean = false,
         status: String = "committed",
         seq: Long? = null,
@@ -471,6 +472,25 @@ class HermesDatabaseStore(
                     updatedAt = nowMs,
                 )
                 persistedMain = timelineDao.upsertDeduped(item)
+            }
+
+            if (userRowId != null) {
+                val matchedUser = submissionId?.let { sid ->
+                    timelineDao.getItem(key.serverId, key.profileName, key.sessionId, "user:$sid")
+                        ?: timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
+                            .lastOrNull { it.role == "user" && it.submissionId == sid }
+                } ?: timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
+                    .lastOrNull { it.role == "user" && it.serverRowId == null }
+                if (matchedUser != null && matchedUser.serverRowId == null) {
+                    timelineDao.upsertItemRaw(
+                        matchedUser.copy(
+                            serverRowId = userRowId,
+                            submissionId = matchedUser.submissionId ?: submissionId,
+                            status = "committed",
+                            updatedAt = nowMs,
+                        )
+                    )
+                }
             }
 
             if (resolvedSeq != null) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -158,9 +159,14 @@ object TexMathRenderer {
         // Expand \sqrt{x} -> √(x) or √x
         s = replaceSqrt(s)
 
-        // Replace longer command names first so \varepsilon beats \var
+        // Replace longer command names first so \varepsilon beats \var; require word boundary for alpha macros so \inf / \top aren't mangled.
         for ((cmd, sym) in GREEK_AND_SYMBOLS.entries.sortedByDescending { it.key.length }) {
-            s = s.replace(cmd, sym)
+            val isAlphaMacro = cmd.length > 1 && cmd[1].isLetter() && cmd.last().isLetter()
+            s = if (isAlphaMacro) {
+                s.replace(Regex(Regex.escape(cmd) + "(?![A-Za-z])"), Regex.escapeReplacement(sym))
+            } else {
+                s.replace(cmd, sym)
+            }
         }
 
         // Convert superscripts ^{...} / ^x and subscripts _{...} / _x
@@ -185,19 +191,25 @@ object TexMathRenderer {
 
     private fun replaceFractions(input: String): String {
         var cur = input
-        while (true) {
-            val idx = cur.indexOf("\\frac{")
+        var searchFrom = 0
+        while (searchFrom < cur.length) {
+            val idx = cur.indexOf("\\frac{", startIndex = searchFrom)
             if (idx < 0) break
             val open1 = idx + 5
             val close1 = findMatchingBrace(cur, open1) ?: break
-            if (close1 + 1 >= cur.length || cur[close1 + 1] != '{') break
+            if (close1 + 1 >= cur.length || cur[close1 + 1] != '{') {
+                searchFrom = close1 + 1
+                continue
+            }
             val open2 = close1 + 1
             val close2 = findMatchingBrace(cur, open2) ?: break
             val num = cur.substring(open1 + 1, close1).trim()
             val den = cur.substring(open2 + 1, close2).trim()
             val formattedNum = if (num.length > 2 && num.any { it in "+- " }) "($num)" else num
             val formattedDen = if (den.length > 2 && den.any { it in "+- " }) "($den)" else den
-            cur = cur.substring(0, idx) + "$formattedNum/$formattedDen" + cur.substring(close2 + 1)
+            val replacement = "$formattedNum/$formattedDen"
+            cur = cur.substring(0, idx) + replacement + cur.substring(close2 + 1)
+            searchFrom = idx + replacement.length
         }
         return cur
     }
@@ -391,7 +403,7 @@ fun RichPreviewCard(
         }
     }
 
-    val htmlDoc = remember(kind, source, cs.background, cs.surfaceContainer, cs.onSurface, cs.onSurfaceVariant, cs.primary, cs.outlineVariant) {
+    val htmlDoc = remember(kind, source, cs.surfaceContainerLow, cs.surfaceContainerHigh, cs.onSurface, cs.onSurfaceVariant, cs.primary, cs.outlineVariant) {
         buildIsolatedPreviewHtml(
             kind = kind,
             source = source,
@@ -525,6 +537,7 @@ fun RichPreviewCard(
                 color = cs.background,
                 modifier = Modifier
                     .fillMaxSize()
+                    .systemBarsPadding()
                     .testTag("rich_preview_fullscreen_dialog"),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -598,10 +611,16 @@ private fun IsolatedPreviewWebView(
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                 settings.apply {
                     javaScriptEnabled = allowJs
+                    javaScriptCanOpenWindowsAutomatically = false
                     allowFileAccess = false
                     allowContentAccess = false
                     domStorageEnabled = false
                     databaseEnabled = false
+                    @Suppress("DEPRECATION")
+                    setGeolocationEnabled(false)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        safeBrowsingEnabled = false
+                    }
                     loadsImagesAutomatically = false
                     blockNetworkLoads = true
                     blockNetworkImage = true
@@ -624,14 +643,24 @@ private fun IsolatedPreviewWebView(
                         }
                     }
                 }
-                loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
             }
         },
         update = { webView ->
-            if (webView.tag != html) {
-                webView.tag = html
+            val desiredKey = Pair(allowJs, html)
+            if (webView.settings.javaScriptEnabled != allowJs) {
+                webView.settings.javaScriptEnabled = allowJs
+            }
+            if (webView.tag != desiredKey) {
+                webView.tag = desiredKey
                 webView.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
             }
+        },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.webViewClient = WebViewClient()
+            webView.loadUrl("about:blank")
+            webView.removeAllViews()
+            webView.destroy()
         },
         modifier = modifier
             .fillMaxWidth()
@@ -649,7 +678,10 @@ internal fun buildIsolatedPreviewHtml(
     accentHex: String,
     borderHex: String,
 ): String {
-    val csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;\">"
+    val noDnsPrefetch = "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"
+    val svgCsp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:;\">$noDnsPrefetch"
+    val scriptCsp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;\">$noDnsPrefetch"
+    val lockDownWebRtc = "<script>try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,configurable:false});Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,configurable:false});}catch(_){}</script>"
     val baseCss = """
         :root {
           --bg: $bgHex; --surface: $surfaceHex; --fg: $fgHex;
@@ -669,13 +701,13 @@ internal fun buildIsolatedPreviewHtml(
 
     return when (kind) {
         RichPreviewKind.SVG -> """
-            <!doctype html><html><head><meta charset="utf-8">$csp<style>$baseCss</style></head>
+            <!doctype html><html><head><meta charset="utf-8">$svgCsp<style>$baseCss</style></head>
             <body>$source</body></html>
         """.trimIndent()
         RichPreviewKind.MERMAID -> {
-            val escaped = source.replace("\\", "\\\\").replace("`", "\\`").replace("</script>", "<\\/script>")
+            val safeJsonSource = org.json.JSONObject.quote(source).replace("</", "<\\/")
             """
-            <!doctype html><html><head><meta charset="utf-8">$csp<style>$baseCss
+            <!doctype html><html><head><meta charset="utf-8">$scriptCsp$lockDownWebRtc<style>$baseCss
             .mmd-wrap { overflow-x: auto; }
             .mmd-node rect { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; rx: 10; }
             .mmd-node text { fill: var(--fg); font-size: 12px; font-family: sans-serif; }
@@ -685,7 +717,7 @@ internal fun buildIsolatedPreviewHtml(
             <div id="diagram" class="mmd-wrap"></div>
             <script>
             (function(){
-              const raw = `$escaped`.trim();
+              const raw = ($safeJsonSource).trim();
               const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
               const edges = [];
               const labels = new Map();
@@ -723,29 +755,47 @@ internal fun buildIsolatedPreviewHtml(
               });
               const w = isLR ? 32 + order.length * (nw + gap) : nw + 80;
               const h = isLR ? nh + 64 : 32 + order.length * (nh + gap);
-              let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">';
-              svg += '<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="$accentHex"/></marker></defs>';
+              const NS = 'http://www.w3.org/2000/svg';
+              const mk = (tag, attrs) => {
+                const el = document.createElementNS(NS, tag);
+                if (attrs) { for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v)); }
+                return el;
+              };
+              const svg = mk('svg', { width: w, height: h, viewBox: '0 0 ' + w + ' ' + h });
+              const defs = mk('defs');
+              const marker = mk('marker', { id: 'arr', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' });
+              marker.appendChild(mk('path', { d: 'M0,1 L9,5 L0,9 z', fill: '$accentHex' }));
+              defs.appendChild(marker);
+              svg.appendChild(defs);
               for (const [a, b, elabel] of edges) {
                 const p1 = pos.get(a), p2 = pos.get(b);
                 const x1 = isLR ? p1.x + nw : p1.x + nw / 2, y1 = isLR ? p1.y + nh / 2 : p1.y + nh;
                 const x2 = isLR ? p2.x : p2.x + nw / 2, y2 = isLR ? p2.y + nh / 2 : p2.y;
-                svg += '<g class="mmd-edge"><path d="M' + x1 + ',' + y1 + ' L' + x2 + ',' + y2 + '" marker-end="url(#arr)"/>';
-                if (elabel) svg += '<text x="' + ((x1 + x2) / 2 + 4) + '" y="' + ((y1 + y2) / 2 - 4) + '">' + elabel.replace(/</g, '&lt;') + '</text>';
-                svg += '</g>';
+                const g = mk('g', { class: 'mmd-edge' });
+                g.appendChild(mk('path', { d: 'M' + x1 + ',' + y1 + ' L' + x2 + ',' + y2, 'marker-end': 'url(#arr)' }));
+                if (elabel) {
+                  const t = mk('text', { x: (x1 + x2) / 2 + 4, y: (y1 + y2) / 2 - 4 });
+                  t.textContent = elabel;
+                  g.appendChild(t);
+                }
+                svg.appendChild(g);
               }
               for (const id of order) {
-                const p = pos.get(id), txt = labels.get(id).replace(/</g, '&lt;');
-                svg += '<g class="mmd-node"><rect x="' + p.x + '" y="' + p.y + '" width="' + nw + '" height="' + nh + '"/>'
-                  + '<text x="' + (p.x + nw / 2) + '" y="' + (p.y + nh / 2 + 4) + '" text-anchor="middle">' + txt.slice(0, 22) + '</text></g>';
+                const p = pos.get(id);
+                const g = mk('g', { class: 'mmd-node' });
+                g.appendChild(mk('rect', { x: p.x, y: p.y, width: nw, height: nh }));
+                const t = mk('text', { x: p.x + nw / 2, y: p.y + nh / 2 + 4, 'text-anchor': 'middle' });
+                t.textContent = String(labels.get(id) || '').slice(0, 22);
+                g.appendChild(t);
+                svg.appendChild(g);
               }
-              svg += '</svg>';
-              host.innerHTML = svg;
+              host.replaceChildren(svg);
             })();
             </script></body></html>
             """.trimIndent()
         }
         RichPreviewKind.HTML, RichPreviewKind.PREVIEW -> """
-            <!doctype html><html><head><meta charset="utf-8">$csp<style>$baseCss</style></head>
+            <!doctype html><html><head><meta charset="utf-8">$scriptCsp$lockDownWebRtc<style>$baseCss</style></head>
             <body>$source</body></html>
         """.trimIndent()
     }
@@ -753,5 +803,5 @@ internal fun buildIsolatedPreviewHtml(
 
 private fun colorToCssHex(color: Color): String {
     val rgb = color.toArgb() and 0x00FFFFFF
-    return String.format("#%06X", rgb)
+    return String.format(java.util.Locale.US, "#%06X", rgb)
 }

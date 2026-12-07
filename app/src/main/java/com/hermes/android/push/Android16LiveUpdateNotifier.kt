@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.hermes.android.MainActivity
+import com.hermes.android.applock.AppLockStore
+import com.hermes.android.os.DiaktorLaunchIntents
+import com.hermes.android.protocol.security.SecretRedactor
 
 /**
  * Priority 10: Android 16+ Live Update ongoing turn notification (`Notification.ProgressStyle` +
@@ -17,7 +20,7 @@ import com.hermes.android.MainActivity
  * Hands off cleanly to a completion or approval alert when [cancelLiveTurnUpdate] is called.
  */
 object Android16LiveUpdateNotifier {
-    const val CHANNEL_ID_LIVE_TURNS = "hermes_live_turns_v1"
+    const val CHANNEL_ID_LIVE_TURNS = "hermes_live_turns_v2"
     const val LIVE_TURN_NOTIFICATION_ID = 41_901
 
     fun ensureChannel(context: Context) {
@@ -27,10 +30,12 @@ object Android16LiveUpdateNotifier {
         val channel = NotificationChannel(
             CHANNEL_ID_LIVE_TURNS,
             "Active Turn Live Updates",
-            NotificationManager.IMPORTANCE_LOW,
+            NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "Ongoing Live Update chip while Hermes runs a long background turn."
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
         nm.createNotificationChannel(channel)
     }
@@ -44,10 +49,17 @@ object Android16LiveUpdateNotifier {
         profileName: String?,
     ): Notification {
         ensureChannel(context)
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (!sessionId.isNullOrBlank()) putExtra("session_id", sessionId)
-            if (!profileName.isNullOrBlank()) putExtra("profile", profileName)
+        val appLocked = AppLockStore.blocksNotificationReplies(context)
+        val openIntent = if (!sessionId.isNullOrBlank()) {
+            DiaktorLaunchIntents.openSessionIntent(
+                context = context,
+                sessionId = sessionId,
+                profileName = profileName?.ifBlank { "default" } ?: "default",
+            )
+        } else {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
         }
         val pi = PendingIntent.getActivity(
             context,
@@ -56,12 +68,24 @@ object Android16LiveUpdateNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val safeTitle = if (appLocked) {
+            "Hermes is working…"
+        } else {
+            SecretRedactor.redact(title).ifBlank { "Hermes is working…" }
+        }
+        val safeStatus = if (appLocked) {
+            "Unlock Diaktor to view live turn details"
+        } else {
+            SecretRedactor.redact(statusText).ifBlank { "Running turn in background" }
+        }
+
         val builder = Notification.Builder(context, CHANNEL_ID_LIVE_TURNS)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(title.ifBlank { "Hermes is working…" })
-            .setContentText(statusText.ifBlank { "Running turn in background" })
+            .setContentTitle(safeTitle)
+            .setContentText(safeStatus)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(if (appLocked) Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(pi)
 
@@ -73,20 +97,25 @@ object Android16LiveUpdateNotifier {
         }
 
         // Android 16 (API 36+) Live Update promotion + ProgressStyle (reflection-safe on compileSdk 35).
-        applyAndroid16PromotedProgressStyle(builder, clamped ?: 35)
+        applyAndroid16PromotedProgressStyle(builder, clamped)
 
         return builder.build()
     }
 
-    internal fun applyAndroid16PromotedProgressStyle(builder: Notification.Builder, progress: Int): Boolean {
+    internal fun applyAndroid16PromotedProgressStyle(builder: Notification.Builder, progress: Int?): Boolean {
         if (Build.VERSION.SDK_INT < 36) return false
         return runCatching {
             val requestPromoted = builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
             requestPromoted.invoke(builder, true)
             val styleClass = Class.forName("android.app.Notification\$ProgressStyle")
             val styleInstance = styleClass.getDeclaredConstructor().newInstance()
-            val setProgress = styleClass.getMethod("setProgress", Int::class.javaPrimitiveType)
-            setProgress.invoke(styleInstance, progress.coerceIn(0, 100))
+            if (progress != null) {
+                val setProgress = styleClass.getMethod("setProgress", Int::class.javaPrimitiveType)
+                setProgress.invoke(styleInstance, progress.coerceIn(0, 100))
+            } else {
+                val setIndeterminate = styleClass.getMethod("setProgressIndeterminate", Boolean::class.javaPrimitiveType)
+                setIndeterminate.invoke(styleInstance, true)
+            }
             val setStyle = builder.javaClass.getMethod("setStyle", Notification.Style::class.java)
             setStyle.invoke(builder, styleInstance)
             true

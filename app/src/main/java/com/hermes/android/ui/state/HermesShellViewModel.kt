@@ -75,6 +75,7 @@ import com.hermes.android.protocol.ws.IncomingServerRequest
 import com.hermes.android.protocol.ws.JsonRpcGatewayClient
 import com.hermes.android.protocol.ws.ServerRequestHandler
 import com.hermes.android.ui.controlplane.ConnectionDiagnosticsState
+import com.hermes.android.ui.controlplane.ControlPlaneUiState
 import com.hermes.android.ui.controlplane.DiagnosticStep
 import com.hermes.android.ui.controlplane.DiagnosticStepStatus
 import com.hermes.android.ui.controlplane.GeminiLiveValidationState
@@ -90,6 +91,7 @@ import com.hermes.android.ui.theme.BuiltinSkins
 import com.hermes.android.os.SharePayloadExtractor
 import com.hermes.android.os.SharedDraft
 import com.hermes.android.ui.workspace.ArtifactItem
+import com.hermes.android.ui.workspace.FilesGitUiState
 import com.hermes.android.ui.workspace.TerminalStreamEntry
 import java.io.File
 import java.util.Base64
@@ -98,6 +100,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -188,6 +191,15 @@ class HermesShellViewModel(
     private var sessionsChangedDebounceJob: Job? = null
     private var groupRoomPollJob: Job? = null
     private var groupRoomsChangedDebounceJob: Job? = null
+    private val groupRoomSyncMutex = kotlinx.coroutines.sync.Mutex()
+    private val gatewayNoticeTimers = ConcurrentHashMap<String, Job>()
+    private val serverQueuedBySession = ConcurrentHashMap<String, ConcurrentHashMap<String, PendingMessageEntry>>()
+    private var projectsRefreshJob: Job? = null
+    private var hostConfigRefreshJob: Job? = null
+    private var accountUsageRefreshJob: Job? = null
+    private var filesGitRefreshJob: Job? = null
+    private var groupRoomsListRefreshJob: Job? = null
+    private var lastObservedServerId: String? = null
     private val perRoomDrafts = ConcurrentHashMap<String, String>()
     private val perRoomAttachments = ConcurrentHashMap<String, List<ComposerAttachmentChip>>()
     // Lightweight destination history so Home -> Settings -> Back returns to Home, and Settings -> Pairing -> Back returns to Settings.
@@ -308,7 +320,8 @@ class HermesShellViewModel(
                         current.smartStartInstruction != settings.smartStartInstruction ||
                         current.smartRepliesEnabled != settings.smartRepliesEnabled
                     val presetsChanged = current.parity.modelPresets != settings.modelPresets
-                    if (!skinChanged && !engineChanged && !profileChanged && !smartChanged && !presetsChanged) current
+                    val starredChanged = current.starredModels != settings.starredModels
+                    if (!skinChanged && !engineChanged && !profileChanged && !smartChanged && !presetsChanged && !starredChanged) current
                     else current.copy(
                         activeSkin = resolvedSkin,
                         preferredVoiceProfile = settings.preferredVoiceProfile,
@@ -316,6 +329,7 @@ class HermesShellViewModel(
                         smartStartInstruction = settings.smartStartInstruction,
                         smartRepliesEnabled = settings.smartRepliesEnabled,
                         smartReplySuggestion = if (settings.smartRepliesEnabled) current.smartReplySuggestion else null,
+                        starredModels = settings.starredModels,
                         voiceSetup = current.voiceSetup.copy(
                             selectedEngine = settings.voiceEnginePreference,
                             selectedVoiceProfile = settings.preferredVoiceProfile,
@@ -454,6 +468,8 @@ class HermesShellViewModel(
                     smartReplyPollJob?.cancel()
                     smartReplyPollJob = null
                     stopGroupRoomPolling()
+                    serverQueuedBySession.clear()
+                    onBackgroundLiveTurnUpdate?.invoke(false, "", "", null, _uiState.value.activeSessionId, _uiState.value.activeProfileName)
                     _uiState.value.activeServer?.serverId?.let { activeServerId ->
                         viewModelScope.launch {
                             runCatching { store.clearRunningSessions(activeServerId) }
@@ -484,9 +500,19 @@ class HermesShellViewModel(
         }
     }
 
+    private fun isEventForActiveSession(event: GatewayEvent): Boolean {
+        val eventSid = event.meta.sessionId
+        if (eventSid.isBlank()) return true
+        val activeSid = _uiState.value.activeSessionId ?: return false
+        return eventSid == activeSid ||
+            eventSid == resolveRuntimeSessionId(activeSid) ||
+            resolveStoredSessionId(eventSid) == activeSid
+    }
+
     private fun handleWorkspaceStreamEvent(event: GatewayEvent) {
         when (event) {
             is GatewayEvent.TerminalOutput -> {
+                if (!isEventForActiveSession(event)) return
                 val pid = event.payload.processId
                 val chunk = event.payload.chunk
                 _uiState.update { current ->
@@ -506,6 +532,7 @@ class HermesShellViewModel(
                 }
             }
             is GatewayEvent.TerminalClose -> {
+                if (!isEventForActiveSession(event)) return
                 val pid = event.payload.processId
                 _uiState.update { current ->
                     current.copy(
@@ -516,6 +543,7 @@ class HermesShellViewModel(
                 }
             }
             is GatewayEvent.BackgroundTaskEvent -> {
+                if (!isEventForActiveSession(event)) return
                 val payload = event.payload
                 val taskId = payload.effectiveTaskId.ifBlank { "bg-${System.currentTimeMillis()}" }
                 val nextStatus = when (event.eventType) {
@@ -619,6 +647,7 @@ class HermesShellViewModel(
                 }
             }
             is GatewayEvent.ToolComplete -> {
+                if (!isEventForActiveSession(event)) return
                 val diff = event.payload.inlineDiff?.takeIf { it.isNotBlank() } ?: return
                 val artifact = ArtifactItem(
                     id = "tool-${event.payload.toolId}",
@@ -633,7 +662,9 @@ class HermesShellViewModel(
                 }
             }
             is GatewayEvent.SubagentEvent -> {
-                refreshCommandCenter()
+                if (isEventForActiveSession(event)) {
+                    refreshCommandCenter()
+                }
             }
             is GatewayEvent.SessionsChanged -> {
                 sessionsChangedDebounceJob?.cancel()
@@ -697,6 +728,19 @@ class HermesShellViewModel(
                 val completedSid = canonicalSid ?: _uiState.value.activeSessionId
                 if (!completedSid.isNullOrBlank()) {
                     dismissedSmartReplies.remove(completedSid)
+                    val completedSubId = event.payload.persistedTurn?.submissionId
+                    if (!completedSubId.isNullOrBlank()) {
+                        serverQueuedBySession[completedSid]?.remove(completedSubId)
+                        if (completedSid == _uiState.value.activeSessionId) {
+                            _uiState.update { cur ->
+                                val remaining = cur.pendingSessionMessages.filterNot { it.idempotencyKey == completedSubId }
+                                cur.copy(
+                                    pendingSessionMessages = remaining,
+                                    queuedPromptCount = remaining.count { it.status == "queued" },
+                                )
+                            }
+                        }
+                    }
                 }
                 if (!completedSid.isNullOrBlank() && completedSid == _uiState.value.activeSessionId) {
                     scheduleSmartReplyPoll(completedSid, afterTurnEnded = true)
@@ -704,9 +748,26 @@ class HermesShellViewModel(
                 onBackgroundLiveTurnUpdate?.invoke(false, "", "", null, completedSid, _uiState.value.activeProfileName)
             }
             is GatewayEvent.MessageStart -> {
+                val startedSid = event.meta.sessionId.takeIf { it.isNotBlank() }?.let(::resolveStoredSessionId)
+                    ?: _uiState.value.activeSessionId
+                if (!startedSid.isNullOrBlank()) {
+                    val map = serverQueuedBySession[startedSid]
+                    val oldestKey = map?.values?.minByOrNull { it.createdAt }?.idempotencyKey
+                    if (oldestKey != null) {
+                        map.remove(oldestKey)
+                        if (startedSid == _uiState.value.activeSessionId) {
+                            _uiState.update { cur ->
+                                val remaining = cur.pendingSessionMessages.filterNot { it.idempotencyKey == oldestKey }
+                                cur.copy(
+                                    pendingSessionMessages = remaining,
+                                    queuedPromptCount = remaining.count { it.status == "queued" },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (!NotificationActionRegistry.isAppInForeground) {
-                    val sid = event.meta.sessionId.takeIf { it.isNotBlank() }?.let(::resolveStoredSessionId)
-                        ?: _uiState.value.activeSessionId
+                    val sid = startedSid
                     val title = _uiState.value.sessions.firstOrNull { it.sessionId == sid }?.title?.ifBlank { null }
                         ?: "Hermes"
                     onBackgroundLiveTurnUpdate?.invoke(
@@ -763,6 +824,7 @@ class HermesShellViewModel(
                 val key = payload.key?.takeIf { it.isNotBlank() }
                     ?: payload.id?.takeIf { it.isNotBlank() }
                     ?: "notice_${System.currentTimeMillis()}"
+                gatewayNoticeTimers.remove(key)?.cancel()
                 _uiState.update { cur ->
                     cur.copy(
                         parity = cur.parity.copy(
@@ -772,7 +834,7 @@ class HermesShellViewModel(
                 }
                 val ttl = payload.ttlMs
                 if (ttl != null && ttl > 0L) {
-                    viewModelScope.launch {
+                    gatewayNoticeTimers[key] = viewModelScope.launch {
                         delay(ttl.coerceAtMost(60_000L))
                         dismissGatewayNotice(key)
                     }
@@ -781,6 +843,12 @@ class HermesShellViewModel(
             is GatewayEvent.NotificationClear -> {
                 val clearKey = event.payload.key?.trim()
                 val clearScope = event.payload.scope?.trim()
+                if (clearKey.isNullOrBlank() || clearScope.equals("all", ignoreCase = true)) {
+                    gatewayNoticeTimers.values.forEach { it.cancel() }
+                    gatewayNoticeTimers.clear()
+                } else {
+                    gatewayNoticeTimers.remove(clearKey)?.cancel()
+                }
                 _uiState.update { cur ->
                     val next = if (clearKey.isNullOrBlank() || clearScope.equals("all", ignoreCase = true)) {
                         emptyMap()
@@ -962,8 +1030,40 @@ class HermesShellViewModel(
             store.database.serverDao().observeServers().collect { servers ->
                 val active = servers.firstOrNull { it.isActive } ?: servers.firstOrNull()
                 serversLoaded = true
+                val serverChanged = active?.serverId != lastObservedServerId
+                if (serverChanged) {
+                    lastObservedServerId = active?.serverId
+                    stopGroupRoomPolling()
+                    projectsRefreshJob?.cancel()
+                    hostConfigRefreshJob?.cancel()
+                    accountUsageRefreshJob?.cancel()
+                    filesGitRefreshJob?.cancel()
+                    groupRoomsListRefreshJob?.cancel()
+                    gatewayNoticeTimers.values.forEach { it.cancel() }
+                    gatewayNoticeTimers.clear()
+                    serverQueuedBySession.clear()
+                    failedPendingBySession.clear()
+                    perRoomDrafts.clear()
+                    perRoomAttachments.clear()
+                }
                 _uiState.update { current ->
-                    current.copy(
+                    val base = if (serverChanged) {
+                        current.copy(
+                            activeSessionId = null,
+                            activeSessionCwd = null,
+                            timeline = emptyList(),
+                            artifacts = emptyList(),
+                            terminalStreams = emptyList(),
+                            filesGit = FilesGitUiState(),
+                            controlPlane = ControlPlaneUiState(),
+                            tier2 = Tier2SessionState(),
+                            groupRooms = GroupRoomsUiState(),
+                            parity = ParityRoadmapUiState(modelPresets = current.parity.modelPresets),
+                        )
+                    } else {
+                        current
+                    }
+                    base.copy(
                         servers = servers,
                         activeServer = active,
                         showPairingScreen = servers.isEmpty() && current.showPairingScreen,
@@ -1148,6 +1248,10 @@ class HermesShellViewModel(
                         mergedEntries[failedEntry.idempotencyKey] = failedEntry
                         statusMap[failedEntry.idempotencyKey] = "failed"
                     }
+                    serverQueuedBySession[key.sessionId]?.values?.forEach { queuedEntry ->
+                        mergedEntries[queuedEntry.idempotencyKey] = queuedEntry
+                        statusMap[queuedEntry.idempotencyKey] = queuedEntry.status
+                    }
                     for (row in pending) {
                         statusMap[row.idempotencyKey] = row.status
                         if (row.actionType == "prompt.submit") {
@@ -1166,13 +1270,14 @@ class HermesShellViewModel(
                                 text = promptText,
                                 status = row.status,
                                 createdAt = row.createdAt,
+                                admissionId = mergedEntries[row.idempotencyKey]?.admissionId,
                             )
                         }
                     }
                     val sortedEntries = mergedEntries.values.sortedBy { it.createdAt }
                     _uiState.update {
                         it.copy(
-                            queuedPromptCount = pending.count { p -> p.status == "queued" },
+                            queuedPromptCount = sortedEntries.count { p -> p.status == "queued" },
                             outboundStatusBySubmissionId = statusMap,
                             pendingSessionMessages = sortedEntries,
                         )
@@ -1196,12 +1301,16 @@ class HermesShellViewModel(
     fun onAppBackgrounded() {
         smartReplyPollJob?.cancel()
         smartReplyPollJob = null
+        stopGroupRoomPolling()
         draftStore?.flush()
     }
 
     fun onAppForegrounded() {
         onBackgroundLiveTurnUpdate?.invoke(false, "", "", null, _uiState.value.activeSessionId, _uiState.value.activeProfileName)
         val st = _uiState.value
+        if (st.activeWorkspaceDestination == WorkspaceDestination.GROUP_ROOM && !st.groupRooms.activeRoomId.isNullOrBlank()) {
+            startGroupRoomPolling(st.groupRooms.activeRoomId)
+        }
         if (st.activeServer == null) return
         when (st.connectionState) {
             is ConnectionState.Disconnected,
@@ -1665,17 +1774,31 @@ class HermesShellViewModel(
         }
     }
 
+    private fun effectiveRepoPath(explicitPath: String? = null): String {
+        val state = _uiState.value
+        val selectedProjectPath = state.parity.projects.selectedProjectId?.let { pid ->
+            state.parity.projects.projects.firstOrNull { it.id == pid }?.path
+        }
+        return explicitPath?.trim()?.takeIf { it.isNotBlank() }
+            ?: state.activeSessionCwd?.trim()?.takeIf { it.isNotBlank() }
+            ?: selectedProjectPath?.trim()?.takeIf { it.isNotBlank() }
+            ?: state.filesGit.currentPath.trim().takeIf { it.isNotBlank() }
+            ?: "."
+    }
+
     fun refreshFilesAndGit(path: String? = null) {
         val conn = _uiState.value.connectionState as? ConnectionState.Connected ?: return
         val profile = _uiState.value.activeProfileName
         val targetPath = path ?: _uiState.value.filesGit.currentPath
-        viewModelScope.launch {
+        val repoPath = effectiveRepoPath(path)
+        filesGitRefreshJob?.cancel()
+        filesGitRefreshJob = viewModelScope.launch {
             val allowLan = store.database.serverDao().getEndpoints(conn.serverId).any { it.allowInsecureLan }
             val filesResp = runCatching {
                 restClient.listWorkspaceFiles(conn.serverId, conn.endpoint, targetPath, profile, allowLan)
             }.getOrNull()
             val gitResp = runCatching {
-                restClient.getGitStatus(conn.serverId, conn.endpoint, null, profile, allowLan)
+                restClient.getGitStatus(conn.serverId, conn.endpoint, repoPath, profile, allowLan)
             }.getOrNull()
             _uiState.update { current ->
                 current.copy(
@@ -1714,10 +1837,11 @@ class HermesShellViewModel(
     fun openGitFileDiff(path: String) {
         val conn = _uiState.value.connectionState as? ConnectionState.Connected ?: return
         val profile = _uiState.value.activeProfileName
+        val repoPath = effectiveRepoPath()
         viewModelScope.launch {
             val allowLan = store.database.serverDao().getEndpoints(conn.serverId).any { it.allowInsecureLan }
             runCatching {
-                restClient.getGitFileDiff(conn.serverId, conn.endpoint, path, null, profile, allowLan)
+                restClient.getGitFileDiff(conn.serverId, conn.endpoint, path, repoPath, profile, allowLan)
             }.onSuccess { diffResp ->
                 _uiState.update { current ->
                     current.copy(
@@ -2311,6 +2435,7 @@ class HermesShellViewModel(
                     text = finalText,
                     submissionId = submissionId,
                     queued = if (queued) true else null,
+                    clarifyBatch = true,
                     attachments = uploadedAttachments.takeIf { it.isNotEmpty() },
                     modelOverride = modelOverride,
                 )
@@ -2372,8 +2497,34 @@ class HermesShellViewModel(
                         val wireSid = resolveRuntimeSessionId(sessionId)
                         runCatching {
                             gatewayClient.submitPrompt(params.copy(sessionId = wireSid))
-                        }.onSuccess {
+                        }.onSuccess { submitResult ->
                             store.ackOutboundAction(submissionId)
+                            if (submitResult is com.hermes.android.protocol.model.PromptSubmitResult.AdmissionStatus &&
+                                submitResult.status == com.hermes.android.protocol.model.AdmissionState.QUEUED &&
+                                submitResult.admissionId.isNotBlank()
+                            ) {
+                                val queuedEntry = PendingMessageEntry(
+                                    idempotencyKey = submissionId,
+                                    sessionId = sessionId,
+                                    profileName = profileName,
+                                    text = finalText,
+                                    status = "queued",
+                                    createdAt = nowMs,
+                                    admissionId = submitResult.admissionId,
+                                )
+                                serverQueuedBySession
+                                    .computeIfAbsent(sessionId) { ConcurrentHashMap() }[submissionId] = queuedEntry
+                                if (_uiState.value.activeSessionId == sessionId) {
+                                    _uiState.update { cur ->
+                                        val nextPending = (cur.pendingSessionMessages.filterNot { it.idempotencyKey == submissionId } + queuedEntry)
+                                            .sortedBy { it.createdAt }
+                                        cur.copy(
+                                            queuedPromptCount = nextPending.count { it.status == "queued" },
+                                            pendingSessionMessages = nextPending,
+                                        )
+                                    }
+                                }
+                            }
                         }.onFailure { err ->
                             logSendFailure("send.submit(wire=$wireSid)", profileName, sessionId, err)
                             if (isPermissionDeniedError(err)) {
@@ -2585,16 +2736,25 @@ class HermesShellViewModel(
         _uiState.update {
             it.copy(
                 activeSessionId = null,
+                activeSessionCwd = null,
                 timeline = emptyList(),
                 isGenerating = false,
                 goneSessionRescue = null,
                 pendingSessionMessages = emptyList(),
                 outboundStatusBySubmissionId = emptyMap(),
                 activeWorkspaceDestination = null,
+                modelOverrideActive = false,
                 reasoningEffort = null,
                 reasoningEffortWire = null,
                 composerDraft = carryDraft ?: "",
                 attachments = emptyList(),
+                artifacts = emptyList(),
+                terminalStreams = emptyList(),
+                tier2 = it.tier2.copy(
+                    sessionControl = null,
+                    backgroundTasks = emptyList(),
+                    rollback = RollbackUiState(),
+                ),
                 contextUsedTokens = 0L,
                 sessionUsage = SessionUsageSnapshot(
                     sessionId = null,
@@ -3330,12 +3490,21 @@ class HermesShellViewModel(
             val restoredUsage = restoredUsageFor(sessionId, cur)
             cur.copy(
                 activeSessionId = sessionId,
+                activeSessionCwd = if (sameSession) cur.activeSessionCwd else null,
                 activeWorkspaceDestination = null,
                 goneSessionRescue = null,
                 isHistoryLoading = shouldShowSkeleton,
                 unreadDividerItemId = null,
+                modelOverrideActive = if (sameSession) cur.modelOverrideActive else false,
                 composerDraft = restoredDraft,
                 attachments = restoredAttachments,
+                artifacts = if (sameSession) cur.artifacts else emptyList(),
+                terminalStreams = if (sameSession) cur.terminalStreams else emptyList(),
+                tier2 = if (sameSession) cur.tier2 else cur.tier2.copy(
+                    sessionControl = null,
+                    backgroundTasks = emptyList(),
+                    rollback = RollbackUiState(),
+                ),
                 outboundStatusBySubmissionId = emptyMap(),
                 contextUsedTokens = restoredUsage.contextUsedTokens,
                 contextMaxTokens = restoredUsage.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
@@ -3425,6 +3594,7 @@ class HermesShellViewModel(
                 cur.copy(
                     activeProfileName = profile.name,
                     activeSessionId = resolvedBotId,
+                    activeSessionCwd = null,
                     timeline = if (resolvedBotId == null) emptyList() else cur.timeline,
                     outboundStatusBySubmissionId = emptyMap(),
                     pendingSessionMessages = emptyList(),
@@ -3438,6 +3608,23 @@ class HermesShellViewModel(
                     goneSessionRescue = null,
                     composerDraft = restoredDraft,
                     attachments = restoredAttachments,
+                    artifacts = emptyList(),
+                    terminalStreams = emptyList(),
+                    filesGit = FilesGitUiState(),
+                    controlPlane = ControlPlaneUiState(),
+                    tier2 = cur.tier2.copy(
+                        sessionControl = null,
+                        backgroundTasks = emptyList(),
+                        rollback = RollbackUiState(),
+                    ),
+                    parity = cur.parity.copy(
+                        projects = ProjectsUiState(),
+                        hostConfig = HostConfigUiState(),
+                        gitBranches = emptyList(),
+                        activeGitBranch = "",
+                        gitActionMessage = null,
+                        accountUsage = null,
+                    ),
                     contextUsedTokens = restoredUsage.contextUsedTokens,
                     contextMaxTokens = restoredUsage.contextMaxTokens.takeIf { it > 0L } ?: cur.contextMaxTokens,
                     sessionUsage = restoredUsage,
@@ -3551,15 +3738,38 @@ class HermesShellViewModel(
                     .add(sessionId)
             }
             sessionProfileIndex[sessionId] = profileName
+            if (snapshot.lastSequence > 0L) {
+                gatewayClient.seedReplayCursor(
+                    sessionId = snapshot.sessionId,
+                    replayEpoch = snapshot.replayEpoch,
+                    lastSeq = snapshot.lastSequence,
+                    profile = profileName,
+                )
+            }
 
             snapshot.info?.let { info ->
                 val model = (info["model"] as? JsonPrimitive)?.contentOrNull
-                if (!model.isNullOrBlank() && _uiState.value.activeSessionId == sessionId) {
+                val cwd = (info["cwd"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (_uiState.value.activeSessionId == sessionId && (!model.isNullOrBlank() || cwd != null)) {
                     _uiState.update { cur ->
-                        cur.copy(activeModelLabel = model)
+                        cur.copy(
+                            activeModelLabel = model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
+                            activeSessionCwd = cwd ?: cur.activeSessionCwd,
+                        )
                     }
                 }
                 applyUsageObject(info, targetSessionId = sessionId)
+            }
+
+            if (_uiState.value.parity.fastModeEnabled && _uiState.value.activeSessionId == sessionId) {
+                runCatching {
+                    gatewayClient.setSessionConfig(
+                        sessionId = snapshot.sessionId,
+                        key = "service_tier",
+                        value = JsonPrimitive("fast"),
+                        profile = profileName,
+                    )
+                }
             }
 
             if (restIngestedCount == 0) {
@@ -3790,6 +4000,8 @@ class HermesShellViewModel(
                         detail = "Gemini Live check returned HTTP ${e.statusCode}.",
                     )
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 GeminiLiveValidationState(
                     status = GeminiLiveValidationStatus.ERROR,
@@ -4261,6 +4473,8 @@ class HermesShellViewModel(
     }
 
     fun selectModelForChat(model: String, provider: String?) {
+        val prevFastMode = _uiState.value.parity.fastModeEnabled
+        val nextFastMode = _uiState.value.parity.modelPresets[model]?.fastMode ?: prevFastMode
         _uiState.update { cur ->
             val savedPreset = cur.parity.modelPresets[model]
             val restoredWire = savedPreset?.reasoningEffortWire ?: cur.reasoningEffortWire
@@ -4276,9 +4490,12 @@ class HermesShellViewModel(
                 reasoningEffort = restoredLabel,
                 reasoningEffortWire = restoredWire,
                 parity = cur.parity.copy(
-                    fastModeEnabled = savedPreset?.fastMode ?: cur.parity.fastModeEnabled,
+                    fastModeEnabled = nextFastMode,
                 ),
             )
+        }
+        if (nextFastMode != prevFastMode) {
+            syncFastModeToActiveSession(nextFastMode)
         }
     }
 
@@ -4304,13 +4521,18 @@ class HermesShellViewModel(
     }
 
     fun toggleStarModel(modelId: String) {
+        var updatedStars: Set<String> = emptySet()
         _uiState.update { cur ->
             val next = if (modelId in cur.starredModels) {
                 cur.starredModels - modelId
             } else {
                 cur.starredModels + modelId
             }
+            updatedStars = next
             cur.copy(starredModels = next)
+        }
+        viewModelScope.launch {
+            runCatching { settingsRepository.setStarredModels(updatedStars) }
         }
     }
 
@@ -4541,13 +4763,22 @@ class HermesShellViewModel(
                 }
 
                 if (!delivered && pending != null && pending.executionGeneration != null) {
+                    val structuredAnswer: kotlinx.serialization.json.JsonElement = when {
+                        cancelled -> JsonPrimitive("")
+                        !answersByQid.isNullOrEmpty() -> kotlinx.serialization.json.buildJsonObject {
+                            answersByQid.forEach { (qid, ans) ->
+                                put(qid, ans?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                            }
+                        }
+                        else -> JsonPrimitive(answerText)
+                    }
                     delivered = try {
                         gatewayClient.respondClarify(
                             com.hermes.android.protocol.model.ClarifyRespondParams(
                                 sessionId = resolveRuntimeSessionId(pending.sessionId),
                                 executionGeneration = pending.executionGeneration!!,
                                 promptId = requestId,
-                                answer = JsonPrimitive(if (cancelled) "" else answerText),
+                                answer = structuredAnswer,
                                 profile = pending.profileName.takeIf { it.isNotBlank() && it != "default" },
                             )
                         )
@@ -4581,6 +4812,23 @@ class HermesShellViewModel(
 
     fun cancelLaneAClarify(requestId: String) {
         respondToLaneAClarify(requestId = requestId, answerText = "", cancelled = true)
+    }
+
+    fun lockLaneAClarifyAnswer(requestId: String, questionId: String, answer: String?) {
+        if (_uiState.value.connectionState !is ConnectionState.Connected) return
+        val profile = _uiState.value.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.lockClarifyAnswer(
+                    com.hermes.android.protocol.model.ClarifyLockParams(
+                        requestId = requestId,
+                        questionId = questionId,
+                        answer = answer?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull,
+                        profile = profile.takeIf { it.isNotBlank() && it != "default" },
+                    )
+                )
+            }
+        }
     }
 
     fun submitLaneBSecret(requestId: String, secretChars: CharArray) {
@@ -6578,7 +6826,31 @@ class HermesShellViewModel(
 
     private suspend fun refreshProfilesAndFlushOutbox(serverId: String) {
         runCatching { gatewayClient.listProfiles(includeSessions = true) }
-            .onSuccess { list -> coordinator.ingestProfilesList(serverId, list) }
+            .onSuccess { list ->
+                coordinator.ingestProfilesList(serverId, list)
+                // Warm bot avatar cache in the background for profiles reporting a custom avatar.
+                val missingAvatars = list.profiles
+                    .filter { it.hasAvatar && it.name !in _uiState.value.parity.botAvatarCache }
+                    .take(12)
+                if (missingAvatars.isNotEmpty()) {
+                    viewModelScope.launch {
+                        for (row in missingAvatars) {
+                            val asset = runCatching {
+                                gatewayClient.getProfileAsset(name = row.name, asset = "avatar", profile = row.name)
+                            }.getOrNull()?.data?.takeIf { it.isNotBlank() }
+                            if (asset != null) {
+                                _uiState.update { cur ->
+                                    cur.copy(
+                                        parity = cur.parity.copy(
+                                            botAvatarCache = cur.parity.botAvatarCache + (row.name to asset)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
         outboxMutex.withLock {
             val queued = store.database.outboundActionDao().listPendingForServer(serverId)
@@ -7305,6 +7577,7 @@ class HermesShellViewModel(
             val endpoints = store.database.serverDao().getEndpoints(server.serverId)
             storeRef.registerServerOrigins(server.serverId, endpoints.map { it.url })
             storeRef.saveCloudflareAccess(server.serverId, clientId, clientSecret)
+            restClient.evictPools()
             val summary = storeRef.summaryFor(server.serverId)
             _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
             showTransientChatBanner("Saved Cloudflare Access headers for ${server.serverName}")
@@ -7326,6 +7599,7 @@ class HermesShellViewModel(
             val endpoints = store.database.serverDao().getEndpoints(server.serverId)
             storeRef.registerServerOrigins(server.serverId, endpoints.map { it.url })
             storeRef.saveClientCertificate(server.serverId, pkcs12Bytes, passphrase, label)
+            restClient.evictPools()
             val summary = storeRef.summaryFor(server.serverId)
             _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
             showTransientChatBanner("Imported mTLS certificate ($label)")
@@ -7338,6 +7612,7 @@ class HermesShellViewModel(
         val storeRef = serverTransportAuthStore ?: return
         viewModelScope.launch {
             storeRef.clearForServer(server.serverId)
+            restClient.evictPools()
             val summary = storeRef.summaryFor(server.serverId)
             _uiState.update { cur -> cur.copy(tier2 = cur.tier2.copy(transportAuthSummary = summary)) }
             showTransientChatBanner("Cleared mTLS & Cloudflare Access credentials")
@@ -7390,11 +7665,33 @@ class HermesShellViewModel(
         applyBackupSettingsSnapshot(payload.settings)
         for (srv in payload.servers) {
             val existing = store.database.serverDao().listServers().firstOrNull { it.serverId == srv.serverId }
+            val existingEndpoints = if (existing != null) {
+                store.database.serverDao().getEndpoints(srv.serverId)
+            } else emptyList()
+            val sanitizedEndpoints = srv.endpoints.filter { ep ->
+                val parsed = ep.url.trim().toHttpUrlOrNull()
+                parsed != null && (parsed.scheme.equals("https", ignoreCase = true) || parsed.scheme.equals("http", ignoreCase = true))
+            }
+            val endpointsChanged = existing != null && sanitizedEndpoints.isNotEmpty() && (
+                existingEndpoints.map { Triple(it.url.trim().trimEnd('/'), it.kind, it.spkiSha256) } !=
+                    sanitizedEndpoints.map { Triple(it.url.trim().trimEnd('/'), it.kind.raw, it.spkiSha256) }
+                )
+            if (endpointsChanged) {
+                // Never redirect an existing device bearer token to changed backup endpoints/SPKI pins.
+                credentialStore.deleteCredential(srv.serverId)
+                if (_uiState.value.activeServer?.serverId == srv.serverId) {
+                    gatewayClient.disconnect()
+                }
+            }
             store.database.serverDao().upsertServer(
                 ServerEntity(
                     serverId = srv.serverId,
                     serverName = srv.serverName,
-                    deviceId = existing?.deviceId ?: "restored-${UUID.randomUUID().toString().take(8)}",
+                    deviceId = if (endpointsChanged) {
+                        "restored-${UUID.randomUUID().toString().take(8)}"
+                    } else {
+                        existing?.deviceId ?: "restored-${UUID.randomUUID().toString().take(8)}"
+                    },
                     defaultProfile = srv.defaultProfile,
                     profileScope = srv.profileScope,
                     cachedSkinJson = existing?.cachedSkinJson,
@@ -7402,13 +7699,13 @@ class HermesShellViewModel(
                     lastConnectedAt = existing?.lastConnectedAt ?: 0L,
                 )
             )
-            if (srv.endpoints.isNotEmpty()) {
+            if (sanitizedEndpoints.isNotEmpty()) {
                 store.database.serverDao().deleteAllEndpointsForServer(srv.serverId)
                 store.database.serverDao().upsertEndpoints(
-                    srv.endpoints.mapIndexed { idx, ep ->
+                    sanitizedEndpoints.mapIndexed { idx, ep ->
                         com.hermes.android.database.entity.ServerEndpointEntity(
                             serverId = srv.serverId,
-                            url = ep.url,
+                            url = ep.url.trim().trimEnd('/'),
                             kind = ep.kind.raw,
                             spkiSha256 = ep.spkiSha256,
                             allowInsecureLan = ep.url.startsWith("http://", ignoreCase = true),
@@ -7457,6 +7754,8 @@ class HermesShellViewModel(
         runCatching { com.hermes.android.ui.theme.UiDesignStyle.valueOf(s.uiDesignStyle) }
             .getOrNull()?.let { settingsRepository.setUiDesignStyle(it) }
         settingsRepository.setHapticsEnabled(s.hapticsEnabled)
+        settingsRepository.setModelPresets(s.modelPresets)
+        settingsRepository.setStarredModels(s.starredModels)
     }
 
     // ── Hosted Multi-Bot Group Rooms (`groups.*`) ───────────────────────────────────────────
@@ -7465,7 +7764,8 @@ class HermesShellViewModel(
         val state = _uiState.value
         if (state.connectionState !is ConnectionState.Connected) return
         val profile = state.activeProfileName
-        viewModelScope.launch {
+        groupRoomsListRefreshJob?.cancel()
+        groupRoomsListRefreshJob = viewModelScope.launch {
             _uiState.update { it.copy(groupRooms = it.groupRooms.copy(isLoadingRooms = true, roomsError = null)) }
             val capResult = runCatching { gatewayClient.getGroupCapabilities(profile = profile) }
             capResult.onFailure { err ->
@@ -7651,6 +7951,8 @@ class HermesShellViewModel(
                     activeRoomError = null,
                     composerDraft = restoredDraft,
                     attachments = restoredAttachments,
+                    downloadedAttachments = if (switchingRoom) emptyMap() else cur.groupRooms.downloadedAttachments,
+                    downloadingAttachmentIds = if (switchingRoom) emptySet() else cur.groupRooms.downloadingAttachmentIds,
                     pendingSendIntent = if (switchingRoom) null else cur.groupRooms.pendingSendIntent,
                     sendError = null,
                 )
@@ -7683,9 +7985,9 @@ class HermesShellViewModel(
         groupRoomPollJob = null
     }
 
-    suspend fun syncActiveGroupRoom(roomId: String) {
+    suspend fun syncActiveGroupRoom(roomId: String) = groupRoomSyncMutex.withLock {
         val state = _uiState.value
-        if (state.connectionState !is ConnectionState.Connected) return
+        if (state.connectionState !is ConnectionState.Connected) return@withLock
         val profile = state.activeProfileName
         val stateRes = runCatching {
             gatewayClient.getGroupRoomState(roomId = roomId, profile = profile)
@@ -7699,10 +8001,10 @@ class HermesShellViewModel(
                     )
                 )
             }
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return@withLock
 
         val curGroupState = _uiState.value.groupRooms
-        if (curGroupState.activeRoomId != roomId) return
+        if (curGroupState.activeRoomId != roomId) return@withLock
 
         val newEpoch = stateRes.room.authorityEpoch
         val epochChanged = curGroupState.activeRoomAuthorityEpoch != null &&
@@ -7733,13 +8035,14 @@ class HermesShellViewModel(
             pages += 1
         }
         accumulated.sortBy { it.seq }
+        val boundedEvents = if (accumulated.size > 500) accumulated.takeLast(500) else accumulated
 
         _uiState.update { cur ->
             if (cur.groupRooms.activeRoomId != roomId) cur
             else cur.copy(
                 groupRooms = cur.groupRooms.copy(
                     activeRoomState = stateRes,
-                    activeRoomEvents = accumulated,
+                    activeRoomEvents = boundedEvents,
                     activeRoomAuthorityEpoch = newEpoch,
                     latestSeq = sinceSeq,
                     isLoadingActiveRoom = false,
@@ -7762,10 +8065,14 @@ class HermesShellViewModel(
 
     fun removeGroupAttachment(chipId: String) {
         val roomId = _uiState.value.groupRooms.activeRoomId ?: return
+        val removedChip = _uiState.value.groupRooms.attachments.firstOrNull { it.id == chipId }
         _uiState.update { cur ->
             val updated = cur.groupRooms.attachments.filterNot { it.id == chipId }
             perRoomAttachments[roomId] = updated
             cur.copy(groupRooms = cur.groupRooms.copy(attachments = updated))
+        }
+        removedChip?.localPath?.let { path ->
+            viewModelScope.launch(Dispatchers.IO) { runCatching { File(path).delete() } }
         }
     }
 
@@ -7780,7 +8087,10 @@ class HermesShellViewModel(
             return
         }
         val eventId = "evt-${UUID.randomUUID()}"
-        val threadId = eventId
+        val activeThreadId = cur.groupRooms.activeRoomEvents
+            .lastOrNull { ev -> (ev.payload["thread_id"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true }
+            ?.let { ev -> (ev.payload["thread_id"] as? JsonPrimitive)?.contentOrNull }
+        val threadId = activeThreadId ?: eventId
         val profile = cur.activeProfileName
         viewModelScope.launch {
             _uiState.update {
@@ -8114,7 +8424,12 @@ class HermesShellViewModel(
             }.onSuccess {
                 stopGroupRoomPolling()
                 perRoomDrafts.remove(roomId)
-                perRoomAttachments.remove(roomId)
+                val removedFiles = perRoomAttachments.remove(roomId).orEmpty() + _uiState.value.groupRooms.attachments
+                if (removedFiles.isNotEmpty()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        removedFiles.forEach { chip -> chip.localPath?.let { runCatching { File(it).delete() } } }
+                    }
+                }
                 _uiState.update { cur ->
                     cur.copy(
                         groupRooms = cur.groupRooms.copy(
@@ -8123,6 +8438,9 @@ class HermesShellViewModel(
                             activeRoomId = null,
                             activeRoomState = null,
                             activeRoomEvents = emptyList(),
+                            downloadedAttachments = emptyMap(),
+                            downloadingAttachmentIds = emptySet(),
+                            attachments = emptyList(),
                             rooms = cur.groupRooms.rooms.filterNot { it.roomId == roomId },
                         )
                     )
@@ -8162,9 +8480,15 @@ class HermesShellViewModel(
                 )
             }.onSuccess { downloaded ->
                 _uiState.update { cur ->
+                    val nextCache = LinkedHashMap(cur.groupRooms.downloadedAttachments)
+                    nextCache[key] = downloaded
+                    while (nextCache.size > 3) {
+                        val oldest = nextCache.keys.firstOrNull() ?: break
+                        nextCache.remove(oldest)
+                    }
                     cur.copy(
                         groupRooms = cur.groupRooms.copy(
-                            downloadedAttachments = cur.groupRooms.downloadedAttachments + (key to downloaded),
+                            downloadedAttachments = nextCache,
                             downloadingAttachmentIds = cur.groupRooms.downloadingAttachmentIds - key,
                         )
                     )
@@ -8405,11 +8729,25 @@ class HermesShellViewModel(
     fun deleteBotProfile(profileName: String) {
         val target = profileName.trim()
         if (target.isBlank() || target.equals("default", ignoreCase = true)) return
+        val locked = _uiState.value.lockedProfileName
+        if (!locked.isNullOrBlank() && locked.equals(target, ignoreCase = true)) {
+            _uiState.update { cur ->
+                cur.copy(
+                    parity = cur.parity.copy(
+                        botEditor = cur.parity.botEditor.copy(
+                            error = "Profile '$target' is locked. Unlock it in Settings → Security & Lock before deleting."
+                        )
+                    )
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
             runCatching {
                 restClient.deleteProfile(ctx.serverId, ctx.endpoint, target, ctx.allowInsecureLan)
             }.onSuccess {
+                runCatching { store.database.profileDao().deleteProfile(ctx.serverId, target) }
                 _uiState.update { cur ->
                     cur.copy(
                         parity = cur.parity.copy(
@@ -8420,7 +8758,13 @@ class HermesShellViewModel(
                 }
                 runCatching { refreshProfilesAndFlushOutbox(ctx.serverId) }
                 if (_uiState.value.activeProfileName == target) {
-                    _uiState.value.profiles.firstOrNull { it.name != target }?.let(::selectProfileOnHome)
+                    val fallback = _uiState.value.profiles.firstOrNull { it.name != target && it.isDefault }
+                        ?: _uiState.value.profiles.firstOrNull { it.name != target }
+                    if (fallback != null) {
+                        openCanonicalBotChatInternal(fallback)
+                    } else {
+                        createNewChat()
+                    }
                 }
                 showTransientChatBanner("Deleted bot '$target'")
             }.onFailure { err ->
@@ -8436,8 +8780,72 @@ class HermesShellViewModel(
     }
 
     fun startFreshBotChat(profile: ProfileEntity) {
-        selectProfileOnHome(profile)
-        createNewChat()
+        val locked = _uiState.value.lockedProfileName
+        if (!locked.isNullOrBlank() && !locked.equals(profile.name, ignoreCase = true)) {
+            showTransientChatBanner("Profile locked to $locked. Unlock in Settings → Security & Lock.")
+            return
+        }
+        profileSwitchJob?.cancel()
+        val prevState = _uiState.value
+        val prevServerId = prevState.activeServer?.serverId ?: profile.serverId
+        saveSessionUsageSnapshot(prevState)
+        savePersistedDraft(prevServerId, prevState.activeProfileName, prevState.activeSessionId, prevState.composerDraft)
+        saveSessionAttachments(prevState.activeSessionId, prevState.attachments)
+        inEphemeralNewChat = true
+        pendingHydratingSessionId = null
+        timelineJob?.cancel()
+        timelineJob = null
+        outboundObserverJob?.cancel()
+        outboundObserverJob = null
+        clearSmartReplySuggestion()
+        _uiState.update { cur ->
+            cur.copy(
+                activeProfileName = profile.name,
+                activeSessionId = null,
+                activeSessionCwd = null,
+                timeline = emptyList(),
+                isGenerating = false,
+                goneSessionRescue = null,
+                pendingSessionMessages = emptyList(),
+                outboundStatusBySubmissionId = emptyMap(),
+                activeWorkspaceDestination = null,
+                activeModelLabel = profile.model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
+                activeProviderName = profile.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderName,
+                modelOverrideActive = false,
+                reasoningEffort = null,
+                reasoningEffortWire = null,
+                defaultReasoningEffort = null,
+                composerDraft = "",
+                attachments = emptyList(),
+                artifacts = emptyList(),
+                terminalStreams = emptyList(),
+                filesGit = FilesGitUiState(),
+                controlPlane = ControlPlaneUiState(),
+                tier2 = cur.tier2.copy(
+                    sessionControl = null,
+                    backgroundTasks = emptyList(),
+                    rollback = RollbackUiState(),
+                ),
+                parity = cur.parity.copy(
+                    projects = ProjectsUiState(),
+                    hostConfig = HostConfigUiState(),
+                    gitBranches = emptyList(),
+                    activeGitBranch = "",
+                    gitActionMessage = null,
+                    accountUsage = null,
+                ),
+                contextUsedTokens = 0L,
+                sessionUsage = SessionUsageSnapshot(
+                    sessionId = null,
+                    model = profile.model?.takeIf { it.isNotBlank() } ?: cur.activeModelLabel,
+                    provider = profile.provider?.takeIf { it.isNotBlank() } ?: cur.activeProviderName,
+                    contextMaxTokens = cur.contextMaxTokens,
+                ),
+            )
+        }
+        attachSessionObservers(profile.serverId, profile.name)
+        refreshRecentSessionsForActiveProfile()
+        refreshActiveModelInfo()
         showTransientChatBanner("Started fresh Bot Chat on ${profile.displayName.ifBlank { profile.name }}")
     }
 
@@ -8446,7 +8854,8 @@ class HermesShellViewModel(
     fun refreshProjects() {
         if (_uiState.value.connectionState !is ConnectionState.Connected) return
         val profile = _uiState.value.activeProfileName
-        viewModelScope.launch {
+        projectsRefreshJob?.cancel()
+        projectsRefreshJob = viewModelScope.launch {
             _uiState.update { cur ->
                 cur.copy(parity = cur.parity.copy(projects = cur.parity.projects.copy(isLoading = true, error = null)))
             }
@@ -8610,15 +9019,38 @@ class HermesShellViewModel(
         val cleanCwd = cwd.trim().ifBlank { return }
         val profile = _uiState.value.activeProfileName
         viewModelScope.launch {
-            runCatching {
-                gatewayClient.moveSessionWorkspace(
-                    sessionKey = resolveRuntimeSessionId(sessionId),
-                    cwd = cleanCwd,
-                    profile = profile,
-                )
-            }.onSuccess { res ->
+            val runtimeSid = resolveRuntimeSessionId(sessionId)
+            val result = runCatching {
+                try {
+                    gatewayClient.mutateSession(
+                        com.hermes.android.protocol.model.SessionMutateParams(
+                            sessionId = runtimeSid,
+                            requestId = "ws-${UUID.randomUUID()}",
+                            operation = "workspace",
+                            payload = kotlinx.serialization.json.buildJsonObject {
+                                put("cwd", JsonPrimitive(cleanCwd))
+                            },
+                            profile = profile,
+                        )
+                    )
+                    cleanCwd
+                } catch (e: JsonRpcGatewayException) {
+                    if (e.code != -32601) throw e
+                    // Legacy fallback expects durable session_key (NOT runtime WS id).
+                    val res = gatewayClient.moveSessionWorkspace(
+                        sessionKey = sessionId,
+                        cwd = cleanCwd,
+                        profile = profile,
+                    )
+                    res.cwd.ifBlank { cleanCwd }
+                }
+            }
+            result.onSuccess { resolvedCwd ->
+                if (_uiState.value.activeSessionId == sessionId) {
+                    _uiState.update { it.copy(activeSessionCwd = resolvedCwd) }
+                }
                 refreshProjects()
-                showTransientChatBanner("Moved chat to ${res.cwd.ifBlank { cleanCwd }}")
+                showTransientChatBanner("Moved chat to $resolvedCwd")
             }.onFailure { err ->
                 showTransientChatBanner(err.message ?: "Failed to move session workspace")
             }
@@ -8637,6 +9069,7 @@ class HermesShellViewModel(
                     profile = profile,
                 )
             }.onSuccess {
+                _uiState.update { it.copy(activeSessionCwd = cleanCwd) }
                 showTransientChatBanner("Session working dir set to $cleanCwd")
                 refreshFilesAndGit(cleanCwd)
             }.onFailure { err ->
@@ -8651,53 +9084,108 @@ class HermesShellViewModel(
         val trimmed = newText.trim().ifBlank { return }
         val entry = _uiState.value.pendingSessionMessages.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return
         viewModelScope.launch {
-            val newSubmissionId = UUID.randomUUID().toString()
-            runCatching {
-                gatewayClient.replaceQueuedPrompt(
-                    com.hermes.android.protocol.model.PromptReplaceQueuedParams(
-                        sessionId = resolveRuntimeSessionId(entry.sessionId),
-                        profile = entry.profileName,
-                        admissionId = entry.idempotencyKey,
-                        submissionId = newSubmissionId,
-                        text = trimmed,
+            val admissionId = entry.admissionId?.takeIf { it.isNotBlank() }
+            if (admissionId != null && _uiState.value.connectionState is ConnectionState.Connected) {
+                val newSubmissionId = UUID.randomUUID().toString()
+                runCatching {
+                    gatewayClient.replaceQueuedPrompt(
+                        com.hermes.android.protocol.model.PromptReplaceQueuedParams(
+                            sessionId = resolveRuntimeSessionId(entry.sessionId),
+                            profile = entry.profileName,
+                            admissionId = admissionId,
+                            submissionId = newSubmissionId,
+                            text = trimmed,
+                        )
                     )
-                )
-            }.onSuccess {
-                _uiState.update { cur ->
-                    cur.copy(
-                        pendingSessionMessages = cur.pendingSessionMessages.map {
-                            if (it.idempotencyKey == idempotencyKey) it.copy(text = trimmed) else it
-                        }
-                    )
+                }.onSuccess { res ->
+                    val nextAdmissionId = (res as? com.hermes.android.protocol.model.PromptSubmitResult.AdmissionStatus)
+                        ?.admissionId?.takeIf { it.isNotBlank() } ?: admissionId
+                    val updatedEntry = entry.copy(text = trimmed, admissionId = nextAdmissionId)
+                    serverQueuedBySession[entry.sessionId]?.put(idempotencyKey, updatedEntry)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            pendingSessionMessages = cur.pendingSessionMessages.map {
+                                if (it.idempotencyKey == idempotencyKey) updatedEntry else it
+                            }
+                        )
+                    }
+                    showTransientChatBanner("Updated queued prompt")
+                }.onFailure { err ->
+                    showTransientChatBanner(err.message ?: "Could not update queued prompt")
                 }
-                showTransientChatBanner("Updated queued prompt")
-            }.onFailure {
-                // Local pending queue fallback: update text in state and allow resend
-                _uiState.update { cur ->
-                    cur.copy(
-                        pendingSessionMessages = cur.pendingSessionMessages.map {
-                            if (it.idempotencyKey == idempotencyKey) it.copy(text = trimmed) else it
-                        }
-                    )
-                }
-                showTransientChatBanner("Updated pending message locally")
+                return@launch
             }
+
+            // Local/offline outbox edit: persist updated text in OutboundActionDao & local TimelineItemEntity.
+            val existingAction = store.database.outboundActionDao().getAction(idempotencyKey)
+            if (existingAction != null) {
+                val decoded = runCatching {
+                    HermesJson.decodeFromString(PromptSubmitParams.serializer(), existingAction.payloadJson)
+                }.getOrNull()
+                if (decoded != null) {
+                    val sanitizedParams = decoded.copy(text = DatabaseSecretGuard.redactSecrets(trimmed))
+                    val nextPayload = HermesJson.encodeToString(PromptSubmitParams.serializer(), sanitizedParams)
+                    runCatching {
+                        store.database.outboundActionDao().enqueue(
+                            existingAction.copy(payloadJson = nextPayload)
+                        )
+                    }
+                }
+                val serverId = _uiState.value.activeServer?.serverId
+                if (serverId != null) {
+                    val localItem = store.database.timelineDao().getItem(
+                        serverId = serverId,
+                        profileName = entry.profileName,
+                        sessionId = entry.sessionId,
+                        itemId = "user:$idempotencyKey",
+                    )
+                    if (localItem != null) {
+                        runCatching {
+                            store.database.timelineDao().upsertItemRaw(
+                                localItem.copy(
+                                    content = DatabaseSecretGuard.redactSecrets(trimmed),
+                                    updatedAt = System.currentTimeMillis(),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            failedPendingBySession[entry.sessionId]?.get(idempotencyKey)?.let { failed ->
+                failedPendingBySession[entry.sessionId]?.put(idempotencyKey, failed.copy(text = trimmed))
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    pendingSessionMessages = cur.pendingSessionMessages.map {
+                        if (it.idempotencyKey == idempotencyKey) it.copy(text = trimmed) else it
+                    }
+                )
+            }
+            showTransientChatBanner("Updated pending message")
         }
     }
 
     fun steerQueuedPrompt(idempotencyKey: String) {
         val entry = _uiState.value.pendingSessionMessages.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return
+        val admissionId = entry.admissionId?.takeIf { it.isNotBlank() }
+        val connected = _uiState.value.connectionState is ConnectionState.Connected
         viewModelScope.launch {
-            runCatching {
-                gatewayClient.steerQueuedPrompt(
-                    sessionId = resolveRuntimeSessionId(entry.sessionId),
-                    admissionId = entry.idempotencyKey,
-                    profile = entry.profileName,
-                )
-            }.onSuccess {
-                showTransientChatBanner("Steering active turn with queued message")
-            }.onFailure {
+            if (admissionId != null && connected) {
+                runCatching {
+                    gatewayClient.steerQueuedPrompt(
+                        sessionId = resolveRuntimeSessionId(entry.sessionId),
+                        admissionId = admissionId,
+                        profile = entry.profileName,
+                    )
+                }.onSuccess {
+                    showTransientChatBanner("Steering active turn with queued message")
+                }.onFailure { err ->
+                    showTransientChatBanner(err.message ?: "Could not steer queued prompt")
+                }
+            } else if (connected) {
                 retryPendingMessage(idempotencyKey)
+            } else {
+                showTransientChatBanner("Reconnect to steer queued message")
             }
         }
     }
@@ -8706,11 +9194,49 @@ class HermesShellViewModel(
         val trimmed = editedText.trim().ifBlank { return }
         val state = _uiState.value
         val sid = state.activeSessionId ?: return
-        val rowId = item.itemId.toLongOrNull()
+        val rowId = item.serverRowId ?: item.itemId.removePrefix("row:").toLongOrNull()
         viewModelScope.launch {
             if (state.connectionState is ConnectionState.Connected && !LocalSessionIds.isOfflinePlaceholder(sid)) {
                 val submissionId = UUID.randomUUID().toString()
                 val runtimeSid = resolveRuntimeSessionId(sid)
+                val modelOverride = if (state.modelOverrideActive || !state.reasoningEffortWire.isNullOrBlank()) {
+                    CanonicalModelOverride(
+                        model = state.activeModelLabel,
+                        provider = state.activeProviderName,
+                        reasoning = state.reasoningEffortWire,
+                    )
+                } else null
+                var useLegacyTruncate = false
+                if (rowId != null) {
+                    val serverId = state.activeServer?.serverId
+                    val sessionRow = if (serverId != null) {
+                        store.database.sessionDao().getSession(serverId, state.activeProfileName, sid)
+                    } else null
+                    val rewindOutcome = runCatching {
+                        gatewayClient.mutateSession(
+                            com.hermes.android.protocol.model.SessionMutateParams(
+                                sessionId = runtimeSid,
+                                requestId = "rewind-${UUID.randomUUID()}",
+                                operation = "rewind",
+                                expectedRevision = sessionRow?.revision?.takeIf { it > 0 },
+                                expectedGeneration = sessionRow?.executionGeneration?.takeIf { it > 0 },
+                                payload = kotlinx.serialization.json.buildJsonObject {
+                                    put("target_message_id", JsonPrimitive(rowId))
+                                },
+                                profile = state.activeProfileName,
+                            )
+                        )
+                    }
+                    if (rewindOutcome.isFailure) {
+                        val err = rewindOutcome.exceptionOrNull()
+                        if (err is JsonRpcGatewayException && err.code == -32601) {
+                            useLegacyTruncate = true
+                        } else {
+                            showTransientChatBanner(err?.message ?: "Rewind failed")
+                            return@launch
+                        }
+                    }
+                }
                 runCatching {
                     gatewayClient.submitPrompt(
                         PromptSubmitParams(
@@ -8718,22 +9244,30 @@ class HermesShellViewModel(
                             profile = state.activeProfileName,
                             text = trimmed,
                             submissionId = submissionId,
-                            modelOverride = if (state.modelOverrideActive || !state.reasoningEffortWire.isNullOrBlank()) {
-                                CanonicalModelOverride(
-                                    model = state.activeModelLabel,
-                                    provider = state.activeProviderName,
-                                    reasoning = state.reasoningEffortWire,
-                                )
-                            } else null,
-                            truncateBeforeRowId = rowId,
-                            confirmTruncate = if (rowId != null) true else null,
+                            clarifyBatch = true,
+                            modelOverride = modelOverride,
+                            truncateBeforeRowId = if (useLegacyTruncate) rowId else null,
+                            confirmTruncate = if (useLegacyTruncate && rowId != null) true else null,
                         )
                     )
                 }.onSuccess {
                     showTransientChatBanner("Edited message & rewound turn")
                     val serverId = state.activeServer?.serverId
                     if (serverId != null) {
-                        hydrateServerSessionHistoryIfConnected(serverId, state.activeProfileName, sid)
+                        val snap = runCatching {
+                            gatewayClient.resumeSession(sessionId = sid, profile = state.activeProfileName, omitMessages = false)
+                        }.getOrNull()
+                        if (snap != null) {
+                            coordinator.ingestSessionSnapshot(
+                                serverId = serverId,
+                                profileName = state.activeProfileName,
+                                snapshot = snap,
+                                targetSessionId = sid,
+                                allowEmptyReconcile = true,
+                            )
+                        } else {
+                            hydrateServerSessionHistoryIfConnected(serverId, state.activeProfileName, sid)
+                        }
                     }
                 }.onFailure { err ->
                     showTransientChatBanner(err.message ?: "Edit & resend failed")
@@ -8765,8 +9299,9 @@ class HermesShellViewModel(
     fun refreshGitBranches() {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
+            val repoPath = effectiveRepoPath()
             runCatching {
-                restClient.gitListBranches(ctx.serverId, ctx.endpoint, null, ctx.profile, ctx.allowInsecureLan)
+                restClient.gitListBranches(ctx.serverId, ctx.endpoint, repoPath, ctx.profile, ctx.allowInsecureLan)
             }.onSuccess { resp ->
                 _uiState.update { cur ->
                     cur.copy(
@@ -8786,6 +9321,15 @@ class HermesShellViewModel(
             _uiState.update { cur -> cur.copy(parity = cur.parity.copy(gitActionBusy = true, gitActionMessage = null)) }
             runCatching { action(ctx) }
                 .onSuccess { res ->
+                    if (!res.ok || !res.error.isNullOrBlank()) {
+                        val errText = res.error?.takeIf { it.isNotBlank() }
+                            ?: res.message?.takeIf { it.isNotBlank() }
+                            ?: "$label failed"
+                        _uiState.update { cur ->
+                            cur.copy(parity = cur.parity.copy(gitActionBusy = false, gitActionMessage = errText))
+                        }
+                        return@onSuccess
+                    }
                     val msg = res.url?.takeIf { it.isNotBlank() }?.let { "PR created: $it" }
                         ?: res.message?.takeIf { it.isNotBlank() }
                         ?: label
@@ -8809,46 +9353,48 @@ class HermesShellViewModel(
     }
 
     fun gitStageFile(file: String) = runGitWriteAction("Staged $file") { ctx ->
-        restClient.gitStageFile(ctx.serverId, ctx.endpoint, file, null, ctx.allowInsecureLan)
+        restClient.gitStageFile(ctx.serverId, ctx.endpoint, file, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
     }
 
     fun gitUnstageFile(file: String) = runGitWriteAction("Unstaged $file") { ctx ->
-        restClient.gitUnstageFile(ctx.serverId, ctx.endpoint, file, null, ctx.allowInsecureLan)
+        restClient.gitUnstageFile(ctx.serverId, ctx.endpoint, file, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
     }
 
     fun gitRevertFile(file: String) = runGitWriteAction("Discarded changes to $file") { ctx ->
-        restClient.gitRevertFile(ctx.serverId, ctx.endpoint, file, null, ctx.allowInsecureLan)
+        restClient.gitRevertFile(ctx.serverId, ctx.endpoint, file, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
     }
 
     fun gitCommit(message: String, push: Boolean) {
         val clean = message.trim().ifBlank { return }
         runGitWriteAction(if (push) "Committed & pushed" else "Committed") { ctx ->
-            restClient.gitCommit(ctx.serverId, ctx.endpoint, clean, push, null, ctx.allowInsecureLan)
+            restClient.gitCommit(ctx.serverId, ctx.endpoint, clean, push, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
         }
     }
 
     fun gitPush() = runGitWriteAction("Pushed to remote") { ctx ->
-        restClient.gitPush(ctx.serverId, ctx.endpoint, null, ctx.allowInsecureLan)
+        restClient.gitPush(ctx.serverId, ctx.endpoint, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
     }
 
     fun gitCreatePr() = runGitWriteAction("Pull request created") { ctx ->
-        restClient.gitCreatePr(ctx.serverId, ctx.endpoint, null, ctx.allowInsecureLan)
+        restClient.gitCreatePr(ctx.serverId, ctx.endpoint, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
     }
 
     fun gitSwitchBranch(branch: String) = runGitWriteAction("Switched to $branch") { ctx ->
-        restClient.gitSwitchBranch(ctx.serverId, ctx.endpoint, branch, null, ctx.allowInsecureLan)
+        restClient.gitSwitchBranch(ctx.serverId, ctx.endpoint, branch, effectiveRepoPath(), ctx.profile, ctx.allowInsecureLan)
     }
 
     fun writeWorkspaceFile(path: String, content: String) {
         viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
+            val liveSessionId = _uiState.value.activeSessionId
+                ?.takeUnless { LocalSessionIds.isOfflinePlaceholder(it) }
             runCatching {
                 restClient.writeWorkspaceTextFile(
                     serverId = ctx.serverId,
                     endpoint = ctx.endpoint,
                     path = path,
                     content = content,
-                    sessionId = _uiState.value.activeSessionId,
+                    sessionId = liveSessionId,
                     profile = ctx.profile,
                     allowInsecureLan = ctx.allowInsecureLan,
                 )
@@ -8928,7 +9474,8 @@ class HermesShellViewModel(
     // ── Priority 7: Host Config Schema, Raw YAML & Env Editor ────────────────────────────────
 
     fun refreshHostConfig() {
-        viewModelScope.launch {
+        hostConfigRefreshJob?.cancel()
+        hostConfigRefreshJob = viewModelScope.launch {
             val ctx = activeEndpointContext() ?: return@launch
             _uiState.update { cur ->
                 cur.copy(
@@ -8937,19 +9484,36 @@ class HermesShellViewModel(
                     )
                 )
             }
-            val schema = runCatching { restClient.getConfigSchema(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
-            val values = runCatching { restClient.getConfig(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
-            val raw = runCatching { restClient.getConfigRaw(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
-            val env = runCatching { restClient.listEnvVars(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) }.getOrNull()
+            val results = kotlinx.coroutines.coroutineScope {
+                val schemaDef = async { runCatching { restClient.getConfigSchema(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) } }
+                val valuesDef = async { runCatching { restClient.getConfig(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) } }
+                val rawDef = async { runCatching { restClient.getConfigRaw(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) } }
+                val envDef = async { runCatching { restClient.listEnvVars(ctx.serverId, ctx.endpoint, ctx.profile, ctx.allowInsecureLan) } }
+                arrayOf(schemaDef.await(), valuesDef.await(), rawDef.await(), envDef.await())
+            }
+            @Suppress("UNCHECKED_CAST")
+            val schemaRes = results[0] as Result<com.hermes.android.protocol.model.ConfigSchemaResponse>
+            @Suppress("UNCHECKED_CAST")
+            val valuesRes = results[1] as Result<JsonObject>
+            @Suppress("UNCHECKED_CAST")
+            val rawRes = results[2] as Result<com.hermes.android.protocol.model.ConfigRawResponse>
+            @Suppress("UNCHECKED_CAST")
+            val envRes = results[3] as Result<List<com.hermes.android.protocol.model.EnvVarRow>>
+            val firstError = listOf(schemaRes, valuesRes, rawRes, envRes)
+                .firstOrNull { it.isFailure }
+                ?.exceptionOrNull()
+                ?.message
+            val allFailed = schemaRes.isFailure && valuesRes.isFailure && rawRes.isFailure && envRes.isFailure
             _uiState.update { cur ->
                 cur.copy(
                     parity = cur.parity.copy(
                         hostConfig = cur.parity.hostConfig.copy(
-                            schema = schema ?: cur.parity.hostConfig.schema,
-                            configValues = values ?: cur.parity.hostConfig.configValues,
-                            rawYaml = raw?.effectiveYaml ?: cur.parity.hostConfig.rawYaml,
-                            envVars = env ?: cur.parity.hostConfig.envVars,
+                            schema = schemaRes.getOrNull() ?: cur.parity.hostConfig.schema,
+                            configValues = valuesRes.getOrNull() ?: cur.parity.hostConfig.configValues,
+                            rawYaml = rawRes.getOrNull()?.effectiveYaml ?: cur.parity.hostConfig.rawYaml,
+                            envVars = envRes.getOrNull() ?: cur.parity.hostConfig.envVars,
                             isLoading = false,
+                            error = if (allFailed) (firstError ?: "Failed to load host configuration") else null,
                         )
                     )
                 )
@@ -9038,12 +9602,31 @@ class HermesShellViewModel(
 
     // ── Priority 8: Fast Mode Toggle, Per-Model Presets & Live Account Usage ─────────────────
 
+    private fun syncFastModeToActiveSession(enabled: Boolean) {
+        val state = _uiState.value
+        if (state.connectionState !is ConnectionState.Connected) return
+        val sid = state.activeSessionId?.takeUnless { LocalSessionIds.isOfflinePlaceholder(it) } ?: return
+        val runtimeSid = resolveRuntimeSessionId(sid)
+        val profile = state.activeProfileName
+        viewModelScope.launch {
+            runCatching {
+                gatewayClient.setSessionConfig(
+                    sessionId = runtimeSid,
+                    key = "service_tier",
+                    value = JsonPrimitive(if (enabled) "fast" else "normal"),
+                    profile = profile,
+                )
+            }
+        }
+    }
+
     fun setFastMode(enabled: Boolean) {
         val currentModel = _uiState.value.activeModelLabel
         val wire = _uiState.value.reasoningEffortWire
         _uiState.update { cur ->
             cur.copy(parity = cur.parity.copy(fastModeEnabled = enabled))
         }
+        syncFastModeToActiveSession(enabled)
         if (currentModel.isNotBlank()) {
             viewModelScope.launch {
                 runCatching {
@@ -9060,7 +9643,8 @@ class HermesShellViewModel(
         val state = _uiState.value
         if (state.connectionState !is ConnectionState.Connected) return
         val sid = state.activeSessionId?.takeIf { !LocalSessionIds.isOfflinePlaceholder(it) } ?: return
-        viewModelScope.launch {
+        accountUsageRefreshJob?.cancel()
+        accountUsageRefreshJob = viewModelScope.launch {
             runCatching {
                 gatewayClient.getSessionAccountUsage(
                     sessionId = resolveRuntimeSessionId(sid),
@@ -9077,6 +9661,7 @@ class HermesShellViewModel(
     // ── Priority 9: Gateway Notice Banners & OIDC PKCE Browser Sign-In ───────────────────────
 
     fun dismissGatewayNotice(key: String) {
+        gatewayNoticeTimers.remove(key)?.cancel()
         _uiState.update { cur ->
             cur.copy(parity = cur.parity.copy(gatewayNotices = cur.parity.gatewayNotices - key))
         }
@@ -9089,12 +9674,22 @@ class HermesShellViewModel(
         launchBrowser: (String) -> Boolean,
     ): PairOutcome {
         val cleanUrl = endpointUrl.trim().trimEnd('/')
+        val parsedUrl = cleanUrl.toHttpUrlOrNull()
+            ?: return PairOutcome.Failure(null, "Invalid server URL.")
+        val host = parsedUrl.host.lowercase()
         val kind = when {
-            cleanUrl.contains(".ts.net", ignoreCase = true) || cleanUrl.contains("100.") -> EndpointKind.TAILSCALE
-            cleanUrl.contains("192.168.") || cleanUrl.contains("10.") || cleanUrl.contains("172.") -> EndpointKind.LAN
+            host.endsWith(".ts.net") || host.startsWith("100.") -> EndpointKind.TAILSCALE
+            host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+                host.endsWith(".local") || host.startsWith("192.168.") || host.startsWith("10.") ||
+                Regex("""^172\.(1[6-9]|2\d|3[01])\.""").containsMatchIn(host) -> EndpointKind.LAN
             else -> EndpointKind.PUBLIC
         }
         val descriptor = EndpointDescriptor(url = cleanUrl, kind = kind)
+        try {
+            com.hermes.android.protocol.security.LanSecurityPolicy.validate(descriptor, allowInsecureLan)
+        } catch (err: com.hermes.android.protocol.security.SecurityPolicyException) {
+            return PairOutcome.Failure(null, err.message ?: "Blocked by transport security policy.")
+        }
         val pkce = com.hermes.android.security.OidcLoopbackAuth.generatePkceSession()
         val callback = try {
             com.hermes.android.security.OidcLoopbackAuth.awaitLoopbackCallback { redirectUri ->
@@ -9108,6 +9703,8 @@ class HermesShellViewModel(
                     throw IllegalStateException("No browser available to open sign-in page")
                 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (err: Throwable) {
             return PairOutcome.Failure(null, err.message ?: "Browser sign-in timed out or was cancelled.")
         }

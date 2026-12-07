@@ -13,6 +13,7 @@ import com.hermes.android.ui.theme.UiDesignStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -83,6 +84,7 @@ class SettingsRepository(
         private val UI_DESIGN_STYLE = stringPreferencesKey("ui_design_style")
         private val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val MODEL_PRESETS_JSON = stringPreferencesKey("model_presets_json")
+        private val STARRED_MODELS_JSON = stringPreferencesKey("starred_models_json")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -152,6 +154,14 @@ class SettingsRepository(
                     )
                 }.getOrNull()
             } ?: emptyMap(),
+            starredModels = prefs[STARRED_MODELS_JSON]?.let { raw ->
+                runCatching {
+                    com.hermes.android.protocol.HermesJson.decodeFromString(
+                        SetSerializer(String.serializer()),
+                        raw,
+                    )
+                }.getOrNull()
+            } ?: emptySet(),
         )
     }
 
@@ -305,6 +315,27 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setModelPresets(presets: Map<String, com.hermes.android.ui.state.ModelPreset>) {
+        dataStore.edit { prefs ->
+            prefs[MODEL_PRESETS_JSON] = com.hermes.android.protocol.HermesJson.encodeToString(
+                MapSerializer(
+                    String.serializer(),
+                    com.hermes.android.ui.state.ModelPreset.serializer(),
+                ),
+                presets,
+            )
+        }
+    }
+
+    suspend fun setStarredModels(models: Set<String>) {
+        dataStore.edit { prefs ->
+            prefs[STARRED_MODELS_JSON] = com.hermes.android.protocol.HermesJson.encodeToString(
+                SetSerializer(String.serializer()),
+                models.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            )
+        }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -342,5 +373,6 @@ class SettingsRepository(
         val uiDesignStyle: UiDesignStyle = UiDesignStyle.AUTO,
         val hapticsEnabled: Boolean = true,
         val modelPresets: Map<String, com.hermes.android.ui.state.ModelPreset> = emptyMap(),
+        val starredModels: Set<String> = emptySet(),
     )
 }

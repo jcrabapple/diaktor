@@ -248,6 +248,10 @@ fun FilesAndGitScreen(
 
         // File content preview overlay
         if (state.previewFilePath != null && state.previewFileContent != null) {
+            androidx.activity.compose.BackHandler(enabled = isEditingPreviewFile) {
+                isEditingPreviewFile = false
+                previewEditDraft = state.previewFileContent
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -256,6 +260,13 @@ fun FilesAndGitScreen(
                     .testTag("file_preview_panel"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (!gitActionMessage.isNullOrBlank()) {
+                    Text(
+                        text = gitActionMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.primary,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -271,13 +282,22 @@ fun FilesAndGitScreen(
                     )
                     if (onWriteFile != null) {
                         if (isEditingPreviewFile) {
+                            TextButton(
+                                onClick = {
+                                    isEditingPreviewFile = false
+                                    previewEditDraft = state.previewFileContent
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("file_preview_cancel_edit_button"),
+                            ) { Text("Cancel") }
                             Button(
                                 onClick = {
                                     onWriteFile(state.previewFilePath, previewEditDraft)
                                     isEditingPreviewFile = false
                                 },
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("file_preview_save_button"),
                             ) { Text("Save") }
                         } else {
@@ -292,10 +312,19 @@ fun FilesAndGitScreen(
                             }
                         }
                     }
-                    IconButton(onClick = { onCopyText(state.previewFileContent) }, modifier = Modifier.size(48.dp)) {
+                    IconButton(
+                        onClick = { onCopyText(if (isEditingPreviewFile) previewEditDraft else state.previewFileContent) },
+                        modifier = Modifier.size(48.dp),
+                    ) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy file content", tint = cs.onSurfaceVariant)
                     }
-                    IconButton(onClick = onDismissDiffOrPreview, modifier = Modifier.size(48.dp)) {
+                    IconButton(
+                        onClick = {
+                            isEditingPreviewFile = false
+                            onDismissDiffOrPreview()
+                        },
+                        modifier = Modifier.size(48.dp),
+                    ) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close preview", tint = cs.onSurface)
                     }
                 }
@@ -303,7 +332,9 @@ fun FilesAndGitScreen(
                     OutlinedTextField(
                         value = previewEditDraft,
                         onValueChange = { previewEditDraft = it },
-                        textStyle = MaterialTheme.typography.bodySmall,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -320,7 +351,9 @@ fun FilesAndGitScreen(
                     ) {
                         Text(
                             text = state.previewFileContent,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            ),
                             color = cs.onSurface,
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())

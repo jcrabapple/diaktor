@@ -585,6 +585,7 @@ class HermesApplication : Application() {
         )
         appScope.launch {
             runCatching { serverTransportAuthStore.hydrateAllFromDisk() }
+            runCatching { restClient.evictPools() }
         }
         // PERF-H4: keep voice/audio/network runtime lazy until voice call starts (`ensureVoiceRuntimeAttached`).
     }

@@ -324,6 +324,7 @@ object SkinToColorScheme {
             onSurface = onSurface,
             onSurfaceVariant = onSurfaceVariant,
             primary = primary,
+            fgMinRatio = fgMinRatio,
         )
 
         val branding = HermesBranding(
@@ -371,28 +372,29 @@ object SkinToColorScheme {
         onSurface: Color,
         onSurfaceVariant: Color,
         primary: Color,
+        fgMinRatio: Float = 4.6f,
     ): HermesExtendedColors {
         val rawOk = pick(merged, "ui_ok", "status_bar_good")
             ?: if (darkTheme) Color(0xFF4CAF50) else Color(0xFF15803D)
-        val ok = clampAgainstAll(rawOk, listOf(surface, surfaceContainerHigh), 4.6f, darkTheme)
+        val ok = clampAgainstAll(rawOk, listOf(surface, surfaceContainerHigh), fgMinRatio, darkTheme)
         val okContainer = mix(surface, ok, if (darkTheme) 0.20f else 0.12f)
-        val onOkContainer = clampAA(onSurface, okContainer, 4.6f, darkTheme)
+        val onOkContainer = clampAA(onSurface, okContainer, fgMinRatio, darkTheme)
 
         val rawWarn = pick(merged, "ui_warn", "status_bar_warn")
             ?: if (darkTheme) Color(0xFFFFA726) else Color(0xFFB45309)
-        val warn = clampAgainstAll(rawWarn, listOf(surface, surfaceContainerHigh), 4.6f, darkTheme)
+        val warn = clampAgainstAll(rawWarn, listOf(surface, surfaceContainerHigh), fgMinRatio, darkTheme)
         val warnContainer = mix(surface, warn, if (darkTheme) 0.22f else 0.14f)
-        val onWarnContainer = clampAA(onSurface, warnContainer, 4.6f, darkTheme)
+        val onWarnContainer = clampAA(onSurface, warnContainer, fgMinRatio, darkTheme)
 
         val rawBad = pick(merged, "status_bar_bad")
             ?: if (darkTheme) Color(0xFFFF8C00) else Color(0xFFC2410C)
-        val bad = clampAgainstAll(rawBad, listOf(surface, surfaceContainerHigh), 4.6f, darkTheme)
+        val bad = clampAgainstAll(rawBad, listOf(surface, surfaceContainerHigh), fgMinRatio, darkTheme)
 
         val rawToolAccent = pick(merged, "ui_tool", "ui_accent") ?: primary
-        val toolAccent = clampAgainstAll(rawToolAccent, listOf(surface, surfaceContainerHigh), 4.6f, darkTheme)
+        val toolAccent = clampAgainstAll(rawToolAccent, listOf(surface, surfaceContainerHigh), fgMinRatio, darkTheme)
 
         val rawThinking = pick(merged, "ui_thinking") ?: onSurfaceVariant
-        val thinkingText = clampAgainstAll(rawThinking, listOf(surface, surfaceContainerHigh), 4.6f, darkTheme)
+        val thinkingText = clampAgainstAll(rawThinking, listOf(surface, surfaceContainerHigh), fgMinRatio, darkTheme)
 
         // State 3 Full-Screen Voice Stage is ALWAYS dark-first (luminance <= 0.08).
         val rawVoiceBg = pick(merged, "voice_status_bg") ?: DARK_INK
@@ -404,13 +406,13 @@ object SkinToColorScheme {
             if (relativeLuminance(candidate) <= 0.08f) candidate else DARK_INK
         }
         val voiceStageSurface = mix(voiceStageBg, Color.White, 0.07f)
-        val voiceStagePrimary = clampAA(primary, voiceStageBg, minRatio = 4.6f, preferLight = true)
+        val voiceStagePrimary = clampAA(primary, voiceStageBg, minRatio = fgMinRatio, preferLight = true)
 
         val diffAddedBg = if (darkTheme) Color(0xFF132B1D) else Color(0xFFE6FFEC)
         val diffAddedFg = clampAA(
             if (darkTheme) Color(0xFF7EE787) else Color(0xFF116329),
             diffAddedBg,
-            4.6f,
+            fgMinRatio,
             darkTheme,
         )
         val diffAddedWordBg = if (darkTheme) Color(0xFF1F4B30) else Color(0xFFABF2BC)
@@ -419,7 +421,7 @@ object SkinToColorScheme {
         val diffRemovedFg = clampAA(
             if (darkTheme) Color(0xFFFFA198) else Color(0xFFCF222E),
             diffRemovedBg,
-            4.6f,
+            fgMinRatio,
             darkTheme,
         )
         val diffRemovedWordBg = if (darkTheme) Color(0xFF5A2227) else Color(0xFFFFCECB)

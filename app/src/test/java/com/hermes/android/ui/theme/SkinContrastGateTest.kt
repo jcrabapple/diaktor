@@ -62,14 +62,14 @@ class SkinContrastGateTest {
 
                 assertRatio("outline/surfaceContainerHigh", cs.outline, cs.surfaceContainerHigh, minOutline)
 
-                // Extended semantic roles
-                assertRatio("ok/surface", ext.ok, cs.surface, 4.5f)
-                assertRatio("onOkContainer/okContainer", ext.onOkContainer, ext.okContainer, 4.5f)
-                assertRatio("warn/surfaceContainerHigh", ext.warn, cs.surfaceContainerHigh, 4.5f)
-                assertRatio("onWarnContainer/warnContainer", ext.onWarnContainer, ext.warnContainer, 4.5f)
-                assertRatio("toolAccent/surface", ext.toolAccent, cs.surface, 4.5f)
-                assertRatio("diffAddedFg/diffAddedBg", ext.diffAddedFg, ext.diffAddedBg, 4.5f)
-                assertRatio("diffRemovedFg/diffRemovedBg", ext.diffRemovedFg, ext.diffRemovedBg, 4.5f)
+                // Extended semantic roles (>= 4.5:1 standard, >= 7.0:1 high-contrast)
+                assertRatio("ok/surface", ext.ok, cs.surface, minFg)
+                assertRatio("onOkContainer/okContainer", ext.onOkContainer, ext.okContainer, minFg)
+                assertRatio("warn/surfaceContainerHigh", ext.warn, cs.surfaceContainerHigh, minFg)
+                assertRatio("onWarnContainer/warnContainer", ext.onWarnContainer, ext.warnContainer, minFg)
+                assertRatio("toolAccent/surface", ext.toolAccent, cs.surface, minFg)
+                assertRatio("diffAddedFg/diffAddedBg", ext.diffAddedFg, ext.diffAddedBg, minFg)
+                assertRatio("diffRemovedFg/diffRemovedBg", ext.diffRemovedFg, ext.diffRemovedBg, minFg)
 
                 // Voice Stage MUST always remain dark-first (luminance <= 0.08) regardless of polarity
                 val voiceLum = SkinToColorScheme.relativeLuminance(ext.voiceStageBg)
@@ -77,7 +77,16 @@ class SkinContrastGateTest {
                     "Skin '${skin.name}' ($mode) voiceStageBg must stay dark-first (lum=$voiceLum > 0.08)",
                     voiceLum <= 0.08f,
                 )
-                assertRatio("voiceStagePrimary/voiceStageBg", ext.voiceStagePrimary, ext.voiceStageBg, 4.5f)
+                assertRatio("voiceStagePrimary/voiceStageBg", ext.voiceStagePrimary, ext.voiceStageBg, minFg)
+
+                if (dark) {
+                    val oled = SkinToColorScheme.applyPureBlackOled(bundle)
+                    val ocs = oled.colorScheme
+                    assertRatio("OLED onBackground/background", ocs.onBackground, ocs.background, 7.0f)
+                    assertRatio("OLED onSurfaceVariant/surfaceContainerHigh", ocs.onSurfaceVariant, ocs.surfaceContainerHigh, minFg)
+                    assertRatio("OLED primary/surface", ocs.primary, ocs.surface, minFg)
+                    assertRatio("OLED error/surface", ocs.error, ocs.surface, minFg)
+                }
             }
         }
     }

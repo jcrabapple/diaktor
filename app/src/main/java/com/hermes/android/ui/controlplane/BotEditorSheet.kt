@@ -63,7 +63,40 @@ import kotlin.math.min
  */
 object BotAvatarEncoder {
     fun encodeSquareAvatarDataUrl(rawBytes: ByteArray, sizePx: Int = 256): String? = runCatching {
-        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+        var sample = 1
+        val minDim = min(boundsOpts.outWidth, boundsOpts.outHeight)
+        if (minDim > 0) {
+            while (minDim / (sample * 2) >= sizePx * 2) {
+                sample *= 2
+            }
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val rawDecoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(rawBytes))
+                .getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL,
+                )
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+        val matrix = android.graphics.Matrix().apply {
+            when (orientation) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+            }
+        }
+        val decoded = if (!matrix.isIdentity) {
+            val rotated = Bitmap.createBitmap(rawDecoded, 0, 0, rawDecoded.width, rawDecoded.height, matrix, true)
+            if (rotated !== rawDecoded) rawDecoded.recycle()
+            rotated
+        } else {
+            rawDecoded
+        }
         val cropSide = min(decoded.width, decoded.height).coerceAtLeast(1)
         val x = ((decoded.width - cropSide) / 2).coerceAtLeast(0)
         val y = ((decoded.height - cropSide) / 2).coerceAtLeast(0)
@@ -117,7 +150,8 @@ fun BotEditorBottomSheet(
     var modelDraft by remember(state.isOpen, state.model) { mutableStateOf(state.model) }
     var providerDraft by remember(state.isOpen, state.provider) { mutableStateOf(state.provider) }
     var cloneFromDraft by remember(state.isOpen, state.cloneFrom) { mutableStateOf(state.cloneFrom) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDelete by remember(state.isOpen, state.profileName) { mutableStateOf(false) }
+    val inputsEnabled = !state.isLoading && !state.isSaving
 
     val avatarBitmap = remember(state.avatarDataUrl) {
         BotAvatarEncoder.decodeDataUrlBitmap(state.avatarDataUrl)
@@ -259,7 +293,12 @@ fun BotEditorBottomSheet(
                         existingProfileNames.forEach { existing ->
                             FilterChip(
                                 selected = cloneFromDraft == existing,
-                                onClick = { cloneFromDraft = existing },
+                                onClick = {
+                                    cloneFromDraft = existing
+                                    // Avoid overwriting cloned bot's model/provider unless user explicitly fills them.
+                                    if (modelDraft == state.model) modelDraft = ""
+                                    if (providerDraft == state.provider) providerDraft = ""
+                                },
                                 label = { Text(existing) },
                                 modifier = Modifier.testTag("bot_editor_clone_$existing"),
                             )
@@ -271,6 +310,7 @@ fun BotEditorBottomSheet(
             OutlinedTextField(
                 value = descDraft,
                 onValueChange = { descDraft = it },
+                enabled = inputsEnabled,
                 singleLine = true,
                 label = { Text("Description / Role") },
                 placeholder = { Text("What this bot specializes in") },
@@ -286,6 +326,7 @@ fun BotEditorBottomSheet(
                 OutlinedTextField(
                     value = modelDraft,
                     onValueChange = { modelDraft = it },
+                    enabled = inputsEnabled,
                     singleLine = true,
                     label = { Text("Default model") },
                     placeholder = { Text("claude-sonnet-4-6") },
@@ -296,6 +337,7 @@ fun BotEditorBottomSheet(
                 OutlinedTextField(
                     value = providerDraft,
                     onValueChange = { providerDraft = it },
+                    enabled = inputsEnabled,
                     singleLine = true,
                     label = { Text("Provider") },
                     placeholder = { Text("openrouter") },
@@ -308,6 +350,7 @@ fun BotEditorBottomSheet(
             OutlinedTextField(
                 value = soulDraft,
                 onValueChange = { soulDraft = it },
+                enabled = inputsEnabled,
                 minLines = 5,
                 maxLines = 12,
                 label = { Text("SOUL.md (persona & instructions)") },
@@ -356,7 +399,7 @@ fun BotEditorBottomSheet(
                                 cloneFromDraft,
                             )
                         },
-                        enabled = !state.isSaving && (!state.isCreateMode || nameDraft.trim().isNotEmpty()),
+                        enabled = inputsEnabled && (!state.isCreateMode || nameDraft.trim().isNotEmpty()),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)

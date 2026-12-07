@@ -738,38 +738,60 @@ fun PairingScreen(
 
             // Priority 9: Custom Tabs OIDC PKCE ("Sign in via Browser / Nous") & Hermes Cloud preset
             if (onLoginWithOidc != null) {
+                var activeOidcJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                 val oidcAllowed = hostUrl.isNotBlank() &&
                     urlClass != CleartextClassification.PUBLIC_HTTP_BLOCKED &&
                     (urlClass != CleartextClassification.PRIVATE_LAN_OR_TAILSCALE_HTTP || allowInsecureLan)
-                OutlinedButton(
-                    onClick = {
-                        if (pairingInFlight) return@OutlinedButton
-                        pairingInFlight = true
-                        errorMessage = null
-                        infoMessage = "Opening browser for secure PKCE sign-in…"
-                        scope.launch {
-                            val outcome = onLoginWithOidc(
-                                hostUrl.trim(),
-                                if (hostUrl.contains("nousresearch.com", ignoreCase = true)) "nous" else null,
-                                allowInsecureLan,
-                            )
+                if (activeOidcJob?.isActive == true) {
+                    OutlinedButton(
+                        onClick = {
+                            activeOidcJob?.cancel()
+                            activeOidcJob = null
                             pairingInFlight = false
                             infoMessage = null
-                            when (outcome) {
-                                is PairOutcome.Success -> pairedSuccess = outcome.response
-                                is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Browser sign-in was rejected."
-                                is PairOutcome.RateLimited -> errorMessage = "Too many attempts. Retry in ${outcome.retryAfterSeconds}s."
-                                is PairOutcome.Failure -> errorMessage = formatFailureMessage(hostUrl, outcome.message)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("pairing_oidc_cancel_button"),
+                    ) {
+                        Text("Cancel Browser Sign-In")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            if (pairingInFlight) return@OutlinedButton
+                            pairingInFlight = true
+                            errorMessage = null
+                            infoMessage = "Opening browser for secure PKCE sign-in…"
+                            activeOidcJob = scope.launch {
+                                try {
+                                    val outcome = onLoginWithOidc(
+                                        hostUrl.trim(),
+                                        null,
+                                        allowInsecureLan,
+                                    )
+                                    when (outcome) {
+                                        is PairOutcome.Success -> pairedSuccess = outcome.response
+                                        is PairOutcome.InvalidOrExpiredCode -> errorMessage = "Browser sign-in was rejected."
+                                        is PairOutcome.RateLimited -> errorMessage = "Too many attempts. Retry in ${outcome.retryAfterSeconds}s."
+                                        is PairOutcome.Failure -> errorMessage = formatFailureMessage(hostUrl, outcome.message)
+                                    }
+                                } finally {
+                                    pairingInFlight = false
+                                    infoMessage = null
+                                    activeOidcJob = null
+                                }
                             }
-                        }
-                    },
-                    enabled = !pairingInFlight && oidcAllowed,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("pairing_oidc_browser_button"),
-                ) {
-                    Text("Sign in via Browser (SSO / Nous)")
+                        },
+                        enabled = !pairingInFlight && oidcAllowed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("pairing_oidc_browser_button"),
+                    ) {
+                        Text("Sign in via Browser (SSO / Nous)")
+                    }
                 }
 
                 com.hermes.android.security.OidcLoopbackAuth.HERMES_CLOUD_PRESETS.forEach { preset ->
@@ -806,8 +828,13 @@ private fun QrScannerViewfinder(
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val analyzer = remember(onPairUriDecoded, onInvalidQr) {
-        HermesQrAnalyzer(onPairUriDecoded = onPairUriDecoded, onInvalidQr = onInvalidQr)
+    val latestOnDecoded = androidx.compose.runtime.rememberUpdatedState(onPairUriDecoded)
+    val latestOnInvalid = androidx.compose.runtime.rememberUpdatedState(onInvalidQr)
+    val analyzer = remember {
+        HermesQrAnalyzer(
+            onPairUriDecoded = { latestOnDecoded.value(it) },
+            onInvalidQr = { latestOnInvalid.value(it) },
+        )
     }
 
     LaunchedEffect(resetToken) {

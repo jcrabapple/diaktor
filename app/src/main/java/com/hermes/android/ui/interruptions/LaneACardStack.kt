@@ -86,6 +86,7 @@ fun LaneACardStack(
     onRespondClarify: (requestId: String, answerText: String) -> Unit,
     onCancelClarify: (requestId: String) -> Unit,
     onRespondClarifyBatch: ((requestId: String, answers: Map<String, String?>) -> Unit)? = null,
+    onLockClarifyAnswer: ((requestId: String, questionId: String, answer: String?) -> Unit)? = null,
     onCopyText: (String) -> Unit = {},
     armDelayMs: Long = APPROVAL_ARM_DELAY_MS,
     modifier: Modifier = Modifier,
@@ -189,6 +190,9 @@ fun LaneACardStack(
                         val combined = answers.values.filterNotNull().joinToString("\n")
                         onRespondClarify(active.requestId, combined)
                     }
+                },
+                onLockAnswer = { qid, ans ->
+                    onLockClarifyAnswer?.invoke(active.requestId, qid, ans)
                 },
                 onCancel = { onCancelClarify(active.requestId) },
             )
@@ -543,6 +547,13 @@ internal fun parseClarifyCardModel(entity: PendingServerRequestEntity): ClarifyC
         HermesJson.decodeFromString(CanonicalPendingPrompt.serializer(), entity.payloadJson)
     }.getOrNull()
     if (asCanonical != null) {
+        val batchQuestions = asCanonical.questions?.takeIf { it.isNotEmpty() }
+        if (batchQuestions != null) {
+            return ClarifyCardModel(
+                questions = batchQuestions,
+                prelockedAnswers = asCanonical.answers.orEmpty(),
+            )
+        }
         return ClarifyCardModel(
             questions = listOf(
                 ClarifyQuestion(
@@ -554,6 +565,7 @@ internal fun parseClarifyCardModel(entity: PendingServerRequestEntity): ClarifyC
                     multiSelect = asCanonical.multiSelect == true,
                 )
             ),
+            prelockedAnswers = asCanonical.answers.orEmpty(),
         )
     }
 
@@ -577,6 +589,7 @@ private fun ClarifyCard(
     onMinimize: () -> Unit,
     onSubmit: (String) -> Unit,
     onSubmitBatch: (Map<String, String?>) -> Unit,
+    onLockAnswer: (questionId: String, answer: String?) -> Unit = { _, _ -> },
     onCancel: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -598,6 +611,13 @@ private fun ClarifyCard(
             putAll(model.prelockedAnswers)
         }
     }
+    // Preserve exact multi-select choices per qid so options containing commas never split incorrectly.
+    val multiSelectionsByQid = remember(entity.requestId) {
+        mutableStateMapOf<String, Set<String>>()
+    }
+    val customDraftByQid = remember(entity.requestId) {
+        mutableStateMapOf<String, String>()
+    }
     var selectedSingle by remember(entity.requestId, qid) {
         mutableStateOf(
             lockedAnswers[qid]?.takeIf { it in choices }.orEmpty()
@@ -606,14 +626,28 @@ private fun ClarifyCard(
     val selectedMulti = remember(entity.requestId, qid) {
         mutableStateListOf<String>().apply {
             if (multiSelect) {
-                val existing = lockedAnswers[qid].orEmpty()
-                choices.filter { it in existing.split(",").map(String::trim) }.forEach(::add)
+                val structured = multiSelectionsByQid[qid]
+                if (structured != null) {
+                    addAll(choices.filter { it in structured })
+                } else {
+                    val existing = lockedAnswers[qid].orEmpty()
+                    if (existing.isNotBlank()) {
+                        // Greedy exact match against known choices first, falling back to comma split.
+                        val matched = choices.filter { choice -> existing == choice || existing.contains(choice) }
+                        if (matched.isNotEmpty()) {
+                            addAll(matched)
+                        } else {
+                            choices.filter { it in existing.split(",").map(String::trim) }.forEach(::add)
+                        }
+                    }
+                }
             }
         }
     }
     var customAnswer by remember(entity.requestId, qid) {
         mutableStateOf(
-            lockedAnswers[qid]?.takeIf { it.isNotBlank() && it !in choices && !multiSelect }.orEmpty()
+            customDraftByQid[qid]
+                ?: lockedAnswers[qid]?.takeIf { it.isNotBlank() && it !in choices && !multiSelect }.orEmpty()
         )
     }
 
@@ -637,6 +671,10 @@ private fun ClarifyCard(
 
     fun commitAnswerAndAdvance(answer: String?) {
         lockedAnswers[qid] = answer
+        if (multiSelect) {
+            multiSelectionsByQid[qid] = selectedMulti.toSet()
+        }
+        customDraftByQid[qid] = customAnswer
         if (!isBatch) {
             if (answer == null) {
                 DiaktorHaptics.reject(view, hapticsEnabled)
@@ -647,6 +685,7 @@ private fun ClarifyCard(
             }
             return
         }
+        onLockAnswer(qid, answer)
         if (safeIndex < questions.lastIndex) {
             DiaktorHaptics.tick(view, hapticsEnabled)
             currentIndex = safeIndex + 1

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hermes.android.HermesApplication
 import com.hermes.android.MainActivity
 import com.hermes.android.ui.theme.HermesTheme
 
@@ -68,7 +70,8 @@ class DiaktorVoiceInteractionSession(
         val intent = Intent(serviceContext, DiaktorAssistantActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        runCatching { serviceContext.startActivity(intent) }
+        runCatching { startAssistantActivity(intent) }
+            .onFailure { runCatching { serviceContext.startActivity(intent) } }
         finish()
     }
 }
@@ -92,13 +95,10 @@ class DiaktorAssistantActivity : ComponentActivity() {
                         finish()
                     },
                     onSendQuickPrompt = { prompt ->
-                        val chatIntent = Intent(this, MainActivity::class.java).apply {
-                            action = Intent.ACTION_SEND
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, prompt)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        }
-                        startActivity(chatIntent)
+                        (application as? HermesApplication)?.stageSharedDraft(
+                            SharedDraft(text = prompt, attachments = emptyList())
+                        )
+                        startActivity(DiaktorLaunchIntents.openSharedDraftIntent(this))
                         finish()
                     },
                     onDismiss = { finish() },
@@ -139,6 +139,7 @@ fun DiaktorAssistantOverlay(
                     )
                 )
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 16.dp),
         ) {
             Surface(

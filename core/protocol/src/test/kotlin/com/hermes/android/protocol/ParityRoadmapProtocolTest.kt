@@ -124,6 +124,34 @@ class ParityRoadmapProtocolTest {
         )
         val clearEvt = GatewayEventDecoder.decode(clearEnv) as GatewayEvent.NotificationClear
         assertEquals("disk", clearEvt.payload.key)
+
+        val clearAllEnv = HermesJson.decodeFromString(
+            RawEventEnvelope.serializer(),
+            """{"session_id":"s1","type":"notification.clear","payload":{"scope":"all"}}""",
+        )
+        val clearAllEvt = GatewayEventDecoder.decode(clearAllEnv) as GatewayEvent.NotificationClear
+        assertEquals(null, clearAllEvt.payload.key)
+        assertEquals("all", clearAllEvt.payload.scope)
+
+        val rawCfg = com.hermes.android.protocol.model.ConfigRawResponse(yaml = "api_key: super-secret-yaml")
+        assertEquals("api_key: super-secret-yaml", rawCfg.effectiveYaml)
+        assertFalse(rawCfg.toString().contains("super-secret-yaml"))
+
+        val rawUpd = com.hermes.android.protocol.model.ConfigRawUpdateBody(yamlText = "token: super-secret-token")
+        assertFalse(rawUpd.toString().contains("super-secret-token"))
+
+        val cfgSet = com.hermes.android.protocol.model.SessionConfigSetParams(
+            sessionId = "s1",
+            key = "service_tier",
+            value = JsonPrimitive("fast"),
+            profile = "work",
+        )
+        val cfgSetJson = HermesJson.encodeToJsonElement(
+            com.hermes.android.protocol.model.SessionConfigSetParams.serializer(),
+            cfgSet,
+        ).jsonObject
+        assertEquals("service_tier", (cfgSetJson["key"] as JsonPrimitive).content)
+        assertEquals("fast", (cfgSetJson["value"] as JsonPrimitive).content)
     }
 
     @Test
@@ -175,18 +203,52 @@ class ParityRoadmapProtocolTest {
             assertEquals("OPENAI_API_KEY", envs.first().key)
             assertEquals("/api/env", server.takeRequest().path)
 
+            server.enqueue(MockResponse().setBody("""{"fields":{"model.default":{"label":"Default Model","category":"model","type":"string"}},"category_order":["model"]}"""))
+            val schemaObj: ConfigSchemaResponse = client.getConfigSchema("srv-1", endpoint, allowInsecureLan = true)
+            assertEquals(1, schemaObj.fields.size)
+            assertEquals("model.default", schemaObj.fields.first().effectiveKey)
+            assertEquals("/api/config/schema", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""{"yaml":"model:\n  default: claude\n","path":"/home/.hermes/config.yaml"}"""))
+            val rawGet = client.getConfigRaw("srv-1", endpoint, allowInsecureLan = true)
+            assertTrue(rawGet.effectiveYaml.contains("claude"))
+            assertEquals("/api/config/raw", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            client.updateConfigRaw("srv-1", endpoint, yamlContent = "model:\n  default: gpt-5\n", allowInsecureLan = true)
+            val rawPutReq = server.takeRequest()
+            assertEquals("/api/config/raw", rawPutReq.path)
+            assertTrue(rawPutReq.body.readUtf8().contains("\"yaml_text\""))
+
+            server.enqueue(MockResponse().setBody("""{"branch":"main","files":[]}"""))
+            client.getGitStatus("srv-1", endpoint, cwd = null, allowInsecureLan = true)
+            assertEquals("/api/git/status?path=.", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""{"diff":"--- a\n+++ b"}"""))
+            client.getGitFileDiff("srv-1", endpoint, path = "README.md", cwd = "/repo", allowInsecureLan = true)
+            assertEquals("/api/git/file-diff?path=%2Frepo&file=README.md", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            client.gitStageFile("srv-1", endpoint, file = "README.md", repoPath = null, allowInsecureLan = true)
+            val stageReq = server.takeRequest()
+            assertEquals("/api/git/review/stage", stageReq.path)
+            assertTrue(stageReq.body.readUtf8().contains("\"path\":\".\""))
+
             server.enqueue(MockResponse().setBody("""{"ok":true,"path":"/repo/upload.bin","size":4}"""))
             val uploaded = client.uploadManagedFileStream(
                 serverId = "srv-1",
                 endpoint = endpoint,
                 targetPath = "/repo/upload.bin",
-                fileName = "upload.bin",
+                fileName = "evil\"\r\nX-Injected: 1.bin",
                 bytes = byteArrayOf(1, 2, 3, 4),
                 allowInsecureLan = true,
             )
             assertTrue(uploaded.ok)
             val uploadReq = server.takeRequest()
             assertEquals("/api/files/upload-stream", uploadReq.path)
+            val uploadBody = uploadReq.body.readUtf8()
+            assertFalse("CRLF injection must be stripped from filename", uploadBody.contains("\r\nX-Injected"))
+            assertFalse("Quote breakout must be stripped from filename", uploadBody.contains("evil\""))
             assertTrue(uploadReq.getHeader("Content-Type")?.contains("multipart/form-data") == true)
 
             client.close()

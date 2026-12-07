@@ -596,7 +596,10 @@ data class ImageAttachBytesParams(
     @SerialName("content_base64") val contentBase64: String,
     val filename: String,
     val profile: String? = null,
-)
+) {
+    override fun toString(): String =
+        "ImageAttachBytesParams(sessionId=$sessionId, filename=$filename, contentBase64=<${contentBase64.length} chars>, profile=$profile)"
+}
 
 @Serializable
 data class FileAttachParams(
@@ -605,7 +608,10 @@ data class FileAttachParams(
     val name: String,
     val path: String = "",
     val profile: String? = null,
-)
+) {
+    override fun toString(): String =
+        "FileAttachParams(sessionId=$sessionId, name=$name, path=$path, dataUrl=<${dataUrl.length} chars>, profile=$profile)"
+}
 
 @Serializable
 data class FileAttachResult(

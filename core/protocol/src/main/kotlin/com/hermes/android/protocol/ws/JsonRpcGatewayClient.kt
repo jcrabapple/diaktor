@@ -190,7 +190,7 @@ class OkHttpGatewayWebSocketTransport : GatewayWebSocketTransport {
                     }
                     inbound.close()
                     if (!openSignal.isCompleted) {
-                        if (status == 401 || status == 403) {
+                        if (status == 401) {
                             openSignal.completeExceptionally(
                                 AuthException.DeviceRevoked("ws-upgrade", "HTTP $status on /api/ws")
                             )
@@ -307,6 +307,7 @@ class JsonRpcGatewayClient(
 
     private val eventDispatchMutex = Mutex()
     private val replayHoldBuffers = HashMap<String, ArrayDeque<RawEventEnvelope>>()
+    private val replayProfileBySession = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     @Volatile
     private var activeChannel: JsonRpcRequestChannel? = null
@@ -351,9 +352,18 @@ class JsonRpcGatewayClient(
         return serverRequestHandlers.any { it.onServerRequest(req) }
     }
 
-    fun seedReplayCursor(sessionId: String, replayEpoch: String?, lastSeq: Long) {
+    fun seedReplayCursor(
+        sessionId: String,
+        replayEpoch: String?,
+        lastSeq: Long,
+        profile: String? = null,
+    ) {
+        if (!profile.isNullOrBlank()) {
+            replayProfileBySession[sessionId] = profile
+        }
         val evicted = cursorTracker.seedCursor(sessionId, replayEpoch, lastSeq)
         if (evicted != null) {
+            replayProfileBySession.remove(evicted.sessionId)
             scope.launch {
                 emitEvictedGap(evicted)
             }
@@ -371,8 +381,8 @@ class JsonRpcGatewayClient(
         require(endpoints.isNotEmpty()) { "At least one EndpointDescriptor is required to connect" }
         disconnectInternal(resetState = false)
 
-        val loopJob = SupervisorJob(scope.coroutineContext[Job])
-        connectionLoopJob = scope.launch(loopJob) {
+        connectionLoopJob = scope.launch {
+            kotlinx.coroutines.supervisorScope {
             var attempt = 0
             while (isActive) {
                 val chosenEndpoint = if (endpoints.size == 1) {
@@ -382,7 +392,7 @@ class JsonRpcGatewayClient(
                         only
                     } catch (_: SecurityPolicyException) {
                         _state.value = ConnectionState.Disconnected
-                        return@launch
+                        return@supervisorScope
                     }
                 } else {
                     _state.value = ConnectionState.ProbingEndpoints
@@ -402,7 +412,7 @@ class JsonRpcGatewayClient(
                             }.isSuccess
                         } ?: run {
                             _state.value = ConnectionState.Disconnected
-                            return@launch
+                            return@supervisorScope
                         }
                     }
                 }
@@ -417,7 +427,7 @@ class JsonRpcGatewayClient(
                 )
 
                 if (terminalStop || !isActive) {
-                    return@launch
+                    return@supervisorScope
                 }
 
                 attempt += 1
@@ -427,6 +437,7 @@ class JsonRpcGatewayClient(
                     nextRetryMs = retryDelayMs,
                 )
                 delay(retryDelayMs)
+            }
             }
         }
     }
@@ -1351,12 +1362,37 @@ class JsonRpcGatewayClient(
     suspend fun setActiveProject(
         projectId: String?,
         profile: String? = null,
-    ): com.hermes.android.protocol.model.ActiveProjectIdResult =
-        request(
+    ): com.hermes.android.protocol.model.ActiveProjectIdResult {
+        val paramsObj = kotlinx.serialization.json.buildJsonObject {
+            if (!profile.isNullOrBlank()) {
+                put("profile", kotlinx.serialization.json.JsonPrimitive(profile))
+            }
+            put("id", projectId?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+        }
+        return request(
             "projects.set_active",
-            com.hermes.android.protocol.model.ProjectsSetActiveParams.serializer(),
-            com.hermes.android.protocol.model.ProjectsSetActiveParams(profile = profile, id = projectId),
+            kotlinx.serialization.json.JsonObject.serializer(),
+            paramsObj,
             com.hermes.android.protocol.model.ActiveProjectIdResult.serializer(),
+        )
+    }
+
+    suspend fun setSessionConfig(
+        sessionId: String,
+        key: String,
+        value: kotlinx.serialization.json.JsonElement,
+        profile: String? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        request(
+            "config.set",
+            com.hermes.android.protocol.model.SessionConfigSetParams.serializer(),
+            com.hermes.android.protocol.model.SessionConfigSetParams(
+                sessionId = sessionId,
+                key = key,
+                value = value,
+                profile = profile,
+            ),
+            kotlinx.serialization.json.JsonObject.serializer(),
         )
 
     suspend fun moveSessionWorkspace(
@@ -1590,7 +1626,7 @@ class JsonRpcGatewayClient(
                 }
             }
             is TransportCloseSignal.Failure -> {
-                if (closeSignal.httpStatusCode == 401 || closeSignal.httpStatusCode == 403) {
+                if (closeSignal.httpStatusCode == 401) {
                     haltOnAuthRevoked("HTTP ${closeSignal.httpStatusCode}")
                     true
                 } else {
@@ -1664,6 +1700,7 @@ class JsonRpcGatewayClient(
                     paramsSerializer = SessionEventsSinceParams.serializer(),
                     params = SessionEventsSinceParams(
                         sessionId = sessionId,
+                        profile = replayProfileBySession[sessionId],
                         lastSequence = cursor.lastSeq,
                         lastSeen = cursor.lastSeq,
                         replayEpoch = cursor.replayEpoch,
@@ -1711,17 +1748,60 @@ class JsonRpcGatewayClient(
                         }
                     }
                 }
-            } catch (e: JsonRpcGatewayException) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
                 eventDispatchMutex.withLock {
                     replayHoldBuffers.remove(sessionId)
+                }
+                throw e
+            } catch (e: JsonRpcGatewayException) {
+                eventDispatchMutex.withLock {
+                    val parked = replayHoldBuffers.remove(sessionId)
                     if (e.isNotFound) {
                         cursorTracker.remove(sessionId)
+                        replayProfileBySession.remove(sessionId)
+                    } else {
+                        _events.emit(
+                            GatewayEvent.SessionReplayGap(
+                                meta = EventMeta(
+                                    sessionId = sessionId,
+                                    seq = cursor.lastSeq,
+                                    replayEpoch = processReplayEpoch ?: cursor.replayEpoch,
+                                ),
+                                epoch = processReplayEpoch ?: cursor.replayEpoch,
+                                latestSeq = cursor.lastSeq,
+                                reason = "replay_rpc_error",
+                            )
+                        )
+                        if (parked != null) {
+                            while (parked.isNotEmpty()) {
+                                val liveEnv = parked.removeFirst()
+                                dispatchReplayedOrBufferedLocked(liveEnv, liveEnv.replayEpoch ?: processReplayEpoch)
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
-                // Socket closed mid-replay; next reconnect will replay from preserved cursor.
+                // Socket closed or timed out mid-replay; drain any buffered live frames and emit gap so coordinator can reconcile.
                 eventDispatchMutex.withLock {
-                    replayHoldBuffers.remove(sessionId)
+                    val parked = replayHoldBuffers.remove(sessionId)
+                    _events.emit(
+                        GatewayEvent.SessionReplayGap(
+                            meta = EventMeta(
+                                sessionId = sessionId,
+                                seq = cursor.lastSeq,
+                                replayEpoch = processReplayEpoch ?: cursor.replayEpoch,
+                            ),
+                            epoch = processReplayEpoch ?: cursor.replayEpoch,
+                            latestSeq = cursor.lastSeq,
+                            reason = "replay_transport_error",
+                        )
+                    )
+                    if (parked != null) {
+                        while (parked.isNotEmpty()) {
+                            val liveEnv = parked.removeFirst()
+                            dispatchReplayedOrBufferedLocked(liveEnv, liveEnv.replayEpoch ?: processReplayEpoch)
+                        }
+                    }
                 }
             }
         }

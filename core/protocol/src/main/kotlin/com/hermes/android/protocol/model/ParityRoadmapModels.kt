@@ -351,25 +351,25 @@ data class PromptSteerQueuedParams(
 
 @Serializable
 data class GitFileBody(
-    val path: String? = null,
+    val path: String = ".",
     val file: String,
 )
 
 @Serializable
 data class GitCommitBody(
-    val path: String? = null,
+    val path: String = ".",
     val message: String,
     val push: Boolean = false,
 )
 
 @Serializable
 data class GitPathBody(
-    val path: String? = null,
+    val path: String = ".",
 )
 
 @Serializable
 data class GitBranchSwitchBody(
-    val path: String? = null,
+    val path: String = ".",
     val branch: String,
 )
 
@@ -446,19 +446,27 @@ data class ConfigUpdateBody(
 
 @Serializable
 data class ConfigRawResponse(
+    val yaml: String = "",
     val raw: String = "",
     val content: String = "",
     val path: String = "",
 ) {
-    val effectiveYaml: String get() = raw.ifBlank { content }
+    val effectiveYaml: String get() = yaml.ifBlank { raw.ifBlank { content } }
+
+    override fun toString(): String =
+        "ConfigRawResponse(path=$path, yaml=<${effectiveYaml.length} chars>)"
 }
 
 @Serializable
 data class ConfigRawUpdateBody(
+    @SerialName("yaml_text") val yamlText: String? = null,
     val raw: String? = null,
     val content: String? = null,
     val profile: String? = null,
-)
+) {
+    override fun toString(): String =
+        "ConfigRawUpdateBody(profile=$profile, yaml=<${(yamlText ?: raw ?: content).orEmpty().length} chars>)"
+}
 
 @Serializable
 data class EnvVarRow(
@@ -545,7 +553,15 @@ data class NotificationShowPayload(
 )
 
 @Serializable
-data class NotificationClearPayload(
+data class SessionConfigSetParams(
+    @SerialName("session_id") val sessionId: String,
     val key: String,
+    val value: JsonElement,
+    val profile: String? = null,
+)
+
+@Serializable
+data class NotificationClearPayload(
+    val key: String? = null,
     val scope: String? = null,
 )

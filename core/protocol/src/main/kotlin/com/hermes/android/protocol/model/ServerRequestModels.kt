@@ -296,6 +296,8 @@ data class CanonicalPendingPrompt(
     val question: String? = null,
     @SerialName("multi_select") val multiSelect: Boolean? = null,
     @SerialName("timeout_s") val timeoutSeconds: Int? = null,
+    val questions: List<ClarifyQuestion>? = null,
+    val answers: Map<String, String?>? = null,
 )
 
 @Serializable

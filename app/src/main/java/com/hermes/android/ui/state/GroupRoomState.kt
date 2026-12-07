@@ -12,7 +12,7 @@ import com.hermes.android.ui.dock.ComposerAttachmentChip
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 data class PendingGroupSendIntent(
@@ -131,7 +131,7 @@ object GroupRoomHelpers {
             val id = obj["attachment_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "file"
             val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: "file"
-            val size = obj["size"]?.jsonPrimitive?.intOrNull?.toLong() ?: 0L
+            val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
             val mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: "application/octet-stream"
             RoomAttachmentManifestItem(id, kind, name, size, mime)
         }

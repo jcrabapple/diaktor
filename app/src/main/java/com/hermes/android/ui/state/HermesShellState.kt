@@ -105,6 +105,7 @@ data class PendingMessageEntry(
     val isSessionNotOwned: Boolean = false,
     val errorDetail: String? = null,
     val createdAt: Long = 0L,
+    val admissionId: String? = null,
 )
 
 data class SmartReplySuggestion(
@@ -142,6 +143,7 @@ data class HermesShellUiState(
     val lockedProfileName: String? = null,
     val sessions: List<SessionEntity> = emptyList(),
     val activeSessionId: String? = null,
+    val activeSessionCwd: String? = null,
     val timeline: List<TimelineItemEntity> = emptyList(),
     val isGenerating: Boolean = false,
     val queuedPromptCount: Int = 0,

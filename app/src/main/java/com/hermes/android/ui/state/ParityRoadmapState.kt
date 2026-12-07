@@ -115,6 +115,7 @@ data class ParityRoadmapActions(
     val onSaveHostEnvVar: (key: String, value: String) -> Unit = { _, _ -> },
     val onDeleteHostEnvVar: (key: String) -> Unit = {},
     val onToggleFastMode: ((Boolean) -> Unit)? = null,
+    val onLockClarifyAnswer: ((requestId: String, questionId: String, answer: String?) -> Unit)? = null,
     val onDismissGatewayNotice: (String) -> Unit = {},
     val onLoginWithOidc: (suspend (url: String, providerHint: String?, allowLan: Boolean) -> PairOutcome)? = null,
 )

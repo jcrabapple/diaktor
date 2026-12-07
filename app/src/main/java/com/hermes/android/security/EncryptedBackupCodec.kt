@@ -67,6 +67,8 @@ object EncryptedBackupCodec {
         val cronNotificationMode: String = com.hermes.android.data.repository.CronNotificationMode.OFF.name,
         val uiDesignStyle: String = com.hermes.android.ui.theme.UiDesignStyle.AUTO.name,
         val hapticsEnabled: Boolean = true,
+        val modelPresets: Map<String, com.hermes.android.ui.state.ModelPreset> = emptyMap(),
+        val starredModels: Set<String> = emptySet(),
     ) {
         companion object {
             fun fromSettings(s: SettingsRepository.Settings): BackupSettingsSnapshot = BackupSettingsSnapshot(
@@ -93,6 +95,8 @@ object EncryptedBackupCodec {
                 cronNotificationMode = s.cronNotificationMode.name,
                 uiDesignStyle = s.uiDesignStyle.name,
                 hapticsEnabled = s.hapticsEnabled,
+                modelPresets = s.modelPresets,
+                starredModels = s.starredModels,
             )
         }
     }
@@ -155,9 +159,12 @@ object EncryptedBackupCodec {
             String(encryptedBytes, StandardCharsets.UTF_8),
         )
         require(env.format == FORMAT_VERSION) { "Unsupported backup format: ${env.format}" }
+        require(env.kdf == KDF_ALGO) { "Unsupported backup KDF: ${env.kdf}" }
         require(env.iterations in 10_000..1_000_000) { "Invalid KDF iteration count" }
         val salt = Base64.getDecoder().decode(env.salt)
         val iv = Base64.getDecoder().decode(env.iv)
+        require(salt.size == SALT_BYTES) { "Invalid KDF salt length" }
+        require(iv.size == IV_BYTES) { "Invalid AES-GCM IV length" }
         val ciphertext = Base64.getDecoder().decode(env.ciphertext)
         val key = deriveAesKey(passphrase, salt, env.iterations)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -190,6 +197,7 @@ object EncryptedBackupCodec {
         if (next.pureBlackOled != currentSettings.pureBlackOled) changes += "Pure-Black OLED → ${if (next.pureBlackOled) "On" else "Off"}"
         if (next.flatNoGlow != currentSettings.flatNoGlow) changes += "Flat / No-Glow → ${if (next.flatNoGlow) "On" else "Off"}"
         if (next.hideComposerMic != currentSettings.hideComposerMic) changes += "Hide composer mic → ${if (next.hideComposerMic) "On" else "Off"}"
+        if (next.softWrapDiffs != currentSettings.softWrapDiffs) changes += "Soft-wrap diffs → ${if (next.softWrapDiffs) "On" else "Off"}"
         if (next.thinkingVerbosity != currentSettings.thinkingVerbosity) changes += "Thinking verbosity → ${next.thinkingVerbosity}"
         if (next.toolCallVerbosity != currentSettings.toolCallVerbosity) changes += "Tool verbosity → ${next.toolCallVerbosity}"
         if (next.toolCallLayout != currentSettings.toolCallLayout) changes += "Tool layout → ${next.toolCallLayout}"
@@ -199,11 +207,16 @@ object EncryptedBackupCodec {
         }
         if (next.smartRepliesEnabled != currentSettings.smartRepliesEnabled) changes += "Smart Replies → ${if (next.smartRepliesEnabled) "On" else "Off"}"
         if (next.voiceEnginePreference != currentSettings.voiceEnginePreference) changes += "Voice engine → ${next.voiceEnginePreference}"
+        if (next.voiceInputMode != currentSettings.voiceInputMode) changes += "Voice input mode → ${next.voiceInputMode}"
+        if (next.voiceVadSpeed != currentSettings.voiceVadSpeed) changes += "Voice VAD speed → ${next.voiceVadSpeed}"
+        if (next.voiceEarconsEnabled != currentSettings.voiceEarconsEnabled) changes += "Voice earcons → ${if (next.voiceEarconsEnabled) "On" else "Off"}"
         if (next.preferredVoiceProfile != currentSettings.preferredVoiceProfile) changes += "Voice profile → ${next.preferredVoiceProfile ?: "Follow active"}"
         if (next.notifyChatTurnEnd != currentSettings.notifyChatTurnEnd) changes += "Live chat reply alerts → ${if (next.notifyChatTurnEnd) "On" else "Off"}"
         if (next.cronNotificationMode != currentSettings.cronNotificationMode) changes += "Cron run alerts → ${next.cronNotificationMode}"
         if (next.uiDesignStyle != currentSettings.uiDesignStyle) changes += "UI Style → ${next.uiDesignStyle}"
         if (next.hapticsEnabled != currentSettings.hapticsEnabled) changes += "Haptics → ${if (next.hapticsEnabled) "On" else "Off"}"
+        if (next.modelPresets != currentSettings.modelPresets) changes += "Model presets → ${next.modelPresets.size} saved"
+        if (next.starredModels != currentSettings.starredModels) changes += "Starred models → ${next.starredModels.size} saved"
         return BackupDiffPreview(
             payload = incoming,
             serversToAdd = toAdd,

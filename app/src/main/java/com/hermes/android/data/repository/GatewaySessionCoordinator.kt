@@ -24,6 +24,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -192,6 +193,19 @@ class GatewaySessionCoordinator(
                 )
             }
         }
+        // Prune profiles removed on the host, while protecting any profile with pending outbox work.
+        if (result.profiles.isNotEmpty()) {
+            val serverProfileNames = result.profiles.mapTo(HashSet()) { it.name }
+            val cachedProfiles = store.database.profileDao().listProfiles(serverId)
+            val pendingOutboxProfiles = store.database.outboundActionDao()
+                .listPendingForServer(serverId)
+                .mapTo(HashSet()) { it.profileName }
+            for (cached in cachedProfiles) {
+                if (cached.name !in serverProfileNames && cached.name !in pendingOutboxProfiles) {
+                    store.database.profileDao().deleteProfile(serverId, cached.name)
+                }
+            }
+        }
     }
 
     suspend fun onGatewayEvent(
@@ -307,6 +321,7 @@ class GatewaySessionCoordinator(
                     reasoning = event.payload.reasoning,
                     submissionId = event.payload.persistedTurn?.submissionId,
                     serverRowId = event.payload.persistedTurn?.finalAssistantRowId,
+                    userRowId = event.payload.persistedTurn?.userRowId,
                     interrupted = event.payload.partial == true,
                     seq = event.meta.seq,
                     replayEpoch = event.meta.replayEpoch,
@@ -614,14 +629,27 @@ class GatewaySessionCoordinator(
         snapshot: SessionSnapshotResult,
         targetSessionId: String? = null,
         nowMs: Long = System.currentTimeMillis(),
+        allowEmptyReconcile: Boolean = false,
     ) {
         val canonicalSessionId = targetSessionId?.takeIf { it.isNotBlank() }
             ?: snapshot.canonicalStoredSessionId
         if (isSessionPendingDelete(canonicalSessionId) || isSessionPendingDelete(snapshot.sessionId)) return
         val key = SessionKey(serverId, profileName, canonicalSessionId)
         val rawRows = snapshot.displayMessages.ifEmpty { snapshot.messages }
+        val explicitZeroMessages = (snapshot.info?.get("message_count") as? JsonPrimitive)?.intOrNull == 0
         if (rawRows.isEmpty()) {
-            store.setSessionRunning(key, isRunning = snapshot.running)
+            if (allowEmptyReconcile || explicitZeroMessages) {
+                store.reconcileSessionSnapshot(
+                    key = key,
+                    newEpoch = snapshot.replayEpoch,
+                    replacementItems = emptyList(),
+                    nowMs = nowMs,
+                    isRunning = snapshot.running,
+                    touchLastActive = false,
+                )
+            } else {
+                store.setSessionRunning(key, isRunning = snapshot.running)
+            }
             reconcileSnapshotPrompts(
                 serverId = serverId,
                 profileName = profileName,

@@ -518,4 +518,87 @@ class ParityRoadmapUiTest {
         composeRule.onNodeWithTag("assistant_send_prompt").performClick()
         assertEquals("Summarize today's deploys", quickSent)
     }
+
+    @Test
+    fun auditRegressions_mermaidEscapingTexMathOidcBackupAndLiveUpdates() {
+        // 1. Mermaid HTML uses JSON-escaped string (immune to `${...}` & `</script>` breakout) and DOM APIs
+        val evilMermaid = "graph TD\nA[\${alert(1)}] --> B[</script><img src=x>]"
+        val mermaidHtml = com.hermes.android.ui.chat.buildIsolatedPreviewHtml(
+            kind = com.hermes.android.ui.chat.RichPreviewKind.MERMAID,
+            source = evilMermaid,
+            bgHex = "#101218",
+            surfaceHex = "#181C24",
+            fgHex = "#E6EDF3",
+            mutedHex = "#8B949E",
+            accentHex = "#7AA2F7",
+            borderHex = "#30363D",
+        )
+        assertFalse("Must not use raw template literal for Mermaid source", mermaidHtml.contains("const raw = `"))
+        assertFalse("Must not contain unescaped </script> inside JS string", mermaidHtml.contains("B[</script>"))
+        assertTrue("Must disable RTCPeerConnection", mermaidHtml.contains("RTCPeerConnection"))
+
+        // 2. SVG CSP omits script-src 'unsafe-inline'
+        val svgHtml = com.hermes.android.ui.chat.buildIsolatedPreviewHtml(
+            kind = com.hermes.android.ui.chat.RichPreviewKind.SVG,
+            source = "<svg><circle r='10'/></svg>",
+            bgHex = "#101218",
+            surfaceHex = "#181C24",
+            fgHex = "#E6EDF3",
+            mutedHex = "#8B949E",
+            accentHex = "#7AA2F7",
+            borderHex = "#30363D",
+        )
+        assertFalse("SVG CSP must not allow script-src", svgHtml.contains("script-src"))
+
+        // 3. TexMathRenderer preserves \inf and \top without corrupting prefix macros, and handles malformed \frac
+        val mathOut = com.hermes.android.ui.chat.TexMathRenderer.renderUnicode("""\inf_x \top \in \to \frac{1} + \frac{a}{b}""")
+        assertTrue("Expected \\inf preserved, got: $mathOut", mathOut.contains("\\inf"))
+        assertTrue("Expected \\top preserved, got: $mathOut", mathOut.contains("\\top"))
+        assertTrue("Expected \\in -> ∈, got: $mathOut", mathOut.contains("∈"))
+        assertTrue("Expected \\to -> →, got: $mathOut", mathOut.contains("→"))
+        assertTrue("Expected second valid \\frac expanded, got: $mathOut", mathOut.contains("a/b"))
+
+        // 4. OIDC rejects non-http(s) authorize schemes and tolerates malformed percent-encoding
+        var rejectedScheme = false
+        try {
+            OidcLoopbackAuth.buildAuthorizeUrl(
+                hostOrigin = "javascript://evil.com",
+                redirectUri = "http://127.0.0.1:12345/callback",
+                pkce = OidcLoopbackAuth.generatePkceSession(),
+            )
+        } catch (_: IllegalArgumentException) {
+            rejectedScheme = true
+        }
+        assertTrue("Non-HTTP(S) authorize URL must be rejected", rejectedScheme)
+        val badPct = OidcLoopbackAuth.parseCallbackQuery("GET /callback?code=ok&error=%ZZbad HTTP/1.1")
+        assertEquals("ok", badPct.code)
+
+        // 5. EncryptedBackupCodec round-trips modelPresets & starredModels and rejects unknown KDF
+        val backup = com.hermes.android.security.EncryptedBackupCodec.DiaktorBackupPayload(
+            settings = com.hermes.android.security.EncryptedBackupCodec.BackupSettingsSnapshot(
+                modelPresets = mapOf("claude-sonnet" to com.hermes.android.ui.state.ModelPreset("high", true)),
+                starredModels = setOf("claude-sonnet", "gpt-5"),
+            )
+        )
+        val enc = com.hermes.android.security.EncryptedBackupCodec.encrypt(backup, "strong-passphrase")
+        val dec = com.hermes.android.security.EncryptedBackupCodec.decrypt(enc, "strong-passphrase").getOrThrow()
+        assertEquals(backup.settings.modelPresets, dec.settings.modelPresets)
+        assertEquals(backup.settings.starredModels, dec.settings.starredModels)
+        val badKdfBytes = String(enc).replace("PBKDF2WithHmacSHA256", "PBKDF2WithHmacSHA1").toByteArray()
+        assertTrue("Mismatched KDF must be rejected", com.hermes.android.security.EncryptedBackupCodec.decrypt(badKdfBytes, "strong-passphrase").isFailure)
+
+        // 6. Live Update notification redacts bearer tokens & uses v2 silent default channel
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val notif = Android16LiveUpdateNotifier.buildLiveTurnNotification(
+            context = ctx,
+            title = "Deploy with sk-secret1234567890abcdef123456",
+            statusText = "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+            progressPercent = null,
+            sessionId = "sess-42",
+            profileName = "ops",
+        )
+        val extras = notif.extras
+        assertFalse(extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("eyJhbGci"))
+        assertEquals("hermes_live_turns_v2", Android16LiveUpdateNotifier.CHANNEL_ID_LIVE_TURNS)
+    }
 }

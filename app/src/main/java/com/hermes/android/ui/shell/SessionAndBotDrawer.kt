@@ -211,11 +211,20 @@ fun SessionAndBotRosterContent(
     val runningSessionsCount = visibleSessions.count { !it.isArchived && it.isRunning }
     val archivedSessionsCount = visibleSessions.count { it.isArchived }
 
-    val filteredSessions = remember(visibleSessions, searchQuery, sessionFilter, projectsState.selectedProjectId, projectsState.scopedSessionIds) {
+    val filteredSessions = remember(
+        visibleSessions,
+        searchQuery,
+        sessionFilter,
+        projectsState.selectedProjectId,
+        projectsState.scopedSessionIds,
+        projectsState.isLoading,
+    ) {
         val scopedIds = projectsState.scopedSessionIds
         val projectSelected = projectsState.selectedProjectId != null
         visibleSessions.filter { session ->
-            val matchesProject = !projectSelected || scopedIds.isEmpty() || session.sessionId in scopedIds
+            val matchesProject = !projectSelected ||
+                (projectsState.isLoading && scopedIds.isEmpty()) ||
+                session.sessionId in scopedIds
             val matchesQuery = searchQuery.isBlank() ||
                 session.title.contains(searchQuery, ignoreCase = true) ||
                 session.preview.contains(searchQuery, ignoreCase = true)
@@ -333,7 +342,7 @@ fun SessionAndBotRosterContent(
                         .weight(1f)
                         .testTag("drawer_tab_chats"),
                 )
-                if (profiles.isNotEmpty()) {
+                if (profiles.isNotEmpty() || onCreateBot != null) {
                     val botsLabel = if (totalNeedsYou > 0) "Bots · $totalNeedsYou" else "Bots"
                     DrawerSegmentTab(
                         label = botsLabel,
@@ -360,7 +369,7 @@ fun SessionAndBotRosterContent(
 
         // 3. Body Content
         when {
-            activeTab == DrawerTab.BOTS && profiles.isNotEmpty() -> {
+            activeTab == DrawerTab.BOTS && (profiles.isNotEmpty() || onCreateBot != null) -> {
                 BotsTabBody(
                     profiles = profiles,
                     activeProfileName = activeProfileName,
@@ -1245,7 +1254,7 @@ private fun SessionDrawerRow(
                         IconButton(
                             onClick = { menuExpanded = true },
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(48.dp)
                                 .testTag("session_row_menu_${session.sessionId}"),
                         ) {
                             Icon(
@@ -1511,12 +1520,13 @@ private fun BotsTabBody(
                     color = cs.primaryContainer,
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onCreateBot)
                         .testTag("drawer_create_bot_button"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -1577,12 +1587,13 @@ private fun BotsTabBody(
                         color = cs.primaryContainer,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .clickable(onClick = onCreateGroupRoom)
                             .testTag("drawer_new_group_room_button"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1737,7 +1748,7 @@ private fun BotProfileCard(
                         Text(
                             text = profile.displayName.ifBlank { profile.name }.take(1).uppercase(),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
+                            color = com.hermes.android.ui.theme.SkinToColorScheme.bestOnColor(avatarColor),
                         )
                     }
                 }
@@ -1763,7 +1774,7 @@ private fun BotProfileCard(
                             IconButton(
                                 onClick = { menuOpen = true },
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(44.dp)
                                     .testTag("bot_card_menu_${profile.name}"),
                             ) {
                                 Icon(

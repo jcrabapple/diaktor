@@ -3,13 +3,13 @@ package com.hermes.android.protocol.model
 import com.hermes.android.protocol.security.SecretRedactor
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 
 // ── Hosted Multi-Bot Group Rooms (`groups.*`) ────────────────────────────────────────────────
 
@@ -194,19 +194,19 @@ data class RoomPendingAction(
 ) {
     companion object {
         fun fromJson(obj: JsonObject): RoomPendingAction? {
-            val kind = obj["kind"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
-            val memberId = obj["member_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val taskId = obj["task_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val generation = obj["execution_generation"]?.jsonPrimitive?.intOrNull ?: 1
-            val requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull
-                ?: obj["prompt_id"]?.jsonPrimitive?.contentOrNull
-            val command = obj["command"]?.jsonPrimitive?.contentOrNull
-            val description = obj["description"]?.jsonPrimitive?.contentOrNull
-            val toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull
-            val choices = runCatching {
-                obj["choices"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-            }.getOrDefault(emptyList())
-            val reason = obj["reason"]?.jsonPrimitive?.contentOrNull
+            fun str(key: String): String? = (obj[key] as? JsonPrimitive)?.contentOrNull
+            val kind = str("kind")?.takeIf { it.isNotBlank() } ?: return null
+            val memberId = str("member_id").orEmpty()
+            val taskId = str("task_id").orEmpty()
+            val generation = (obj["execution_generation"] as? JsonPrimitive)?.intOrNull ?: 1
+            val requestId = str("request_id") ?: str("prompt_id")
+            val command = str("command")
+            val description = str("description")
+            val toolName = str("tool_name")
+            val choices = (obj["choices"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                .orEmpty()
+            val reason = str("reason")
             return RoomPendingAction(
                 kind = kind,
                 memberId = memberId,

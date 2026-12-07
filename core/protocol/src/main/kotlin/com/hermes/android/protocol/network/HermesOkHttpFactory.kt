@@ -63,6 +63,25 @@ object HermesOkHttpFactory {
         transportAuthProvider = provider
     }
 
+    /**
+     * Computes a stable non-secret fingerprint of the currently resolved [TransportAuthConfig]
+     * for [endpoint] so connection pools automatically bust when mTLS certs or Cloudflare Access
+     * headers are added, rotated, or cleared.
+     */
+    fun transportAuthFingerprint(endpoint: EndpointDescriptor?): String? {
+        val resolved = runCatching { transportAuthProvider?.invoke(endpoint) }.getOrNull() ?: return null
+        if (!resolved.hasCloudflareAccess && !resolved.hasClientCert) return null
+        val md = MessageDigest.getInstance("SHA-256")
+        resolved.cfAccessClientId?.let { md.update(it.toByteArray(Charsets.UTF_8)) }
+        md.update(0)
+        resolved.cfAccessClientSecret?.let { md.update(it.toByteArray(Charsets.UTF_8)) }
+        md.update(0)
+        resolved.clientCertPkcs12Bytes?.let { md.update(it) }
+        md.update(0)
+        resolved.clientCertPassphrase?.let { md.update(it.toByteArray(Charsets.UTF_8)) }
+        return Base64.getEncoder().encodeToString(md.digest())
+    }
+
     internal val defaultHostnameVerifier: HostnameVerifier
         get() = sharedBaseClient.hostnameVerifier
 
