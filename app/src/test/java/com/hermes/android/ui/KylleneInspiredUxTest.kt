@@ -297,4 +297,45 @@ class KylleneInspiredUxTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("connection_offline_banner").assertIsDisplayed()
     }
+
+    @Test
+    fun newChatEmptyScreenDisplaysDimmedDitheredDiaktorLogoAboveAppName() {
+        val bitmap = com.hermes.android.ui.components.buildDitheredDiaktorLogoBitmap(
+            gridSize = 48,
+            alpha = 0.36f,
+            primaryTint = androidx.compose.ui.graphics.Color(0xFF7AA2F7),
+            secondaryTint = androidx.compose.ui.graphics.Color(0xFF9AA5CE),
+        )
+        var nonZeroDots = 0
+        var transparentCells = 0
+        for (y in 0 until bitmap.height) {
+            for (x in 0 until bitmap.width) {
+                val alphaByte = (bitmap.getPixel(x, y) ushr 24) and 0xFF
+                if (alphaByte == 0) {
+                    transparentCells++
+                } else {
+                    nonZeroDots++
+                    assertTrue("Dithered logo dot must remain dimmed", alphaByte in 1..115)
+                }
+            }
+        }
+        assertTrue("Expected dithered logo dots to be rendered", nonZeroDots > 40)
+        assertTrue("Expected dithered transparent gaps", transparentCells > nonZeroDots)
+
+        composeRule.setContent {
+            HermesTheme {
+                InstrumentDeckTimeline(
+                    items = emptyList(),
+                    activeModel = "opus-5.5",
+                    activeProfile = "Default",
+                    horizontalPadding = androidx.compose.ui.unit.Dp(16f),
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("new_chat_dithered_logo").assertIsDisplayed()
+        composeRule.onNodeWithText("Diaktor").assertIsDisplayed()
+    }
 }

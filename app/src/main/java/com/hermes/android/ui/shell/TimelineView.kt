@@ -121,6 +121,7 @@ import com.hermes.android.ui.chat.splitInlineThinking
 import com.hermes.android.ui.state.GoneSessionRescue
 import com.hermes.android.ui.state.QuickReactionPreset
 import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.DitheredDiaktorLogo
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -433,6 +434,9 @@ fun InstrumentDeckTimeline(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.widthIn(max = 520.dp),
             ) {
+                DitheredDiaktorLogo(
+                    size = 80.dp,
+                )
                 Text(
                     text = "Diaktor",
                     style = MaterialTheme.typography.headlineMedium,
