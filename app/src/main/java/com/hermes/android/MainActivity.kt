@@ -825,6 +825,12 @@ class MainActivity : ComponentActivity() {
                             canUndoBackupRestore = shellViewModel.hasUndoableBackupRestore()
                         }
                     },
+                    onRefreshVaultLogins = shellViewModel::refreshVaultLogins,
+                    onAddVaultLogin = shellViewModel::addVaultLogin,
+                    onRemoveVaultLogin = shellViewModel::removeVaultLogin,
+                    onClearVaultError = shellViewModel::clearVaultError,
+                    onToggleInteractiveCards = shellViewModel::setInteractiveCardsEnabled,
+                    onAgentScreenAction = shellViewModel::submitAgentScreenAction,
                     onOpenGroupRoom = shellViewModel::openGroupRoom,
                     onOpenCreateGroupRoom = shellViewModel::openCreateGroupRoomSheet,
                     onDismissCreateGroupRoom = shellViewModel::dismissCreateGroupRoomSheet,

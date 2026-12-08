@@ -2110,6 +2110,8 @@ fun SearchableSettingsScreen(
     onImportEncryptedBackup: (() -> Unit)? = null,
     canUndoBackupRestore: Boolean = false,
     onUndoBackupRestore: (() -> Unit)? = null,
+    interactiveCardsEnabled: Boolean = true,
+    onToggleInteractiveCards: (Boolean) -> Unit = {},
     initialCategory: SettingsCategory? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -2138,6 +2140,7 @@ fun SearchableSettingsScreen(
             "chat", "thinking", "reasoning", "tool", "tools", "verbose", "verbosity",
             "collapse", "collapsed", "expand", "expanded", "lines", "individual", "markdown", "display",
             "smart", "start", "instruction", "reply", "replies", "suggest", "suggested", "next", "prompt",
+            "interactive", "cards", "a2ui", "screens", "plugin",
         )
     )
     val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || matchesKeywords(
@@ -2175,6 +2178,7 @@ fun SearchableSettingsScreen(
         listOf(
             "security", "lock", "biometric", "fingerprint", "pin", "privacy", "secure", "timeout", "profile",
             "backup", "restore", "export", "import", "encrypted", "passphrase",
+            "vault", "saved", "logins", "passwords", "credentials", "2fa", "totp",
         )
     )
     val showAbout = selectedCategory == SettingsCategory.ABOUT || matchesKeywords(
@@ -2691,6 +2695,55 @@ fun SearchableSettingsScreen(
                                         Text("Install Next Prompt Plugin")
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+                item(key = "interactive_agent_cards_settings") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_interactive_cards_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "INTERACTIVE AGENT CARDS (A2UI)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Render interactive cards in chat",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Displays A2UI buttons, forms, code blocks, diff cards, and quick approvals from Hermes & gateway plugins inline in the timeline.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                ExpressiveSwitch(
+                                    checked = interactiveCardsEnabled,
+                                    onCheckedChange = onToggleInteractiveCards,
+                                    modifier = Modifier.testTag("settings_interactive_cards_toggle"),
+                                )
                             }
                         }
                     }
@@ -3352,6 +3405,43 @@ fun SearchableSettingsScreen(
                                         modifier = Modifier.testTag("settings_profile_lock_${profile.name}"),
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+                item(key = "vault_saved_logins") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_vault_logins_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "GATEWAY VAULT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Manage website logins stored in your active profile's Hermes credential vault (add logins with optional 2FA secrets or remove local entries).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            OutlinedButton(
+                                onClick = { onOpenDestination(WorkspaceDestination.VAULT_LOGINS) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .testTag("settings_open_vault_logins_button"),
+                            ) {
+                                Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(8.dp))
+                                Text("Manage Saved Logins")
                             }
                         }
                     }

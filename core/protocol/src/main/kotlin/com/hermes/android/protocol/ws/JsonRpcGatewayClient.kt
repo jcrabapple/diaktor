@@ -1475,6 +1475,134 @@ class JsonRpcGatewayClient(
             com.hermes.android.protocol.model.SessionAccountUsage.serializer(),
         )
 
+    // ── Gateway Credential Vault (Saved Logins: vault.list / vault.add / vault.remove) ───────
+
+    /**
+     * Ensures the active WebSocket is connected to [expectedServerId] before sending any vault
+     * operation so credentials entered for one gateway can never be sent to another.
+     */
+    private fun requireConnectedServer(expectedServerId: String) {
+        val connected = _state.value as? ConnectionState.Connected
+            ?: throw GatewayDisconnectedException("Not connected to the gateway.")
+        if (connected.serverId != expectedServerId) {
+            throw GatewayDisconnectedException("Gateway changed before vault call could run.")
+        }
+    }
+
+    /** `vault.list`: returns saved logins for [profile] (never includes passwords or OTP secrets). */
+    suspend fun listVaultLogins(
+        expectedServerId: String,
+        profile: String? = null,
+        timeoutMs: Long = 60_000L,
+    ): List<com.hermes.android.protocol.model.VaultLogin> {
+        requireConnectedServer(expectedServerId)
+        val params = kotlinx.serialization.json.buildJsonObject {
+            profile?.takeIf { it.isNotBlank() }?.let { put("profile", kotlinx.serialization.json.JsonPrimitive(it)) }
+        }
+        val reply = request(
+            method = "vault.list",
+            paramsSerializer = kotlinx.serialization.json.JsonObject.serializer(),
+            params = params,
+            resultSerializer = kotlinx.serialization.json.JsonElement.serializer(),
+            timeoutMs = timeoutMs,
+        )
+        return com.hermes.android.protocol.model.VaultOrigin.parseLogins(reply)
+    }
+
+    /** `vault.add`: saves a login for [origin] in [profile]'s vault and returns its assigned id. */
+    suspend fun addVaultLogin(
+        expectedServerId: String,
+        profile: String?,
+        label: String,
+        origin: String,
+        identifierType: com.hermes.android.protocol.model.LoginIdentifier,
+        identifier: String,
+        password: String,
+        otpSecret: String? = null,
+    ): String? {
+        requireConnectedServer(expectedServerId)
+        val params = kotlinx.serialization.json.buildJsonObject {
+            profile?.takeIf { it.isNotBlank() }?.let { put("profile", kotlinx.serialization.json.JsonPrimitive(it)) }
+            put("kind", kotlinx.serialization.json.JsonPrimitive("login"))
+            put("label", kotlinx.serialization.json.JsonPrimitive(label))
+            put("origin", kotlinx.serialization.json.JsonPrimitive(origin))
+            put(
+                "secret",
+                kotlinx.serialization.json.buildJsonObject {
+                    put("identifier_type", kotlinx.serialization.json.JsonPrimitive(identifierType.wire))
+                    put("identifier", kotlinx.serialization.json.JsonPrimitive(identifier))
+                    put("password", kotlinx.serialization.json.JsonPrimitive(password))
+                    otpSecret?.takeIf { it.isNotBlank() }?.let {
+                        put("otp_secret", kotlinx.serialization.json.JsonPrimitive(it))
+                    }
+                },
+            )
+        }
+        val reply = request(
+            method = "vault.add",
+            paramsSerializer = kotlinx.serialization.json.JsonObject.serializer(),
+            params = params,
+            resultSerializer = kotlinx.serialization.json.JsonElement.serializer(),
+        ) as? kotlinx.serialization.json.JsonObject
+        val idElem = reply?.get("id") as? kotlinx.serialization.json.JsonPrimitive
+        return idElem?.takeIf { it.isString }?.content
+    }
+
+    /** `vault.remove`: deletes local login [id] from [profile]'s vault; returns true if removed. */
+    suspend fun removeVaultLogin(
+        expectedServerId: String,
+        profile: String?,
+        id: String,
+    ): Boolean {
+        requireConnectedServer(expectedServerId)
+        val params = kotlinx.serialization.json.buildJsonObject {
+            profile?.takeIf { it.isNotBlank() }?.let { put("profile", kotlinx.serialization.json.JsonPrimitive(it)) }
+            put("id", kotlinx.serialization.json.JsonPrimitive(id))
+        }
+        val reply = request(
+            method = "vault.remove",
+            paramsSerializer = kotlinx.serialization.json.JsonObject.serializer(),
+            params = params,
+            resultSerializer = kotlinx.serialization.json.JsonElement.serializer(),
+        ) as? kotlinx.serialization.json.JsonObject
+        val removed = reply?.get("removed") as? kotlinx.serialization.json.JsonPrimitive
+        return removed?.content == "true"
+    }
+
+    /**
+     * Answers a pending gateway plugin `phone_show_ui` request via `/herald-push phone answer`
+     * when the `herald-push` plugin is active on the gateway.
+     */
+    suspend fun answerGatewayPluginCard(
+        sessionId: String,
+        deviceId: String,
+        key: String,
+        requestId: String,
+        result: kotlinx.serialization.json.JsonElement?,
+        error: String? = null,
+    ): Boolean {
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("device_id", kotlinx.serialization.json.JsonPrimitive(deviceId))
+            put("key", kotlinx.serialization.json.JsonPrimitive(key))
+            put("id", kotlinx.serialization.json.JsonPrimitive(requestId))
+            if (error != null) {
+                put("error", kotlinx.serialization.json.JsonPrimitive(error))
+            } else {
+                put("result", result ?: kotlinx.serialization.json.JsonNull)
+            }
+        }
+        val exec = slashExec(
+            sessionId = sessionId,
+            command = "/herald-push phone answer $body",
+        )
+        val output = exec.output?.trim().orEmpty()
+        val obj = runCatching {
+            com.hermes.android.protocol.HermesJson.parseToJsonElement(output) as? kotlinx.serialization.json.JsonObject
+        }.getOrNull()
+        val ok = (obj?.get("ok") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+        return ok
+    }
+
     internal fun computeBackoffMs(attempt: Int): Long {
         val cappedShift = min(attempt - 1, 5).coerceAtLeast(0)
         val baseMs = min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * (1L shl cappedShift))

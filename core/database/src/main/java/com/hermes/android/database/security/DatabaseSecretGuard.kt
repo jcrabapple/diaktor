@@ -47,9 +47,18 @@ object DatabaseSecretGuard {
     private val JSON_SECRET_FIELD_REGEX = Regex(
         """("(?:bearer_token|pair_code|ws_ticket|ticket|token|value|password|secret)"\s*:\s*)"(?!<REDACTED>")(?:\\.|[^"\\])*""""
     )
+    private val JSON_STRICT_SECRET_FIELD_REGEX = Regex(
+        """("(?:bearer_token|pair_code|ws_ticket|ticket|token|password|secret)"\s*:\s*)"(?!<REDACTED>")(?:\\.|[^"\\])*""""
+    )
     private val QUERY_SECRET_REGEX = Regex(
         """(?i)([?&](?:token|ticket|code|pair_code|bearer_token|ws_ticket)=)(?!<REDACTED>)[^&\s"]+"""
     )
+
+    private fun isInteractiveUiToolArgs(toolName: String?, argsJson: String?): Boolean {
+        if (toolName == "phone_show_ui") return true
+        if (toolName == "tool_call" && argsJson != null && argsJson.contains("\"phone_show_ui\"")) return true
+        return false
+    }
 
     fun isLaneBRequest(kindOrMethod: String): Boolean {
         val normalized = kindOrMethod.trim().lowercase()
@@ -76,7 +85,45 @@ object DatabaseSecretGuard {
     fun redactNullable(input: String?): String? =
         if (input == null) null else redactSecrets(input)
 
+    /**
+     * Tool args for A2UI `phone_show_ui` legitimately use `"value"` for data-model updates and
+     * form field defaults, while still forbidding every real credential key/token pattern.
+     */
+    fun redactToolArgs(toolName: String?, input: String?): String? {
+        if (input == null) return null
+        if (!isInteractiveUiToolArgs(toolName, input)) return redactSecrets(input)
+        var out = input
+        out = MOBILE_BEARER_REGEX.replace(out, "hm_$REDACTED")
+        out = GEMINI_EPHEMERAL_TOKEN_REGEX.replace(out, "auth_tokens/$REDACTED")
+        out = WS_TICKET_SUBPROTOCOL_REGEX.replace(out, "hermes-gateway-ticket.$REDACTED")
+        out = WS_TICKET_TOKEN_REGEX.replace(out, "wstick_$REDACTED")
+        out = BEARER_HEADER_REGEX.replace(out, "Bearer $REDACTED")
+        out = JSON_STRICT_SECRET_FIELD_REGEX.replace(out) { match ->
+            "${match.groupValues[1]}\"$REDACTED\""
+        }
+        out = QUERY_SECRET_REGEX.replace(out) { match ->
+            "${match.groupValues[1]}$REDACTED"
+        }
+        return out
+    }
+
     fun requireNoRawSecrets(fieldName: String, value: String?) {
+        requireNoRawSecretsInternal(fieldName, value, allowGenericValueKey = false)
+    }
+
+    private fun requireNoRawSecretsInToolArgs(toolName: String?, fieldName: String, value: String?) {
+        requireNoRawSecretsInternal(
+            fieldName = fieldName,
+            value = value,
+            allowGenericValueKey = isInteractiveUiToolArgs(toolName, value),
+        )
+    }
+
+    private fun requireNoRawSecretsInternal(
+        fieldName: String,
+        value: String?,
+        allowGenericValueKey: Boolean,
+    ) {
         if (value.isNullOrEmpty()) return
         require(!MOBILE_BEARER_PREFIX_REGEX.containsMatchIn(value)) {
             "Refusing to persist mobile bearer token in $fieldName"
@@ -93,7 +140,8 @@ object DatabaseSecretGuard {
         require(!JSON_CREDENTIAL_KEY_REGEX.containsMatchIn(value)) {
             "Refusing to persist credential field in $fieldName"
         }
-        require(!JSON_SECRET_FIELD_REGEX.containsMatchIn(value)) {
+        val secretFieldRegex = if (allowGenericValueKey) JSON_STRICT_SECRET_FIELD_REGEX else JSON_SECRET_FIELD_REGEX
+        require(!secretFieldRegex.containsMatchIn(value)) {
             "Refusing to persist unredacted JSON secret field in $fieldName"
         }
         require(!QUERY_SECRET_REGEX.containsMatchIn(value)) {
@@ -138,7 +186,7 @@ object DatabaseSecretGuard {
         require(entity.itemId.isNotBlank()) { "TimelineItemEntity.itemId must not be blank" }
         requireNoRawSecrets("TimelineItemEntity.content", entity.content)
         requireNoRawSecrets("TimelineItemEntity.renderedContent", entity.renderedContent)
-        requireNoRawSecrets("TimelineItemEntity.toolArgsJson", entity.toolArgsJson)
+        requireNoRawSecretsInToolArgs(entity.toolName, "TimelineItemEntity.toolArgsJson", entity.toolArgsJson)
         requireNoRawSecrets("TimelineItemEntity.toolResultSummary", entity.toolResultSummary)
         requireNoRawSecrets("TimelineItemEntity.inlineDiff", entity.inlineDiff)
         requireNoRawSecrets("TimelineItemEntity.displayMetadataJson", entity.displayMetadataJson)

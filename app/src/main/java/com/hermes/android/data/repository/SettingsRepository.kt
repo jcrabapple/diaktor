@@ -85,6 +85,7 @@ class SettingsRepository(
         private val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val MODEL_PRESETS_JSON = stringPreferencesKey("model_presets_json")
         private val STARRED_MODELS_JSON = stringPreferencesKey("starred_models_json")
+        private val INTERACTIVE_CARDS_ENABLED = booleanPreferencesKey("interactive_cards_enabled")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -162,6 +163,7 @@ class SettingsRepository(
                     )
                 }.getOrNull()
             } ?: emptySet(),
+            interactiveCardsEnabled = prefs[INTERACTIVE_CARDS_ENABLED] ?: true,
         )
     }
 
@@ -336,6 +338,10 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setInteractiveCardsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INTERACTIVE_CARDS_ENABLED] = enabled }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -374,5 +380,6 @@ class SettingsRepository(
         val hapticsEnabled: Boolean = true,
         val modelPresets: Map<String, com.hermes.android.ui.state.ModelPreset> = emptyMap(),
         val starredModels: Set<String> = emptySet(),
+        val interactiveCardsEnabled: Boolean = true,
     )
 }

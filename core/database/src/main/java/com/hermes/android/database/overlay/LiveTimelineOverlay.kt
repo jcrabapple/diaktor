@@ -297,7 +297,7 @@ class LiveTimelineOverlay {
         val toolState = InFlightToolState(
             toolId = toolId,
             name = name,
-            argsJson = DatabaseSecretGuard.redactNullable(argsJson),
+            argsJson = DatabaseSecretGuard.redactToolArgs(name, argsJson),
             preview = DatabaseSecretGuard.redactNullable(preview),
             startedAtMs = nowMs,
             updatedAtMs = nowMs,

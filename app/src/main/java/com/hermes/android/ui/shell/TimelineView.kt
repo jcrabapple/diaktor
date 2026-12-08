@@ -318,8 +318,12 @@ private fun groupTimelineItems(
     thinkingVerbosity: ThinkingVerbosity = ThinkingVerbosity.SUMMARY,
     toolCallVerbosity: ToolCallVerbosity = ToolCallVerbosity.COMPACT,
     toolCallLayout: ToolCallLayout = ToolCallLayout.COLLAPSED_GROUP,
+    agentScreenOwnerIds: Set<String> = emptySet(),
+    agentScreenMergedUpdateIds: Set<String> = emptySet(),
 ): List<GroupedTimelineRow> {
     val visible = items.filter { item ->
+        if (item.itemId in agentScreenMergedUpdateIds) return@filter false
+        if (item.itemId in agentScreenOwnerIds) return@filter true
         val isTool = item.itemKind == "tool_call" || item.role == "tool"
         val isReasoning = item.itemKind == "reasoning"
         when {
@@ -332,12 +336,14 @@ private fun groupTimelineItems(
     var i = 0
     while (i < visible.size) {
         val item = visible[i]
-        val isTool = item.itemKind == "tool_call" || item.role == "tool"
+        val isAgentScreenOwner = item.itemId in agentScreenOwnerIds
+        val isTool = !isAgentScreenOwner && (item.itemKind == "tool_call" || item.role == "tool")
         if (isTool && toolCallLayout == ToolCallLayout.COLLAPSED_GROUP) {
             val burst = mutableListOf<TimelineItemEntity>()
             while (i < visible.size) {
                 val cur = visible[i]
-                if (cur.itemKind == "tool_call" || cur.role == "tool") {
+                val curIsScreen = cur.itemId in agentScreenOwnerIds
+                if (!curIsScreen && (cur.itemKind == "tool_call" || cur.role == "tool")) {
                     burst.add(cur)
                     i++
                 } else {
@@ -394,6 +400,10 @@ fun InstrumentDeckTimeline(
     userReactionsByMessageId: Map<String, Set<String>> = emptyMap(),
     onReactMessage: ((messageId: String, preset: QuickReactionPreset) -> Unit)? = null,
     onDownloadHostMedia: (suspend (String) -> Result<DownloadedHostFile>)? = null,
+    interactiveCardsEnabled: Boolean = true,
+    answeredAgentScreenCallIds: Set<String> = emptySet(),
+    gatewayPluginCards: List<com.hermes.android.protocol.model.GatewayPluginCardRequest> = emptyList(),
+    onAgentScreenAction: ((toolCallId: String, surfaceId: String, payload: kotlinx.serialization.json.JsonObject, gatewayRequestId: String?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val branding = LocalHermesBranding.current
@@ -473,12 +483,33 @@ fun InstrumentDeckTimeline(
         return
     }
 
-    val grouped = remember(visibleItems, thinkingVerbosity, toolCallVerbosity, toolCallLayout) {
+    val agentScreens = remember(visibleItems, answeredAgentScreenCallIds, interactiveCardsEnabled) {
+        if (interactiveCardsEnabled) {
+            com.hermes.android.ui.chat.collectTimelineAgentScreens(visibleItems, answeredAgentScreenCallIds)
+        } else {
+            emptyMap()
+        }
+    }
+    val agentScreenMergedUpdateIds = remember(visibleItems, agentScreens, interactiveCardsEnabled) {
+        if (!interactiveCardsEnabled || agentScreens.isEmpty()) {
+            emptySet()
+        } else {
+            visibleItems.mapNotNull { item ->
+                val isTool = item.itemKind == "tool_call" || item.role == "tool"
+                if (!isTool || item.itemId in agentScreens) return@mapNotNull null
+                val screen = com.hermes.android.protocol.model.AgentScreen.fromArgsJson(item.toolName, item.toolArgsJson)
+                if (screen != null && screen.layoutProblem == null) item.itemId else null
+            }.toSet()
+        }
+    }
+    val grouped = remember(visibleItems, thinkingVerbosity, toolCallVerbosity, toolCallLayout, agentScreens, agentScreenMergedUpdateIds) {
         groupTimelineItems(
             items = visibleItems,
             thinkingVerbosity = thinkingVerbosity,
             toolCallVerbosity = toolCallVerbosity,
             toolCallLayout = toolCallLayout,
+            agentScreenOwnerIds = agentScreens.keys,
+            agentScreenMergedUpdateIds = agentScreenMergedUpdateIds,
         )
     }
     val listState = rememberLazyListState()
@@ -645,7 +676,26 @@ fun InstrumentDeckTimeline(
                     }
                     is GroupedTimelineRow.SingleItem -> {
                         val item = row.item
+                        val screenView = agentScreens[item.itemId]
                         when {
+                            screenView != null -> {
+                                com.hermes.android.ui.chat.AgentScreenCard(
+                                    cardKey = screenView.ownerItem.itemId,
+                                    screen = screenView.screen,
+                                    allowsInput = screenView.allowsInput && onAgentScreenAction != null,
+                                    isGatewayPluginCard = false,
+                                    askedEarlier = screenView.askedEarlier,
+                                    isRunning = screenView.latestItem.status == "streaming",
+                                    onAction = { surfaceId, payload ->
+                                        onAgentScreenAction?.invoke(
+                                            screenView.latestItem.toolCallId ?: screenView.latestItem.itemId,
+                                            surfaceId,
+                                            payload,
+                                            null,
+                                        )
+                                    },
+                                )
+                            }
                             item.itemKind == "tool_call" || item.role == "tool" -> {
                                 ToolTelemetryRow(
                                     toolPrefix = branding.toolPrefix,
@@ -708,6 +758,29 @@ fun InstrumentDeckTimeline(
                             }
                         }
                     }
+                }
+            }
+            if (interactiveCardsEnabled && gatewayPluginCards.isNotEmpty()) {
+                items(
+                    items = gatewayPluginCards,
+                    key = { "gateway_card:${it.requestId}" },
+                    contentType = { "gateway_agent_screen" },
+                ) { card ->
+                    com.hermes.android.ui.chat.AgentScreenCard(
+                        cardKey = "gw:${card.requestId}",
+                        screen = card.screen,
+                        allowsInput = card.requestId !in answeredAgentScreenCallIds && onAgentScreenAction != null,
+                        isGatewayPluginCard = true,
+                        isRunning = true,
+                        onAction = { surfaceId, payload ->
+                            onAgentScreenAction?.invoke(
+                                card.requestId,
+                                surfaceId,
+                                payload,
+                                card.requestId,
+                            )
+                        },
+                    )
                 }
             }
         }

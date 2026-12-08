@@ -349,7 +349,8 @@ class HermesShellViewModel(
                         current.preferredVoiceProfile != settings.preferredVoiceProfile
                     val smartChanged = current.smartStartEnabled != settings.smartStartEnabled ||
                         current.smartStartInstruction != settings.smartStartInstruction ||
-                        current.smartRepliesEnabled != settings.smartRepliesEnabled
+                        current.smartRepliesEnabled != settings.smartRepliesEnabled ||
+                        current.interactiveCardsEnabled != settings.interactiveCardsEnabled
                     val presetsChanged = current.parity.modelPresets != settings.modelPresets
                     val starredChanged = current.starredModels != settings.starredModels
                     if (!skinChanged && !engineChanged && !profileChanged && !smartChanged && !presetsChanged && !starredChanged) current
@@ -359,6 +360,7 @@ class HermesShellViewModel(
                         smartStartEnabled = settings.smartStartEnabled,
                         smartStartInstruction = settings.smartStartInstruction,
                         smartRepliesEnabled = settings.smartRepliesEnabled,
+                        interactiveCardsEnabled = settings.interactiveCardsEnabled,
                         smartReplySuggestion = if (settings.smartRepliesEnabled) current.smartReplySuggestion else null,
                         starredModels = settings.starredModels,
                         voiceSetup = current.voiceSetup.copy(
@@ -1165,6 +1167,7 @@ class HermesShellViewModel(
     }
 
     private fun attachServerObservers(server: ServerEntity) {
+        clearVaultState()
         profilesJob?.cancel()
         profilesJob = viewModelScope.launch {
             store.database.profileDao().observeProfiles(server.serverId).collect { profiles ->
@@ -5020,6 +5023,7 @@ class HermesShellViewModel(
             }
             WorkspaceDestination.HOST_CONFIG -> refreshHostConfig()
             WorkspaceDestination.LOGS -> refreshHostLogs()
+            WorkspaceDestination.VAULT_LOGINS -> refreshVaultLogins()
             WorkspaceDestination.SETTINGS -> {
                 refreshSmartRepliesPluginStatus()
                 refreshTransportAuthSummary()
@@ -6594,6 +6598,234 @@ class HermesShellViewModel(
             _uiState.value.activeSessionId?.takeIf { !LocalSessionIds.isOfflinePlaceholder(it) }?.let { sid ->
                 scheduleSmartReplyPoll(sid, afterTurnEnded = false)
             }
+        }
+    }
+
+    // ── Interactive Agent Cards (A2UI) & Gateway Vault (Saved Logins) ────────
+
+    private val vaultRefreshGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun setInteractiveCardsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(interactiveCardsEnabled = enabled) }
+        viewModelScope.launch { settingsRepository.setInteractiveCardsEnabled(enabled) }
+    }
+
+    /**
+     * Handles an interactive tap on an A2UI card (either a timeline `phone_show_ui` screen or a
+     * standalone gateway plugin card). Locks the card immediately to prevent double submission
+     * and dispatches the structured tap response into the active session.
+     */
+    fun submitAgentScreenAction(
+        toolCallId: String,
+        surfaceId: String,
+        payload: kotlinx.serialization.json.JsonObject,
+        gatewayRequestId: String? = null,
+    ) {
+        if (toolCallId in _uiState.value.answeredAgentScreenCallIds) return
+        _uiState.update { cur ->
+            cur.copy(
+                answeredAgentScreenCallIds = cur.answeredAgentScreenCallIds + toolCallId,
+                gatewayPluginCards = if (gatewayRequestId != null) {
+                    cur.gatewayPluginCards.filterNot { it.requestId == gatewayRequestId }
+                } else {
+                    cur.gatewayPluginCards
+                },
+            )
+        }
+        val tapText = com.hermes.android.protocol.model.formatAgentScreenTapMessage(payload)
+        updateComposerDraft(tapText)
+        sendCurrentDraft(queued = false)
+    }
+
+    fun clearVaultError() {
+        _uiState.update { cur ->
+            cur.copy(vault = cur.vault.copy(errorMessage = null, statusMessage = null))
+        }
+    }
+
+    fun clearVaultState() {
+        vaultRefreshGeneration.incrementAndGet()
+        _uiState.update { cur -> cur.copy(vault = VaultUiState()) }
+    }
+
+    fun refreshVaultLogins() {
+        val state = _uiState.value
+        val serverId = state.activeServer?.serverId ?: return
+        val profile = state.activeProfileName
+        if (state.connectionState !is ConnectionState.Connected) {
+            _uiState.update { cur ->
+                cur.copy(
+                    vault = cur.vault.copy(
+                        isLoading = false,
+                        boundServerId = serverId,
+                        boundProfileName = profile,
+                    ),
+                )
+            }
+            return
+        }
+        val gen = vaultRefreshGeneration.incrementAndGet()
+        _uiState.update { cur ->
+            val switched = cur.vault.boundServerId != serverId || cur.vault.boundProfileName != profile
+            cur.copy(
+                vault = cur.vault.copy(
+                    logins = if (switched) emptyList() else cur.vault.logins,
+                    isLoading = true,
+                    errorMessage = null,
+                    boundServerId = serverId,
+                    boundProfileName = profile,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                gatewayClient.listVaultLogins(
+                    expectedServerId = serverId,
+                    profile = profile,
+                )
+            }
+            if (vaultRefreshGeneration.get() != gen) return@launch
+            if (_uiState.value.activeServer?.serverId != serverId || _uiState.value.activeProfileName != profile) {
+                return@launch
+            }
+            result.fold(
+                onSuccess = { logins ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            vault = cur.vault.copy(
+                                logins = logins,
+                                isLoading = false,
+                                errorMessage = null,
+                                boundServerId = serverId,
+                                boundProfileName = profile,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            vault = cur.vault.copy(
+                                isLoading = false,
+                                errorMessage = err.message?.takeIf { it.isNotBlank() }
+                                    ?: "Could not load saved logins from the gateway.",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun addVaultLogin(
+        origin: String,
+        label: String,
+        identifierType: com.hermes.android.protocol.model.LoginIdentifier,
+        identifier: String,
+        password: String,
+        otpSecret: String?,
+        onSuccess: () -> Unit = {},
+    ) {
+        val state = _uiState.value
+        val serverId = state.activeServer?.serverId ?: return
+        val profile = state.activeProfileName
+        if (state.vault.isSaving) return
+        _uiState.update { cur ->
+            cur.copy(vault = cur.vault.copy(isSaving = true, errorMessage = null, statusMessage = null))
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                gatewayClient.addVaultLogin(
+                    expectedServerId = serverId,
+                    profile = profile,
+                    label = label,
+                    origin = origin,
+                    identifierType = identifierType,
+                    identifier = identifier,
+                    password = password,
+                    otpSecret = otpSecret,
+                )
+            }
+            if (_uiState.value.activeServer?.serverId != serverId || _uiState.value.activeProfileName != profile) {
+                _uiState.update { cur -> cur.copy(vault = cur.vault.copy(isSaving = false)) }
+                return@launch
+            }
+            result.fold(
+                onSuccess = {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            vault = cur.vault.copy(
+                                isSaving = false,
+                                errorMessage = null,
+                                statusMessage = "Saved login for $label.",
+                            ),
+                        )
+                    }
+                    onSuccess()
+                    refreshVaultLogins()
+                },
+                onFailure = { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            vault = cur.vault.copy(
+                                isSaving = false,
+                                errorMessage = err.message?.takeIf { it.isNotBlank() }
+                                    ?: "Could not save login to the gateway vault.",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun removeVaultLogin(login: com.hermes.android.protocol.model.VaultLogin) {
+        if (!login.removable) return
+        val state = _uiState.value
+        val serverId = state.activeServer?.serverId ?: return
+        val profile = state.activeProfileName
+        if (state.vault.removingId != null) return
+        // Bump generation so any in-flight list refresh cannot resurrect the login we are removing.
+        vaultRefreshGeneration.incrementAndGet()
+        _uiState.update { cur ->
+            cur.copy(vault = cur.vault.copy(removingId = login.id, errorMessage = null, statusMessage = null))
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                gatewayClient.removeVaultLogin(
+                    expectedServerId = serverId,
+                    profile = profile,
+                    id = login.id,
+                )
+            }
+            if (_uiState.value.activeServer?.serverId != serverId || _uiState.value.activeProfileName != profile) {
+                _uiState.update { cur -> cur.copy(vault = cur.vault.copy(removingId = null)) }
+                return@launch
+            }
+            result.fold(
+                onSuccess = {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            vault = cur.vault.copy(
+                                logins = cur.vault.logins.filterNot { it.id == login.id },
+                                removingId = null,
+                                statusMessage = "Removed ${login.label}.",
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            vault = cur.vault.copy(
+                                removingId = null,
+                                errorMessage = err.message?.takeIf { it.isNotBlank() }
+                                    ?: "Could not remove saved login.",
+                            ),
+                        )
+                    }
+                },
+            )
         }
     }
 

@@ -523,7 +523,7 @@ class HermesDatabaseStore(
         nowMs: Long = System.currentTimeMillis(),
     ): TimelineItemEntity {
         val inFlight = overlay.consumeTool(key, toolId)
-        val sanitizedArgs = DatabaseSecretGuard.redactNullable(toolArgsJson ?: inFlight?.argsJson)
+        val sanitizedArgs = DatabaseSecretGuard.redactToolArgs(toolName, toolArgsJson ?: inFlight?.argsJson)
         val sanitizedSummary = DatabaseSecretGuard.redactNullable(toolResultSummary ?: inFlight?.message)
         val sanitizedDiff = DatabaseSecretGuard.redactNullable(inlineDiff)
         val item = TimelineItemEntity(

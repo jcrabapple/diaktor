@@ -49,6 +49,7 @@ enum class WorkspaceDestination(
     ANALYTICS("Analytics", "Usage & billing", false),
     HOST_CONFIG("Host Config", "Schema, YAML & .env", false),
     LOGS("Host Logs", "Agent & gateway logs", false),
+    VAULT_LOGINS("Saved Logins", "Gateway credential vault", false),
     SETTINGS("Settings", "Theme, hosts & privacy", false),
     PAIRING("Pair Host", "QR & manual code", false),
 }
@@ -111,6 +112,17 @@ data class PendingMessageEntry(
 data class SmartReplySuggestion(
     val sessionId: String,
     val text: String,
+)
+
+data class VaultUiState(
+    val logins: List<com.hermes.android.protocol.model.VaultLogin> = emptyList(),
+    val isLoading: Boolean = false,
+    val isSaving: Boolean = false,
+    val removingId: String? = null,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null,
+    val boundServerId: String? = null,
+    val boundProfileName: String? = null,
 )
 
 enum class SmartRepliesPluginStatus {
@@ -210,6 +222,10 @@ data class HermesShellUiState(
     val tier2: Tier2SessionState = Tier2SessionState(),
     val groupRooms: GroupRoomsUiState = GroupRoomsUiState(),
     val parity: ParityRoadmapUiState = ParityRoadmapUiState(),
+    val vault: VaultUiState = VaultUiState(),
+    val interactiveCardsEnabled: Boolean = true,
+    val answeredAgentScreenCallIds: Set<String> = emptySet(),
+    val gatewayPluginCards: List<com.hermes.android.protocol.model.GatewayPluginCardRequest> = emptyList(),
 ) {
     val activeProfile: ProfileEntity?
         get() = profiles.firstOrNull { it.name == activeProfileName } ?: profiles.firstOrNull()

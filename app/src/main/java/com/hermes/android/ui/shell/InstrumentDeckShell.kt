@@ -347,6 +347,21 @@ fun InstrumentDeckShell(
     onImportEncryptedBackup: (() -> Unit)? = null,
     canUndoBackupRestore: Boolean = false,
     onUndoBackupRestore: (() -> Unit)? = null,
+    // Gateway Vault (Saved Logins) & Interactive Agent Cards (A2UI)
+    onRefreshVaultLogins: () -> Unit = {},
+    onAddVaultLogin: (
+        origin: String,
+        label: String,
+        identifierType: com.hermes.android.protocol.model.LoginIdentifier,
+        identifier: String,
+        password: String,
+        otpSecret: String?,
+        onSuccess: () -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onRemoveVaultLogin: (com.hermes.android.protocol.model.VaultLogin) -> Unit = {},
+    onClearVaultError: () -> Unit = {},
+    onToggleInteractiveCards: (Boolean) -> Unit = {},
+    onAgentScreenAction: ((toolCallId: String, surfaceId: String, payload: kotlinx.serialization.json.JsonObject, gatewayRequestId: String?) -> Unit)? = null,
     // Group Rooms (`groups.*`)
     onOpenGroupRoom: (String) -> Unit = {},
     onOpenCreateGroupRoom: () -> Unit = {},
@@ -995,6 +1010,23 @@ fun InstrumentDeckShell(
                                 onImportEncryptedBackup = onImportEncryptedBackup,
                                 canUndoBackupRestore = canUndoBackupRestore,
                                 onUndoBackupRestore = onUndoBackupRestore,
+                                interactiveCardsEnabled = state.interactiveCardsEnabled,
+                                onToggleInteractiveCards = onToggleInteractiveCards,
+                                modifier = contentModifier,
+                            )
+                        }
+                        state.activeWorkspaceDestination == WorkspaceDestination.VAULT_LOGINS -> {
+                            com.hermes.android.ui.controlplane.VaultLoginsScreen(
+                                serverId = state.activeServer?.serverId,
+                                serverName = state.activeServer?.serverName ?: "Hermes",
+                                profileName = state.activeProfileName,
+                                isOnline = state.connectionState is ConnectionState.Connected,
+                                vaultState = state.vault,
+                                onRefresh = onRefreshVaultLogins,
+                                onAddLogin = onAddVaultLogin,
+                                onRemoveLogin = onRemoveVaultLogin,
+                                onClearError = onClearVaultError,
+                                onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
@@ -1230,6 +1262,12 @@ fun InstrumentDeckShell(
                                     userReactionsByMessageId = state.tier2.userReactionsByMessageId,
                                     onReactMessage = onReactMessage,
                                     onDownloadHostMedia = onDownloadHostMedia,
+                                    interactiveCardsEnabled = state.interactiveCardsEnabled,
+                                    answeredAgentScreenCallIds = state.answeredAgentScreenCallIds,
+                                    gatewayPluginCards = state.gatewayPluginCards.filter {
+                                        it.sessionId == null || it.sessionId == state.activeSessionId
+                                    },
+                                    onAgentScreenAction = onAgentScreenAction,
                                     modifier = contentModifier,
                                 )
                             }
