@@ -2241,6 +2241,7 @@ fun SearchableSettingsScreen(
             "interactive", "cards", "a2ui", "screens", "plugin",
             "short", "answers", "concise", "reading", "typography", "font", "serif", "sans",
             "line", "height", "paragraph", "gap", "spacing", "width", "code", "ligatures", "wrap",
+            "outline", "heading", "headings", "jump", "section", "focus", "ruler",
         )
     )
     val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || matchesKeywords(
@@ -2923,6 +2924,49 @@ fun SearchableSettingsScreen(
                                 onCheckedChange = { onUpdateReadingPreferences(reading.copy(wrapCodeLines = it)) },
                                 switchModifier = Modifier.testTag("settings_reading_wrap_code_toggle"),
                             )
+                            ExpressiveToggleRow(
+                                title = "Heading navigation",
+                                subtitle = "Show a collapsible Jump to section outline on replies with multiple headings.",
+                                checked = reading.headingNavigation,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(headingNavigation = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_heading_nav_toggle"),
+                            )
+                            ExpressiveToggleRow(
+                                title = "Paragraph focus",
+                                subtitle = "Tap or step through one paragraph at a time while dimming surrounding text.",
+                                checked = reading.paragraphFocus,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(paragraphFocus = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_paragraph_focus_toggle"),
+                            )
+                            ExpressiveToggleRow(
+                                title = "Reading ruler",
+                                subtitle = "Overlay a subtle horizontal reading guide across the chat.",
+                                checked = reading.readingRuler,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(readingRuler = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_ruler_toggle"),
+                            )
+                            if (reading.readingRuler) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("Ruler position", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                        Text(
+                                            text = "${(reading.readingRulerPosition * 100).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
+                                            color = cs.primary,
+                                        )
+                                    }
+                                    Slider(
+                                        value = reading.readingRulerPosition,
+                                        onValueChange = { onUpdateReadingPreferences(reading.copy(readingRulerPosition = (it * 20f).roundToInt() / 20f)) },
+                                        valueRange = 0.05f..0.95f,
+                                        steps = 17,
+                                        modifier = Modifier.testTag("settings_reading_ruler_position_slider"),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

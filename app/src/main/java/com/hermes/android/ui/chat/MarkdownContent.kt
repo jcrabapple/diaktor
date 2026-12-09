@@ -1,6 +1,7 @@
 package com.hermes.android.ui.chat
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,11 +39,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -55,12 +61,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.hermes.android.ui.theme.LocalReadingPreferences
+import kotlinx.coroutines.launch
 import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.HermesMono
@@ -337,6 +345,64 @@ private fun isTableSeparator(line: String): Boolean {
 private fun splitTableRow(row: String): List<String> =
     row.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
 
+enum class OutlineEntryKind {
+    HEADING,
+    CODE,
+    TABLE,
+}
+
+data class MarkdownOutlineEntry(
+    val blockIndex: Int,
+    val level: Int,
+    val title: String,
+    val kind: OutlineEntryKind = OutlineEntryKind.HEADING,
+)
+
+fun extractMarkdownOutline(blocks: List<MarkdownBlock>): List<MarkdownOutlineEntry> {
+    val entries = mutableListOf<MarkdownOutlineEntry>()
+    var codeCount = 0
+    var tableCount = 0
+    blocks.forEachIndexed { index, block ->
+        when (block) {
+            is MarkdownBlock.Heading -> {
+                val clean = block.text.trim()
+                if (clean.isNotEmpty()) {
+                    entries += MarkdownOutlineEntry(
+                        blockIndex = index,
+                        level = block.level.coerceIn(1, 6),
+                        title = clean,
+                        kind = OutlineEntryKind.HEADING,
+                    )
+                }
+            }
+            is MarkdownBlock.CodeBlock -> {
+                codeCount++
+                val lang = block.language.trim().ifBlank { "code" }
+                entries += MarkdownOutlineEntry(
+                    blockIndex = index,
+                    level = 4,
+                    title = "Code: $lang (#$codeCount)",
+                    kind = OutlineEntryKind.CODE,
+                )
+            }
+            is MarkdownBlock.Table -> {
+                tableCount++
+                val firstHeader = block.headers.firstOrNull()?.trim().orEmpty()
+                val label = if (firstHeader.isNotEmpty()) "Table: $firstHeader" else "Table #$tableCount"
+                entries += MarkdownOutlineEntry(
+                    blockIndex = index,
+                    level = 4,
+                    title = label,
+                    kind = OutlineEntryKind.TABLE,
+                )
+            }
+            else -> Unit
+        }
+    }
+    return entries
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MarkdownContent(
     text: String,
@@ -353,8 +419,21 @@ fun MarkdownContent(
     isActiveSearchMatch: Boolean = false,
 ) {
     val blocks = remember(text) { parseMarkdownBlocks(text) }
+    val outline = remember(blocks) { extractMarkdownOutline(blocks) }
+    val headingCount = remember(outline) { outline.count { it.kind == OutlineEntryKind.HEADING } }
+    val bringIntoViewRequesters = remember(blocks.size) { List(blocks.size) { BringIntoViewRequester() } }
+    val coroutineScope = rememberCoroutineScope()
+    var outlineExpanded by remember { mutableStateOf(false) }
+    val jumpHistory = remember { mutableStateListOf<Int>() }
+    var activeOutlineBlock by remember { mutableStateOf<Int?>(null) }
+    var focusedBlockIndex by remember { mutableStateOf<Int?>(null) }
     val cs = MaterialTheme.colorScheme
     val reading = LocalReadingPreferences.current.normalized()
+    val effectiveFocusedIndex = if (reading.paragraphFocus) {
+        focusedBlockIndex?.takeIf { it in blocks.indices }
+    } else {
+        null
+    }
     val bodyFontFamily = reading.bodyFont.toFontFamily()
     val baseBodySizeSp = 15f * reading.textScale
     val bodyLineHeightSp = baseBodySizeSp * reading.lineHeightMultiplier
@@ -387,7 +466,228 @@ fun MarkdownContent(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(reading.paragraphGapDp.dp),
         ) {
-            for (block in blocks) {
+            if (reading.headingNavigation && headingCount >= 2) {
+                DisableSelection {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("markdown_outline_bar"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { outlineExpanded = !outlineExpanded }
+                                    .testTag("markdown_outline_toggle"),
+                            ) {
+                                Text(
+                                    text = if (outlineExpanded) {
+                                        "Hide outline (${outline.size})"
+                                    } else {
+                                        "Jump to section (${outline.size})"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            if (jumpHistory.isNotEmpty()) {
+                                Surface(
+                                    color = cs.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, cs.outlineVariant),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            val prev = jumpHistory.removeAt(jumpHistory.lastIndex)
+                                            activeOutlineBlock = prev
+                                            if (prev in bringIntoViewRequesters.indices) {
+                                                coroutineScope.launch {
+                                                    bringIntoViewRequesters[prev].bringIntoView()
+                                                }
+                                            }
+                                        }
+                                        .testTag("markdown_outline_back"),
+                                ) {
+                                    Text(
+                                        text = "Back",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = linkColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (outlineExpanded) {
+                            Surface(
+                                color = cs.surfaceContainerLow,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("markdown_outline_list"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    for (entry in outline) {
+                                        val indentDp = ((entry.level - 1).coerceIn(0, 3) * 10).dp
+                                        val isCurrent = activeOutlineBlock == entry.blockIndex
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isCurrent) cs.primaryContainer.copy(alpha = 0.4f) else Color.Transparent)
+                                                .clickable {
+                                                    val previous = activeOutlineBlock ?: 0
+                                                    if (previous != entry.blockIndex) {
+                                                        jumpHistory.add(previous)
+                                                    }
+                                                    activeOutlineBlock = entry.blockIndex
+                                                    outlineExpanded = false
+                                                    if (entry.blockIndex in bringIntoViewRequesters.indices) {
+                                                        coroutineScope.launch {
+                                                            bringIntoViewRequesters[entry.blockIndex].bringIntoView()
+                                                        }
+                                                    }
+                                                }
+                                                .padding(start = 6.dp + indentDp, end = 8.dp, top = 5.dp, bottom = 5.dp)
+                                                .testTag("markdown_outline_item_${entry.blockIndex}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = entry.title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isCurrent) cs.primary else cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (reading.paragraphFocus && blocks.size >= 2) {
+                DisableSelection {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("markdown_paragraph_focus_bar"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val currentIdx = effectiveFocusedIndex
+                        if (currentIdx == null) {
+                            Text(
+                                text = "Paragraph focus: tap any block to focus",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        } else {
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = currentIdx > 0) {
+                                        val prev = (currentIdx - 1).coerceAtLeast(0)
+                                        focusedBlockIndex = prev
+                                        coroutineScope.launch { bringIntoViewRequesters[prev].bringIntoView() }
+                                    }
+                                    .testTag("markdown_focus_prev"),
+                            ) {
+                                Text(
+                                    text = "Prev",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (currentIdx > 0) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            Text(
+                                text = "${currentIdx + 1}/${blocks.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HermesMono),
+                                color = cs.primary,
+                            )
+                            Surface(
+                                color = cs.surfaceContainer,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = currentIdx < blocks.lastIndex) {
+                                        val next = (currentIdx + 1).coerceAtMost(blocks.lastIndex)
+                                        focusedBlockIndex = next
+                                        coroutineScope.launch { bringIntoViewRequesters[next].bringIntoView() }
+                                    }
+                                    .testTag("markdown_focus_next"),
+                            ) {
+                                Text(
+                                    text = "Next",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (currentIdx < blocks.lastIndex) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            Surface(
+                                color = cs.surfaceContainerHigh,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { focusedBlockIndex = null }
+                                    .testTag("markdown_focus_clear"),
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            for ((blockIndex, block) in blocks.withIndex()) {
+                val isFocused = effectiveFocusedIndex == blockIndex
+                val isDimmed = effectiveFocusedIndex != null && !isFocused
+                val blockMod = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(bringIntoViewRequesters[blockIndex])
+                    .let { base ->
+                        if (reading.paragraphFocus && blocks.size >= 2) {
+                            base
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (isFocused) {
+                                        Modifier
+                                            .background(cs.surfaceContainerLow.copy(alpha = 0.85f))
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .testTag("markdown_focused_block")
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .alpha(if (isDimmed) 0.38f else 1f)
+                                .clickable {
+                                    focusedBlockIndex = if (focusedBlockIndex == blockIndex) null else blockIndex
+                                }
+                        } else {
+                            base
+                        }
+                    }
+                Box(modifier = blockMod) {
                 when (block) {
                     is MarkdownBlock.Heading -> {
                         val headingScale = when (block.level) {
@@ -590,6 +890,7 @@ fun MarkdownContent(
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
+                }
                 }
             }
         }

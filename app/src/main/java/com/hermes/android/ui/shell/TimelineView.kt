@@ -22,6 +22,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -136,6 +137,7 @@ import com.hermes.android.ui.theme.HermesMono
 import com.hermes.android.ui.theme.LocalFlatNoGlow
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReadingPreferences
 import com.hermes.android.ui.theme.LocalReducedMotion
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -724,14 +726,6 @@ fun InstrumentDeckTimeline(
                             accentColor = hermesColors.toolAccent,
                             okColor = hermesColors.ok,
                             onInspectTool = { inspectedTool = it },
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(160),
-                                fadeOutSpec = tween(140),
-                                placementSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                            ),
                         )
                     }
                     is GroupedTimelineRow.SingleItem -> {
@@ -842,6 +836,32 @@ fun InstrumentDeckTimeline(
                         },
                     )
                 }
+            }
+        }
+
+        // Optional non-interactive horizontal Reading Ruler overlay across the chat viewport.
+        val readingPrefs = LocalReadingPreferences.current.normalized()
+        if (readingPrefs.readingRuler) {
+            val rulerLineColor = cs.primary.copy(alpha = 0.55f)
+            val rulerBandColor = cs.primary.copy(alpha = 0.08f)
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("chat_reading_ruler"),
+            ) {
+                val centerY = size.height * readingPrefs.readingRulerPosition
+                val bandHalfHeight = 14.dp.toPx()
+                drawRect(
+                    color = rulerBandColor,
+                    topLeft = androidx.compose.ui.geometry.Offset(0f, (centerY - bandHalfHeight).coerceAtLeast(0f)),
+                    size = androidx.compose.ui.geometry.Size(size.width, bandHalfHeight * 2f),
+                )
+                drawLine(
+                    color = rulerLineColor,
+                    start = androidx.compose.ui.geometry.Offset(0f, centerY),
+                    end = androidx.compose.ui.geometry.Offset(size.width, centerY),
+                    strokeWidth = 1.5.dp.toPx(),
+                )
             }
         }
 
@@ -1721,14 +1741,14 @@ private fun GroupedToolBurstPill(
         mutableStateOf(hasRunning)
     }
 
-    // Keep the drawer open while tools are actively running and hold a gentle settle grace
-    // (~550ms) once finished so back-to-back tools never flap closed/open, then glide shut smoothly.
+    // Keep the drawer open while tools are actively running and hold a settle grace
+    // (~850ms) once finished so back-to-back tools never flap closed/open mid-turn.
     LaunchedEffect(hasRunning, tools.size, reducedMotion) {
         if (hasRunning) {
             autoExpandedForLive = true
         } else if (autoExpandedForLive) {
             if (!reducedMotion) {
-                delay(550L)
+                delay(850L)
             }
             autoExpandedForLive = false
         }
@@ -1746,16 +1766,12 @@ private fun GroupedToolBurstPill(
 
     val pillBorderColor by animateColorAsState(
         targetValue = if (hasRunning) accentColor.copy(alpha = 0.55f) else cs.outlineVariant,
-        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        animationSpec = tween(if (reducedMotion) 0 else 180, easing = FastOutSlowInEasing),
         label = "tool_pill_border",
     )
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = if (reducedMotion) {
-            tween(0)
-        } else {
-            tween(durationMillis = 280, easing = FastOutSlowInEasing)
-        },
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 160, easing = FastOutSlowInEasing),
         label = "tool_pill_chevron",
     )
 
@@ -1773,22 +1789,18 @@ private fun GroupedToolBurstPill(
                 .clickable {
                     DiaktorHaptics.tick(view, hapticsEnabled)
                     userExpandedOverride = !expanded
-                }
-                .animateContentSize(
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                ),
+                },
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AnimatedContent(
-                    targetState = hasRunning,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                    label = "tool_pill_leading_icon",
-                ) { running ->
-                    if (running) {
+                Box(
+                    modifier = Modifier.size(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (hasRunning) {
                         CircularProgressIndicator(
                             strokeWidth = 1.75.dp,
                             color = accentColor,
@@ -1803,33 +1815,13 @@ private fun GroupedToolBurstPill(
                         )
                     }
                 }
-                AnimatedContent(
-                    targetState = label,
-                    transitionSpec = {
-                        val enter = if (reducedMotion) {
-                            fadeIn(tween(80))
-                        } else {
-                            fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                                slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 3 }
-                        }
-                        val exit = if (reducedMotion) {
-                            fadeOut(tween(60))
-                        } else {
-                            fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-                                slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { -it / 3 }
-                        }
-                        (enter togetherWith exit).using(SizeTransform(clip = false))
-                    },
-                    label = "tool_pill_label",
-                ) { text ->
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Icon(
                     imageVector = Icons.Outlined.ChevronRight,
                     contentDescription = if (expanded) "Collapse tools" else "Expand tools",
@@ -1841,25 +1833,24 @@ private fun GroupedToolBurstPill(
             }
         }
 
-        // Single height/alpha curve (no competing nested animateContentSize, and top spacer lives
-        // inside AnimatedVisibility so there is zero end-of-collapse snap).
+        // Crisp single-curve expand/collapse with zero nested spring animations.
         AnimatedVisibility(
             visible = expanded,
             enter = if (reducedMotion) {
-                fadeIn(tween(80))
+                fadeIn(tween(0))
             } else {
                 expandVertically(
-                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
                     expandFrom = Alignment.Top,
-                ) + fadeIn(tween(durationMillis = 240, easing = FastOutSlowInEasing))
+                ) + fadeIn(tween(durationMillis = 140, easing = FastOutSlowInEasing))
             },
             exit = if (reducedMotion) {
-                fadeOut(tween(80))
+                fadeOut(tween(0))
             } else {
                 shrinkVertically(
-                    animationSpec = tween(durationMillis = 290, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
                     shrinkTowards = Alignment.Top,
-                ) + fadeOut(tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                ) + fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing))
             },
         ) {
             Column(
@@ -2268,12 +2259,6 @@ private fun ToolTelemetryRow(
             .background(cs.surfaceContainer, RoundedCornerShape(12.dp))
             .border(1.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("tool_telemetry_row"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2283,12 +2268,11 @@ private fun ToolTelemetryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AnimatedContent(
-                targetState = isRunning,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-                label = "tool_row_status_icon",
-            ) { running ->
-                if (running) {
+            Box(
+                modifier = Modifier.size(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isRunning) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
                         color = accentColor,

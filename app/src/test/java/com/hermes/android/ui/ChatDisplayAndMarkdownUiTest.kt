@@ -436,4 +436,104 @@ class ChatDisplayAndMarkdownUiTest {
         composeRule.onNodeWithText("Reading Ergonomics").assertIsDisplayed()
         composeRule.onNodeWithTag("markdown_code_block").assertIsDisplayed()
     }
+
+    @Test
+    fun headingOutlineExtractsSectionsAndSupportsJumpAndBack() {
+        val sample = """
+            # Overview
+
+            Intro paragraph.
+
+            ## Architecture
+
+            Details about architecture.
+
+            ```kotlin
+            val ok = true
+            ```
+
+            | Key | Value |
+            | --- | --- |
+            | A | 1 |
+        """.trimIndent()
+
+        val blocks = com.hermes.android.ui.chat.parseMarkdownBlocks(sample)
+        val outline = com.hermes.android.ui.chat.extractMarkdownOutline(blocks)
+        assertEquals(4, outline.size)
+        assertEquals("Overview", outline[0].title)
+        assertEquals("Architecture", outline[1].title)
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                readingPreferences = com.hermes.android.ui.theme.ReadingPreferences(headingNavigation = true),
+                reducedMotionOverride = true,
+            ) {
+                com.hermes.android.ui.chat.MarkdownContent(
+                    text = sample,
+                    onCopyCode = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("markdown_outline_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("markdown_outline_toggle").performClick()
+        composeRule.onNodeWithTag("markdown_outline_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("markdown_outline_item_${outline[1].blockIndex}").performClick()
+        composeRule.onNodeWithTag("markdown_outline_back").assertIsDisplayed()
+        composeRule.onNodeWithTag("markdown_outline_back").performClick()
+        composeRule.onNodeWithTag("markdown_outline_back").assertDoesNotExist()
+    }
+
+    @Test
+    fun paragraphFocusStepsThroughBlocksAndReadingRulerRendersInTimeline() {
+        val focusPrefs = com.hermes.android.ui.theme.ReadingPreferences(
+            paragraphFocus = true,
+            readingRuler = true,
+            readingRulerPosition = 0.45f,
+        )
+        val items = listOf(
+            TimelineItemEntity(
+                itemId = "a-p2",
+                serverId = "s1",
+                profileName = "default",
+                sessionId = "sess1",
+                role = "assistant",
+                itemKind = "message",
+                content = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.",
+                status = "committed",
+                createdAt = 1L,
+                updatedAt = 1L,
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                readingPreferences = focusPrefs,
+                reducedMotionOverride = true,
+            ) {
+                InstrumentDeckTimeline(
+                    items = items,
+                    activeModel = "claude-sonnet-4-6",
+                    activeProfile = "default",
+                    horizontalPadding = 16.dp,
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat_reading_ruler").assertExists()
+        composeRule.onNodeWithTag("markdown_paragraph_focus_bar").assertIsDisplayed()
+        composeRule.onNodeWithText("First paragraph.").performClick()
+        composeRule.onNodeWithTag("markdown_focused_block").assertIsDisplayed()
+        composeRule.onNodeWithText("1/3").assertIsDisplayed()
+        composeRule.onNodeWithTag("markdown_focus_next").performClick()
+        composeRule.onNodeWithText("2/3").assertIsDisplayed()
+        composeRule.onNodeWithTag("markdown_focus_clear").performClick()
+        composeRule.onNodeWithTag("markdown_focused_block").assertDoesNotExist()
+    }
 }

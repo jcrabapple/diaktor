@@ -34,12 +34,17 @@ data class ReadingPreferences(
     val codeLigatures: Boolean = true,
     val wrapCodeLines: Boolean = false,
     val readingWidth: ReadingWidthMode = ReadingWidthMode.FULL,
+    val headingNavigation: Boolean = true,
+    val paragraphFocus: Boolean = false,
+    val readingRuler: Boolean = false,
+    val readingRulerPosition: Float = 0.50f,
 ) {
     fun normalized(): ReadingPreferences = copy(
         textScale = textScale.coerceIn(0.85f, 1.50f),
         lineHeightMultiplier = lineHeightMultiplier.coerceIn(1.25f, 2.00f),
         paragraphGapDp = paragraphGapDp.coerceIn(6, 20),
         codeTextScale = codeTextScale.coerceIn(0.80f, 1.25f),
+        readingRulerPosition = readingRulerPosition.coerceIn(0.05f, 0.95f),
     )
 
     val isDefault: Boolean
