@@ -75,4 +75,19 @@ class SmartStartAndNextPromptRestTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun shortAnswersPromptShaperAppendsOnlyWhenEnabledAndNonSlash() {
+        val raw = "Explain Kotlin Flow cold vs hot streams."
+        assertEquals(raw, com.hermes.android.protocol.model.ShortAnswersPromptShaper.apply(raw, enabled = false))
+
+        val shaped = com.hermes.android.protocol.model.ShortAnswersPromptShaper.apply(raw, enabled = true)
+        assertTrue(shaped.startsWith(raw))
+        assertTrue(shaped.endsWith(com.hermes.android.protocol.model.ShortAnswersPromptShaper.SUFFIX))
+        assertEquals(shaped, com.hermes.android.protocol.model.ShortAnswersPromptShaper.apply(shaped, enabled = true))
+
+        val slash = "/status"
+        assertEquals(slash, com.hermes.android.protocol.model.ShortAnswersPromptShaper.apply(slash, enabled = true))
+        assertEquals("   ", com.hermes.android.protocol.model.ShortAnswersPromptShaper.apply("   ", enabled = true))
+    }
 }

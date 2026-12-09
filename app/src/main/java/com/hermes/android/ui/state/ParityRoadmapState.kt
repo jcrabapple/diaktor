@@ -118,4 +118,7 @@ data class ParityRoadmapActions(
     val onLockClarifyAnswer: ((requestId: String, questionId: String, answer: String?) -> Unit)? = null,
     val onDismissGatewayNotice: (String) -> Unit = {},
     val onLoginWithOidc: (suspend (url: String, providerHint: String?, allowLan: Boolean) -> PairOutcome)? = null,
+    val onToggleShortAnswers: (Boolean) -> Unit = {},
+    val onUpdateReadingPreferences: (com.hermes.android.ui.theme.ReadingPreferences) -> Unit = {},
+    val onResetReadingPreferences: () -> Unit = {},
 )

@@ -381,6 +381,23 @@ object SmartStartSeedBuilder {
     }
 }
 
+/**
+ * Appends a concise-reply directive to outgoing user prompts when Short Answers mode is enabled,
+ * without altering slash commands or the locally displayed user bubble text.
+ */
+object ShortAnswersPromptShaper {
+    const val SUFFIX = "[Short answers mode: keep your reply brief, direct, and easy to scan.]"
+
+    fun apply(text: String, enabled: Boolean): String {
+        if (!enabled) return text
+        val trimmed = text.trimEnd()
+        if (trimmed.isBlank()) return text
+        if (trimmed.trimStart().startsWith("/")) return text
+        if (trimmed.endsWith(SUFFIX)) return text
+        return "$trimmed\n\n$SUFFIX"
+    }
+}
+
 @Serializable
 data class SessionResumeParams(
     @SerialName("session_id") val sessionId: String,

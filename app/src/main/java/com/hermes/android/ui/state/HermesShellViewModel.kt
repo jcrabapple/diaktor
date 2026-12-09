@@ -349,6 +349,8 @@ class HermesShellViewModel(
                         current.preferredVoiceProfile != settings.preferredVoiceProfile
                     val smartChanged = current.smartStartEnabled != settings.smartStartEnabled ||
                         current.smartStartInstruction != settings.smartStartInstruction ||
+                        current.shortAnswersEnabled != settings.shortAnswersEnabled ||
+                        current.readingPreferences != settings.readingPreferences ||
                         current.smartRepliesEnabled != settings.smartRepliesEnabled ||
                         current.interactiveCardsEnabled != settings.interactiveCardsEnabled
                     val presetsChanged = current.parity.modelPresets != settings.modelPresets
@@ -359,6 +361,8 @@ class HermesShellViewModel(
                         preferredVoiceProfile = settings.preferredVoiceProfile,
                         smartStartEnabled = settings.smartStartEnabled,
                         smartStartInstruction = settings.smartStartInstruction,
+                        shortAnswersEnabled = settings.shortAnswersEnabled,
+                        readingPreferences = settings.readingPreferences,
                         smartRepliesEnabled = settings.smartRepliesEnabled,
                         interactiveCardsEnabled = settings.interactiveCardsEnabled,
                         smartReplySuggestion = if (settings.smartRepliesEnabled) current.smartReplySuggestion else null,
@@ -2493,10 +2497,14 @@ class HermesShellViewModel(
                 } else {
                     null
                 }
+                val wireText = com.hermes.android.protocol.model.ShortAnswersPromptShaper.apply(
+                    text = finalText,
+                    enabled = state.shortAnswersEnabled,
+                )
                 val params = PromptSubmitParams(
                     sessionId = sessionId,
                     profile = profileName,
-                    text = finalText,
+                    text = wireText,
                     submissionId = submissionId,
                     queued = if (queued) true else null,
                     clarifyBatch = if (gatewayClient.backendClarifyBatch) true else null,
@@ -6582,6 +6590,21 @@ class HermesShellViewModel(
         viewModelScope.launch { settingsRepository.setSmartStartInstruction(instruction) }
     }
 
+    fun setShortAnswersEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(shortAnswersEnabled = enabled) }
+        viewModelScope.launch { settingsRepository.setShortAnswersEnabled(enabled) }
+    }
+
+    fun updateReadingPreferences(preferences: com.hermes.android.ui.theme.ReadingPreferences) {
+        val normalized = preferences.normalized()
+        _uiState.update { it.copy(readingPreferences = normalized) }
+        viewModelScope.launch { settingsRepository.setReadingPreferences(normalized) }
+    }
+
+    fun resetReadingPreferences() {
+        updateReadingPreferences(com.hermes.android.ui.theme.ReadingPreferences.DEFAULT)
+    }
+
     fun setSmartRepliesEnabled(enabled: Boolean) {
         _uiState.update { cur ->
             cur.copy(
@@ -8108,6 +8131,8 @@ class HermesShellViewModel(
         settingsRepository.setToolCallsExpandedByDefault(s.toolCallsExpandedByDefault)
         settingsRepository.setSmartStartEnabled(s.smartStartEnabled)
         settingsRepository.setSmartStartInstruction(s.smartStartInstruction)
+        settingsRepository.setShortAnswersEnabled(s.shortAnswersEnabled)
+        settingsRepository.setReadingPreferences(s.readingPreferences)
         settingsRepository.setSmartRepliesEnabled(s.smartRepliesEnabled)
         settingsRepository.setVoiceEnginePreference(s.voiceEnginePreference)
         settingsRepository.setVoiceInputMode(s.voiceInputMode)

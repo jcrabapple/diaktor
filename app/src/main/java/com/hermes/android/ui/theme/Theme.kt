@@ -26,6 +26,7 @@ val LocalHermesBranding = staticCompositionLocalOf { DefaultDarkBundle.branding 
 val LocalReducedMotion = staticCompositionLocalOf { false }
 val LocalFlatNoGlow = staticCompositionLocalOf { false }
 val LocalUiDesignStyle = staticCompositionLocalOf { UiDesignStyle.EXPRESSIVE }
+val LocalReadingPreferences = staticCompositionLocalOf { ReadingPreferences.DEFAULT }
 
 @Composable
 fun HermesTheme(
@@ -36,6 +37,7 @@ fun HermesTheme(
     flatNoGlow: Boolean = false,
     uiDesignStyle: UiDesignStyle = UiDesignStyle.AUTO,
     hapticsEnabled: Boolean = true,
+    readingPreferences: ReadingPreferences = ReadingPreferences.DEFAULT,
     forceDarkStatusBarIcons: Boolean = false,
     reducedMotionOverride: Boolean? = null,
     content: @Composable () -> Unit,
@@ -95,6 +97,7 @@ fun HermesTheme(
         LocalFlatNoGlow provides flatNoGlow,
         LocalUiDesignStyle provides resolvedUiDesign,
         LocalDiaktorHapticsEnabled provides hapticsEnabled,
+        LocalReadingPreferences provides readingPreferences.normalized(),
     ) {
         MaterialTheme(
             colorScheme = bundle.colorScheme,

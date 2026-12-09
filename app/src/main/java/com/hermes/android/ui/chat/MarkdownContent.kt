@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,7 +58,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.hermes.android.ui.theme.LocalReadingPreferences
 import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.HermesMono
@@ -351,6 +354,14 @@ fun MarkdownContent(
 ) {
     val blocks = remember(text) { parseMarkdownBlocks(text) }
     val cs = MaterialTheme.colorScheme
+    val reading = LocalReadingPreferences.current.normalized()
+    val bodyFontFamily = reading.bodyFont.toFontFamily()
+    val baseBodySizeSp = 15f * reading.textScale
+    val bodyLineHeightSp = baseBodySizeSp * reading.lineHeightMultiplier
+    val bodyLetterSpacing = if (reading.wideTextSpacing) 0.12.em else 0.15.sp
+    val proseWidthModifier = reading.readingWidth.baseMaxDp?.let { baseMax ->
+        Modifier.widthIn(max = (baseMax * reading.textScale).dp)
+    } ?: Modifier.fillMaxWidth()
     val matchBg = if (isActiveSearchMatch) cs.primary else cs.primary.copy(alpha = 0.28f)
     val matchFg = if (isActiveSearchMatch) cs.onPrimary else textColor
 
@@ -374,15 +385,35 @@ fun MarkdownContent(
     val body: @Composable () -> Unit = {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(reading.paragraphGapDp.dp),
         ) {
             for (block in blocks) {
                 when (block) {
                     is MarkdownBlock.Heading -> {
+                        val headingScale = when (block.level) {
+                            1 -> 1.35f
+                            2 -> 1.18f
+                            else -> 1.05f
+                        }
                         val style = when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                            2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            1 -> MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = bodyFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (baseBodySizeSp * headingScale).sp,
+                                lineHeight = (baseBodySizeSp * headingScale * 1.3f).sp,
+                            )
+                            2 -> MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = bodyFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (baseBodySizeSp * headingScale).sp,
+                                lineHeight = (baseBodySizeSp * headingScale * 1.3f).sp,
+                            )
+                            else -> MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = bodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = (baseBodySizeSp * headingScale).sp,
+                                lineHeight = (baseBodySizeSp * headingScale * 1.3f).sp,
+                            )
                         }
                         val topPad = when (block.level) {
                             1 -> 12.dp
@@ -393,14 +424,20 @@ fun MarkdownContent(
                             text = styledInline(block.text),
                             style = style,
                             color = textColor,
-                            modifier = Modifier.padding(top = topPad),
+                            modifier = proseWidthModifier.padding(top = topPad),
                         )
                     }
                     is MarkdownBlock.Paragraph -> {
                         Text(
                             text = styledInline(block.text),
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = bodyFontFamily,
+                                fontSize = baseBodySizeSp.sp,
+                                lineHeight = bodyLineHeightSp.sp,
+                                letterSpacing = bodyLetterSpacing,
+                            ),
                             color = textColor,
+                            modifier = proseWidthModifier,
                         )
                     }
                     is MarkdownBlock.CodeBlock -> {
@@ -445,7 +482,12 @@ fun MarkdownContent(
                                     }
                                     Text(
                                         text = styledInline(item.text),
-                                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontFamily = bodyFontFamily,
+                                            fontSize = baseBodySizeSp.sp,
+                                            lineHeight = bodyLineHeightSp.sp,
+                                            letterSpacing = bodyLetterSpacing,
+                                        ),
                                         color = textColor,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -454,7 +496,10 @@ fun MarkdownContent(
                         }
                     }
                     is MarkdownBlock.NumberedList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(
+                            modifier = proseWidthModifier,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             for ((num, item) in block.items) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -465,13 +510,19 @@ fun MarkdownContent(
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             fontWeight = FontWeight.SemiBold,
                                             fontFamily = HermesMono,
+                                            fontSize = (14f * reading.textScale).sp,
                                         ),
                                         color = linkColor,
                                         modifier = Modifier.padding(top = 2.dp, end = 8.dp),
                                     )
                                     Text(
                                         text = styledInline(item),
-                                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontFamily = bodyFontFamily,
+                                            fontSize = baseBodySizeSp.sp,
+                                            lineHeight = bodyLineHeightSp.sp,
+                                            letterSpacing = bodyLetterSpacing,
+                                        ),
                                         color = textColor,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -481,8 +532,7 @@ fun MarkdownContent(
                     }
                     is MarkdownBlock.Blockquote -> {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
+                            modifier = proseWidthModifier
                                 .height(IntrinsicSize.Min)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(cs.surfaceContainerLow.copy(alpha = 0.7f))
@@ -499,8 +549,11 @@ fun MarkdownContent(
                             Text(
                                 text = styledInline(block.text),
                                 style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = bodyFontFamily,
                                     fontStyle = FontStyle.Italic,
-                                    lineHeight = 22.sp,
+                                    fontSize = (14f * reading.textScale).sp,
+                                    lineHeight = (14f * reading.textScale * reading.lineHeightMultiplier).sp,
+                                    letterSpacing = bodyLetterSpacing,
                                 ),
                                 color = secondaryTextColor,
                                 modifier = Modifier.weight(1f),
@@ -645,24 +698,35 @@ private fun SyntaxHighlightedCodeCard(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+            val reading = LocalReadingPreferences.current.normalized()
+            val codeFontSizeSp = 12f * reading.textScale * reading.codeTextScale
+            val codeLineHeightSp = codeFontSizeSp * 1.6f
+            val codeFeatures = if (reading.codeLigatures) "tnum" else "tnum, liga 0, calt 0"
             val codeScrollState = rememberScrollState()
+            val scrollMod = if (reading.wrapCodeLines) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(codeScrollState)
+            }
             Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(codeScrollState)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = scrollMod.padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Text(
                         text = highlighted,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = HermesMono,
-                            lineHeight = 20.sp,
+                            fontSize = codeFontSizeSp.sp,
+                            lineHeight = codeLineHeightSp.sp,
+                            fontFeatureSettings = codeFeatures,
                         ),
+                        softWrap = reading.wrapCodeLines,
                         color = cs.onSurface,
                     )
                 }
-                if (codeScrollState.canScrollForward) {
+                if (!reading.wrapCodeLines && codeScrollState.canScrollForward) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)

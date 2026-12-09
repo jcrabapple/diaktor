@@ -402,4 +402,38 @@ class ChatDisplayAndMarkdownUiTest {
         composeRule.onNodeWithTag("rich_preview_card_mermaid").assertIsDisplayed()
         composeRule.onNodeWithTag("rich_preview_card_svg").assertIsDisplayed()
     }
+
+    @Test
+    fun readingPreferencesRenderSerifWideSpacingAndWrappedCode() {
+        val prefs = com.hermes.android.ui.theme.ReadingPreferences(
+            bodyFont = com.hermes.android.ui.theme.ReadingBodyFont.SERIF,
+            textScale = 1.25f,
+            lineHeightMultiplier = 1.75f,
+            paragraphGapDp = 16,
+            wideTextSpacing = true,
+            codeTextScale = 1.15f,
+            codeLigatures = false,
+            wrapCodeLines = true,
+            readingWidth = com.hermes.android.ui.theme.ReadingWidthMode.CH_65,
+        )
+        assertTrue(!prefs.isDefault)
+        assertEquals(1.50f, prefs.copy(textScale = 3.0f).normalized().textScale)
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                readingPreferences = prefs,
+                reducedMotionOverride = true,
+            ) {
+                com.hermes.android.ui.chat.MarkdownContent(
+                    text = "# Reading Ergonomics\n\nLong prose paragraph for **scanning**.\n\n```kotlin\nval longLine = \"0123456789012345678901234567890123456789\"\n```",
+                    onCopyCode = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Reading Ergonomics").assertIsDisplayed()
+        composeRule.onNodeWithTag("markdown_code_block").assertIsDisplayed()
+    }
 }

@@ -69,6 +69,8 @@ object EncryptedBackupCodec {
         val hapticsEnabled: Boolean = true,
         val modelPresets: Map<String, com.hermes.android.ui.state.ModelPreset> = emptyMap(),
         val starredModels: Set<String> = emptySet(),
+        val readingPreferences: com.hermes.android.ui.theme.ReadingPreferences = com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
+        val shortAnswersEnabled: Boolean = false,
     ) {
         companion object {
             fun fromSettings(s: SettingsRepository.Settings): BackupSettingsSnapshot = BackupSettingsSnapshot(
@@ -97,6 +99,8 @@ object EncryptedBackupCodec {
                 hapticsEnabled = s.hapticsEnabled,
                 modelPresets = s.modelPresets,
                 starredModels = s.starredModels,
+                readingPreferences = s.readingPreferences,
+                shortAnswersEnabled = s.shortAnswersEnabled,
             )
         }
     }
@@ -217,6 +221,12 @@ object EncryptedBackupCodec {
         if (next.hapticsEnabled != currentSettings.hapticsEnabled) changes += "Haptics → ${if (next.hapticsEnabled) "On" else "Off"}"
         if (next.modelPresets != currentSettings.modelPresets) changes += "Model presets → ${next.modelPresets.size} saved"
         if (next.starredModels != currentSettings.starredModels) changes += "Starred models → ${next.starredModels.size} saved"
+        if (next.readingPreferences.normalized() != currentSettings.readingPreferences.normalized()) {
+            changes += "Reading typography → ${next.readingPreferences.bodyFont.label} (${(next.readingPreferences.textScale * 100).toInt()}%)"
+        }
+        if (next.shortAnswersEnabled != currentSettings.shortAnswersEnabled) {
+            changes += "Short answers → ${if (next.shortAnswersEnabled) "On" else "Off"}"
+        }
         return BackupDiffPreview(
             payload = incoming,
             serversToAdd = toAdd,

@@ -74,6 +74,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -121,9 +122,13 @@ import com.hermes.android.ui.theme.BuiltinSkins
 import com.hermes.android.ui.theme.HermesMono
 import com.hermes.android.ui.theme.LocalHermesColors
 import com.hermes.android.ui.theme.LocalReducedMotion
+import com.hermes.android.ui.theme.ReadingBodyFont
+import com.hermes.android.ui.theme.ReadingPreferences
+import com.hermes.android.ui.theme.ReadingWidthMode
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
 import com.hermes.android.ui.theme.UiDesignStyle
+import kotlin.math.roundToInt
 import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.DiaktorPullToRefreshBox
 import com.hermes.android.ui.components.ExpressiveCardGroup
@@ -2185,6 +2190,11 @@ fun SearchableSettingsScreen(
     smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
     onToggleSmartStart: (Boolean) -> Unit = {},
     onChangeSmartStartInstruction: (String) -> Unit = {},
+    shortAnswersEnabled: Boolean = false,
+    onToggleShortAnswers: (Boolean) -> Unit = {},
+    readingPreferences: ReadingPreferences = ReadingPreferences.DEFAULT,
+    onUpdateReadingPreferences: (ReadingPreferences) -> Unit = {},
+    onResetReadingPreferences: () -> Unit = {},
     smartRepliesEnabled: Boolean = true,
     smartRepliesPluginStatus: com.hermes.android.ui.state.SmartRepliesPluginStatus = com.hermes.android.ui.state.SmartRepliesPluginStatus.UNKNOWN,
     smartRepliesStatusNote: String? = null,
@@ -2229,6 +2239,8 @@ fun SearchableSettingsScreen(
             "collapse", "collapsed", "expand", "expanded", "lines", "individual", "markdown", "display",
             "smart", "start", "instruction", "reply", "replies", "suggest", "suggested", "next", "prompt",
             "interactive", "cards", "a2ui", "screens", "plugin",
+            "short", "answers", "concise", "reading", "typography", "font", "serif", "sans",
+            "line", "height", "paragraph", "gap", "spacing", "width", "code", "ligatures", "wrap",
         )
     )
     val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || matchesKeywords(
@@ -2700,6 +2712,217 @@ fun SearchableSettingsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                item(key = "short_answers_settings") {
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_short_answers_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "SHORT ANSWERS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Short answers",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = "Ask Hermes for brief, direct replies on future messages. Takes effect immediately without changing Smart Start.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                ExpressiveSwitch(
+                                    checked = shortAnswersEnabled,
+                                    onCheckedChange = onToggleShortAnswers,
+                                    modifier = Modifier.testTag("settings_short_answers_toggle"),
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "reading_typography_settings") {
+                    val reading = readingPreferences.normalized()
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_reading_typography_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "READING & TYPOGRAPHY",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = onResetReadingPreferences,
+                                    enabled = !reading.isDefault,
+                                    modifier = Modifier.testTag("settings_reading_reset_button"),
+                                ) {
+                                    Text("Reset reading")
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Body font",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                )
+                                ExpressiveSegmentedPillRow(
+                                    items = ReadingBodyFont.entries,
+                                    selectedItem = reading.bodyFont,
+                                    onSelect = { onUpdateReadingPreferences(reading.copy(bodyFont = it)) },
+                                    labelOf = { it.label },
+                                    itemTag = { "settings_reading_font_${it.name}" },
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Text size", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                    Text(
+                                        text = "${(reading.textScale * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
+                                        color = cs.primary,
+                                    )
+                                }
+                                Slider(
+                                    value = reading.textScale,
+                                    onValueChange = { onUpdateReadingPreferences(reading.copy(textScale = (it * 20f).roundToInt() / 20f)) },
+                                    valueRange = 0.85f..1.50f,
+                                    steps = 12,
+                                    modifier = Modifier.testTag("settings_reading_text_scale_slider"),
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Line height", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                    Text(
+                                        text = String.format(java.util.Locale.US, "%.2f×", reading.lineHeightMultiplier),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
+                                        color = cs.primary,
+                                    )
+                                }
+                                Slider(
+                                    value = reading.lineHeightMultiplier,
+                                    onValueChange = { onUpdateReadingPreferences(reading.copy(lineHeightMultiplier = (it * 20f).roundToInt() / 20f)) },
+                                    valueRange = 1.25f..2.00f,
+                                    steps = 14,
+                                    modifier = Modifier.testTag("settings_reading_line_height_slider"),
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Paragraph gap", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                    Text(
+                                        text = "${reading.paragraphGapDp} dp",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
+                                        color = cs.primary,
+                                    )
+                                }
+                                Slider(
+                                    value = reading.paragraphGapDp.toFloat(),
+                                    onValueChange = { onUpdateReadingPreferences(reading.copy(paragraphGapDp = it.roundToInt())) },
+                                    valueRange = 6f..20f,
+                                    steps = 13,
+                                    modifier = Modifier.testTag("settings_reading_paragraph_gap_slider"),
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Reading width (tablets & landscape)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                )
+                                ExpressiveSegmentedPillRow(
+                                    items = ReadingWidthMode.entries,
+                                    selectedItem = reading.readingWidth,
+                                    onSelect = { onUpdateReadingPreferences(reading.copy(readingWidth = it)) },
+                                    labelOf = { it.label },
+                                    itemTag = { "settings_reading_width_${it.name}" },
+                                )
+                            }
+                            ExpressiveToggleRow(
+                                title = "Wide text spacing",
+                                subtitle = "Apply WCAG 1.4.12 increased letter spacing to prose for easier scanning.",
+                                checked = reading.wideTextSpacing,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(wideTextSpacing = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_wide_spacing_toggle"),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Code block size", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                    Text(
+                                        text = "${(reading.codeTextScale * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
+                                        color = cs.primary,
+                                    )
+                                }
+                                Slider(
+                                    value = reading.codeTextScale,
+                                    onValueChange = { onUpdateReadingPreferences(reading.copy(codeTextScale = (it * 20f).roundToInt() / 20f)) },
+                                    valueRange = 0.80f..1.25f,
+                                    steps = 8,
+                                    modifier = Modifier.testTag("settings_reading_code_scale_slider"),
+                                )
+                            }
+                            ExpressiveToggleRow(
+                                title = "Code ligatures",
+                                subtitle = "Render programming ligatures in JetBrains Mono code blocks.",
+                                checked = reading.codeLigatures,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(codeLigatures = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_code_ligatures_toggle"),
+                            )
+                            ExpressiveToggleRow(
+                                title = "Wrap long code lines",
+                                subtitle = "Wrap code blocks instead of scrolling horizontally.",
+                                checked = reading.wrapCodeLines,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(wrapCodeLines = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_wrap_code_toggle"),
+                            )
                         }
                     }
                 }

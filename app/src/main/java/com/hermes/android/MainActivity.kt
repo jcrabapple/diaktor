@@ -503,6 +503,7 @@ class MainActivity : ComponentActivity() {
                 flatNoGlow = settings.flatNoGlow,
                 uiDesignStyle = settings.uiDesignStyle,
                 hapticsEnabled = settings.hapticsEnabled,
+                readingPreferences = settings.readingPreferences,
                 forceDarkStatusBarIcons = uiState.dockState == LiveDockState.FULL_VOICE_STAGE ||
                     uiState.activeLaneBPrompt != null,
             ) {
@@ -1264,6 +1265,9 @@ class MainActivity : ComponentActivity() {
         onToggleFastMode = shellViewModel::setFastMode,
         onLockClarifyAnswer = shellViewModel::lockLaneAClarifyAnswer,
         onDismissGatewayNotice = shellViewModel::dismissGatewayNotice,
+        onToggleShortAnswers = shellViewModel::setShortAnswersEnabled,
+        onUpdateReadingPreferences = shellViewModel::updateReadingPreferences,
+        onResetReadingPreferences = shellViewModel::resetReadingPreferences,
         onLoginWithOidc = { url, providerHint, allowLan ->
             shellViewModel.loginWithOidcLoopback(
                 endpointUrl = url,

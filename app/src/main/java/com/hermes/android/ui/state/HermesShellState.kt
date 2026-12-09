@@ -198,6 +198,8 @@ data class HermesShellUiState(
     val pendingSessionMessages: List<PendingMessageEntry> = emptyList(),
     val smartStartEnabled: Boolean = false,
     val smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
+    val shortAnswersEnabled: Boolean = false,
+    val readingPreferences: com.hermes.android.ui.theme.ReadingPreferences = com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
     val smartRepliesEnabled: Boolean = true,
     val smartReplySuggestion: SmartReplySuggestion? = null,
     val smartRepliesPluginStatus: SmartRepliesPluginStatus = SmartRepliesPluginStatus.UNKNOWN,

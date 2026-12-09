@@ -86,6 +86,8 @@ class SettingsRepository(
         private val MODEL_PRESETS_JSON = stringPreferencesKey("model_presets_json")
         private val STARRED_MODELS_JSON = stringPreferencesKey("starred_models_json")
         private val INTERACTIVE_CARDS_ENABLED = booleanPreferencesKey("interactive_cards_enabled")
+        private val READING_PREFERENCES_JSON = stringPreferencesKey("reading_preferences_json")
+        private val SHORT_ANSWERS_ENABLED = booleanPreferencesKey("short_answers_enabled")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -164,6 +166,15 @@ class SettingsRepository(
                 }.getOrNull()
             } ?: emptySet(),
             interactiveCardsEnabled = prefs[INTERACTIVE_CARDS_ENABLED] ?: true,
+            readingPreferences = prefs[READING_PREFERENCES_JSON]?.let { raw ->
+                runCatching {
+                    com.hermes.android.protocol.HermesJson.decodeFromString(
+                        com.hermes.android.ui.theme.ReadingPreferences.serializer(),
+                        raw,
+                    ).normalized()
+                }.getOrNull()
+            } ?: com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
+            shortAnswersEnabled = prefs[SHORT_ANSWERS_ENABLED] ?: false,
         )
     }
 
@@ -342,6 +353,20 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[INTERACTIVE_CARDS_ENABLED] = enabled }
     }
 
+    suspend fun setReadingPreferences(preferences: com.hermes.android.ui.theme.ReadingPreferences) {
+        val normalized = preferences.normalized()
+        dataStore.edit { prefs ->
+            prefs[READING_PREFERENCES_JSON] = com.hermes.android.protocol.HermesJson.encodeToString(
+                com.hermes.android.ui.theme.ReadingPreferences.serializer(),
+                normalized,
+            )
+        }
+    }
+
+    suspend fun setShortAnswersEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[SHORT_ANSWERS_ENABLED] = enabled }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -381,5 +406,7 @@ class SettingsRepository(
         val modelPresets: Map<String, com.hermes.android.ui.state.ModelPreset> = emptyMap(),
         val starredModels: Set<String> = emptySet(),
         val interactiveCardsEnabled: Boolean = true,
+        val readingPreferences: com.hermes.android.ui.theme.ReadingPreferences = com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
+        val shortAnswersEnabled: Boolean = false,
     )
 }
