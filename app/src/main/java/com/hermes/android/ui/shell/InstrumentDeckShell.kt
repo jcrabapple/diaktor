@@ -1963,23 +1963,55 @@ private fun InstrumentDeckTopBar(
                             )
                         }
                     } else {
-                        Text(
-                            text = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = cs.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        // Hermes Desktop v1.0 floating pill chat header
+                        val chatTitle = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat"
                         val profileSubtitle = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
                             ?: state.activeProfileName
-                        if (profileSubtitle.isNotBlank()) {
-                            Text(
-                                text = profileSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.85f)),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .testTag("top_bar_title_pill"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.primaryContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = profileSubtitle.ifBlank { "H" }.take(1).uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = cs.onPrimaryContainer,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
+                                    Text(
+                                        text = chatTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (profileSubtitle.isNotBlank() && screenWidth >= 360.dp) {
+                                        Text(
+                                            text = profileSubtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

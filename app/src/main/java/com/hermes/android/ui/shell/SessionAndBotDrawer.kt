@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -244,16 +245,24 @@ fun SessionAndBotRosterContent(
             .background(cs.surfaceContainerLow)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        // 1. Brand Header: Diaktor wing emblem + Host switcher + Settings gear
+        // 1. Brand Header: Hermes Desktop v1.0 blue wing badge + Host status + Settings gear
+        val connectionLabel = when (connectionState) {
+            is ConnectionState.Connected -> "Connected"
+            is ConnectionState.Connecting,
+            is ConnectionState.ProbingEndpoints -> "Connecting"
+            is ConnectionState.Reconnecting -> "Reconnecting"
+            is ConnectionState.AuthRevoked -> "Revoked"
+            else -> "Offline"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Surface(
-                color = cs.surfaceContainerHighest,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+                color = cs.primary,
+                shape = RoundedCornerShape(11.dp),
+                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.4f)),
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -273,7 +282,7 @@ fun SessionAndBotRosterContent(
             ) {
                 Text(
                     text = "Diaktor",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = cs.onSurface,
                     maxLines = 1,
                 )
@@ -288,9 +297,15 @@ fun SessionAndBotRosterContent(
                             .background(healthColor),
                     )
                     Text(
-                        text = activeServer?.serverName?.ifBlank { "Hermes" } ?: "Pair a host",
+                        text = buildString {
+                            append(activeServer?.serverName?.ifBlank { "Private server" } ?: "Pair a host")
+                            if (activeServer != null) {
+                                append(" · ")
+                                append(connectionLabel)
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
+                        color = if (connectionState is ConnectionState.Connected) healthColor else cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -316,12 +331,59 @@ fun SessionAndBotRosterContent(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // 2. Segmented [ Chats | Bots | Tools ] Pill Switcher
+        // 2. Hermes Desktop v1.0 Top "New chat" pill button
+        Surface(
+            color = cs.surfaceContainerHigh,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, cs.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onNewChat)
+                .testTag("drawer_new_chat_button"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = null,
+                    tint = cs.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "New chat",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    color = cs.primary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = cs.primary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // 3. Segmented [ Chats | Agents | Tools ] Switcher
         Surface(
             color = cs.surfaceContainer,
-            shape = RoundedCornerShape(999.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, cs.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
@@ -343,9 +405,11 @@ fun SessionAndBotRosterContent(
                         .testTag("drawer_tab_chats"),
                 )
                 if (profiles.isNotEmpty() || onCreateBot != null) {
-                    val botsLabel = if (totalNeedsYou > 0) "Bots · $totalNeedsYou" else "Bots"
+                    val badgeCount = if (totalNeedsYou > 0) totalNeedsYou else profiles.size
                     DrawerSegmentTab(
-                        label = botsLabel,
+                        label = "Agents",
+                        badgeCount = badgeCount.takeIf { it > 0 },
+                        badgeIsAlert = totalNeedsYou > 0,
                         selected = activeTab == DrawerTab.BOTS,
                         onClick = { activeTab = DrawerTab.BOTS },
                         modifier = Modifier
@@ -663,33 +727,6 @@ fun SessionAndBotRosterContent(
                 }
             }
         }
-
-        Spacer(Modifier.height(10.dp))
-
-        // 4. Pinned Bottom Action Bar: Full-width primary "+ New chat" pill
-        Button(
-            onClick = onNewChat,
-            shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = cs.primary,
-                contentColor = cs.onPrimary,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("drawer_new_chat_button"),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Edit,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "New chat",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            )
-        }
     }
 }
 
@@ -698,18 +735,24 @@ private fun DrawerSegmentTab(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    badgeCount: Int? = null,
+    badgeIsAlert: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
         color = if (selected) cs.surfaceContainerHighest else Color.Transparent,
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(9.dp),
         modifier = modifier
             .fillMaxHeight()
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick),
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            modifier = Modifier.padding(horizontal = 6.dp),
+        ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
@@ -718,6 +761,19 @@ private fun DrawerSegmentTab(
                 color = if (selected) cs.onSurface else cs.onSurfaceVariant,
                 maxLines = 1,
             )
+            if (badgeCount != null && badgeCount > 0) {
+                Surface(
+                    color = if (badgeIsAlert) cs.error else cs.primary,
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (badgeIsAlert) cs.onError else cs.onPrimary,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1159,9 +1215,13 @@ private fun SessionDrawerRow(
 
     val rowSurface: @Composable () -> Unit = {
         Surface(
-            color = if (selected) cs.surfaceContainerHigh else cs.surfaceContainerLow,
+            color = if (selected) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainerLow,
             shape = RoundedCornerShape(12.dp),
-            border = if (selected) BorderStroke(1.dp, cs.outlineVariant) else null,
+            border = when {
+                selected -> BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f))
+                session.isRunning -> BorderStroke(1.dp, cs.primary.copy(alpha = 0.30f))
+                else -> null
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
@@ -1712,12 +1772,34 @@ private fun BotProfileCard(
     val needsApproval = profile.openRequestCount > 0
 
     Surface(
-        color = if (isSelected) cs.surfaceContainerHigh else cs.surfaceContainer,
+        color = Color.Transparent,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (isSelected) cs.primary else cs.outlineVariant),
+        border = BorderStroke(
+            width = if (isSelected) 1.25.dp else 1.dp,
+            color = when {
+                isSelected -> cs.primary.copy(alpha = 0.85f)
+                isWorking -> cs.primary.copy(alpha = 0.45f)
+                else -> cs.outlineVariant.copy(alpha = 0.85f)
+            },
+        ),
         modifier = modifier
             .heightIn(min = 108.dp)
             .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = if (isSelected) {
+                        listOf(
+                            cs.primaryContainer.copy(alpha = 0.65f),
+                            cs.surfaceContainerHigh,
+                        )
+                    } else {
+                        listOf(
+                            cs.surfaceContainer,
+                            cs.surfaceContainerHigh.copy(alpha = 0.65f),
+                        )
+                    },
+                ),
+            )
             .clickable(onClick = onClick)
             .testTag("bot_roster_row_${profile.name}"),
     ) {

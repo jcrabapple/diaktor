@@ -12,7 +12,8 @@ class SkinContrastGateTest {
 
     @Test
     fun allBuiltinSkinsMeetWcagContrastInDarkAndLightPolarity() {
-        assertTrue("Expected at least 15 built-in skins including 4 high-contrast themes", BuiltinSkins.all.size >= 15)
+        assertTrue("Expected at least 16 built-in skins including Nous v1.0 and 4 high-contrast themes", BuiltinSkins.all.size >= 16)
+        assertTrue("Nous (v1.0) should be included as the default Hermes Desktop theme", BuiltinSkins.all.any { it.name == "nous" })
         assertTrue("Tokyo Night should be included as a regular theme choice", BuiltinSkins.all.any { it.name == "tokyo-night" })
         assertTrue("Catppuccin should be included as a regular theme choice", BuiltinSkins.all.any { it.name == "catppuccin" })
         val highContrastSkins = BuiltinSkins.all.filter { BuiltinSkins.isHighContrast(it.name) }

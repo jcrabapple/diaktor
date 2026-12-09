@@ -19,7 +19,7 @@ import androidx.core.view.WindowCompat
 import com.hermes.android.protocol.model.SkinPayload
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 
-private val DefaultDarkBundle = SkinToColorScheme.convert(BuiltinSkins.tokyoNight, darkTheme = true)
+private val DefaultDarkBundle = SkinToColorScheme.convert(BuiltinSkins.nous, darkTheme = true)
 
 val LocalHermesColors = staticCompositionLocalOf { DefaultDarkBundle.extendedColors }
 val LocalHermesBranding = staticCompositionLocalOf { DefaultDarkBundle.branding }
@@ -29,7 +29,7 @@ val LocalUiDesignStyle = staticCompositionLocalOf { UiDesignStyle.EXPRESSIVE }
 
 @Composable
 fun HermesTheme(
-    skin: SkinPayload = BuiltinSkins.tokyoNight,
+    skin: SkinPayload = BuiltinSkins.nous,
     themeSource: ThemeSource = ThemeSource.SYNC_WITH_SERVER,
     polarity: ThemePolarity = ThemePolarity.SYSTEM,
     pureBlackOled: Boolean = false,

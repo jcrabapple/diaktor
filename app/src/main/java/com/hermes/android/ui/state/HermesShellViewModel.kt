@@ -341,7 +341,7 @@ class HermesShellViewModel(
         viewModelScope.launch {
             settingsRepository.settings.collect { settings ->
                 val resolvedSkin = com.hermes.android.ui.theme.BuiltinSkins.findByName(settings.previewSkinName)
-                    ?: com.hermes.android.ui.theme.BuiltinSkins.tokyoNight
+                    ?: com.hermes.android.ui.theme.BuiltinSkins.nous
                 _uiState.update { current ->
                     val skinChanged = current.activeSkin.name != resolvedSkin.name
                     val engineChanged = current.voiceSetup.selectedEngine != settings.voiceEnginePreference

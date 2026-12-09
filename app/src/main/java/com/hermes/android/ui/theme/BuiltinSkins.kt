@@ -16,6 +16,43 @@ object BuiltinSkins {
         "help_header" to "(^_^)? Available Commands",
     )
 
+    val nous = SkinPayload(
+        name = "nous",
+        description = "Nous (v1.0) — Hermes Desktop dark obsidian & Nous blue",
+        colors = mapOf(
+            "background" to "#0D1117",
+            "banner_border" to "#30363D", "banner_title" to "#E6EDF3", "banner_accent" to "#4A84FE",
+            "banner_dim" to "#7D8590", "banner_text" to "#E6EDF3", "ui_text" to "#E6EDF3",
+            "ui_accent" to "#4A84FE", "ui_label" to "#79C0FF", "ui_ok" to "#3FB950",
+            "ui_error" to "#F85149", "ui_warn" to "#D29922",
+            "prompt" to "#E6EDF3", "input_rule" to "#30363D", "response_border" to "#4A84FE",
+            "status_bar_bg" to "#010409", "status_bar_text" to "#E6EDF3",
+            "status_bar_strong" to "#4A84FE", "status_bar_dim" to "#7D8590",
+            "status_bar_good" to "#3FB950", "status_bar_warn" to "#D29922", "status_bar_bad" to "#FF8C42",
+            "status_bar_critical" to "#F85149", "session_label" to "#79C0FF",
+            "session_border" to "#30363D", "completion_menu_bg" to "#161B22",
+            "completion_menu_current_bg" to "#1D2E4F", "selection_bg" to "#17243A",
+            "shell_dollar" to "#BC8CFF", "voice_status_bg" to "#010409",
+        ),
+        lightColors = mapOf(
+            "background" to "#FFFFFF",
+            "banner_border" to "#D0D7DE", "banner_title" to "#1F2328", "banner_accent" to "#0053FD",
+            "banner_dim" to "#656D76", "banner_text" to "#1F2328", "ui_text" to "#1F2328",
+            "ui_accent" to "#0053FD", "ui_label" to "#0969DA", "ui_ok" to "#1A7F37",
+            "ui_error" to "#CF222E", "ui_warn" to "#9A6700",
+            "prompt" to "#1F2328", "input_rule" to "#D0D7DE", "response_border" to "#0053FD",
+            "status_bar_bg" to "#F6F8FA", "status_bar_text" to "#1F2328",
+            "status_bar_strong" to "#0053FD", "status_bar_dim" to "#656D76",
+            "status_bar_good" to "#1A7F37", "status_bar_warn" to "#9A6700", "status_bar_bad" to "#BC4C00",
+            "status_bar_critical" to "#CF222E", "session_label" to "#0969DA",
+            "session_border" to "#D0D7DE", "completion_menu_bg" to "#F6F8FA",
+            "completion_menu_current_bg" to "#E3EDFF", "selection_bg" to "#DAE7FD",
+            "shell_dollar" to "#8250DF", "voice_status_bg" to "#010409",
+        ),
+        branding = hermesBranding,
+        toolPrefix = "┊",
+    )
+
     val tokyoNight = SkinPayload(
         name = "tokyo-night",
         description = "Tokyo Night — deep storm indigo, electric blue, and soft violet",
@@ -442,6 +479,7 @@ object BuiltinSkins {
     )
 
     val all: List<SkinPayload> = listOf(
+        nous,
         tokyoNight,
         catppuccin,
         hcObsidian,
@@ -468,6 +506,7 @@ object BuiltinSkins {
     }
 
     fun displayLabel(skinName: String): String = when (skinName.lowercase()) {
+        "nous" -> "Nous (v1.0)"
         "tokyo-night" -> "Tokyo Night"
         "catppuccin" -> "Catppuccin"
         "hc-obsidian" -> "Obsidian HC"

@@ -391,17 +391,58 @@ private fun TextReadyComposerDock(
         }
     }
 
-    // Modern floating composer card with expressive morphing primary action and adaptive model pill wrap.
-    Surface(
-        color = cs.surfaceContainerHigh,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, cs.outlineVariant),
-        shadowElevation = if (flatNoGlow) 0.dp else 2.dp,
+    val reducedMotion = LocalReducedMotion.current
+    val nousGradientColors = remember {
+        listOf(
+            Color(0xFF4F8CFF), // Nous blue
+            Color(0xFF8B5CF6), // Violet bridge
+            Color(0xFFFF8C42), // Nous warm orange
+        )
+    }
+    val arcProgress = if (isGenerating && !reducedMotion && !flatNoGlow) {
+        val transition = rememberInfiniteTransition(label = "nous_composer_arc")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "nous_arc_phase",
+        ).value
+    } else {
+        0f
+    }
+
+    // Hermes Desktop v1.0 floating composer surface with subtle Nous gradient hairline & active arc border.
+    val composerShape = RoundedCornerShape(22.dp)
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .testTag("text_composer_dock"),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        Surface(
+            color = cs.surfaceContainerHigh,
+            shape = composerShape,
+            border = if (isGenerating && !flatNoGlow) {
+                BorderStroke(
+                    width = 1.5.dp,
+                    brush = Brush.sweepGradient(
+                        0f to Color.Transparent,
+                        (0.15f + arcProgress * 0.5f).coerceIn(0.05f, 0.90f) to Color(0xFF4F8CFF),
+                        (0.32f + arcProgress * 0.5f).coerceIn(0.10f, 0.95f) to Color(0xFF8B5CF6),
+                        (0.48f + arcProgress * 0.5f).coerceIn(0.15f, 0.99f) to Color(0xFFFF8C42),
+                        1f to Color.Transparent,
+                    ),
+                )
+            } else {
+                BorderStroke(1.dp, cs.outlineVariant)
+            },
+            shadowElevation = if (flatNoGlow) 0.dp else 3.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("text_composer_dock"),
+        ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
             val wrapModelPill = maxWidth < 360.dp || fontScale >= 1.15f
@@ -806,6 +847,23 @@ private fun TextReadyComposerDock(
                 }
             }
             }
+        }
+        }
+        // Signature Hermes Desktop v1.0 Nous gradient hairline along the bottom edge of the composer
+        if (!flatNoGlow && !isGenerating) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .height(1.5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent) + nousGradientColors.map { it.copy(alpha = 0.72f) } + listOf(Color.Transparent),
+                        ),
+                    ),
+            )
         }
     }
 }

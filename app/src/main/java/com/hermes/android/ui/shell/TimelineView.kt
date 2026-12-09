@@ -91,6 +91,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +125,7 @@ import com.hermes.android.ui.state.QuickReactionPreset
 import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.DitheredDiaktorLogo
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
+import com.hermes.android.ui.theme.LocalFlatNoGlow
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
 import com.hermes.android.ui.theme.LocalReducedMotion
@@ -433,27 +436,44 @@ fun InstrumentDeckTimeline(
             )
             return
         }
+        val flatNoGlow = LocalFlatNoGlow.current
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .padding(horizontal = horizontalPadding),
             contentAlignment = Alignment.Center,
         ) {
+            // Subtle atmospheric radial glow behind the Hermes wing emblem (respects Flat / No-Glow mode)
+            if (!flatNoGlow) {
+                Box(
+                    modifier = Modifier
+                        .size(260.dp)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    cs.primary.copy(alpha = 0.14f),
+                                    cs.tertiary.copy(alpha = 0.05f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.widthIn(max = 520.dp),
             ) {
                 DitheredDiaktorLogo(
-                    size = 80.dp,
+                    size = 88.dp,
                 )
                 Text(
                     text = "Diaktor",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = cs.onBackground,
                 )
                 Text(
-                    text = if (activeProfile.isNotBlank()) "Hermes ($activeProfile)" else "Hermes",
+                    text = if (activeProfile.isNotBlank()) "Hermes · $activeProfile" else "Hermes",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -462,14 +482,25 @@ fun InstrumentDeckTimeline(
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, cs.outlineVariant),
                 ) {
-                    Text(
-                        text = activeModel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurfaceVariant,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary),
+                        )
+                        Text(
+                            text = activeModel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1122,13 +1153,13 @@ private fun UserMessageBubble(
     ) {
         Surface(
             color = if (isFailed || isPending) cs.surfaceContainerHigh else cs.primaryContainer,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
             border = BorderStroke(
                 1.dp,
                 when {
                     isFailed -> cs.error.copy(alpha = 0.6f)
                     isPending -> hermesColors.warn.copy(alpha = 0.6f)
-                    else -> cs.primary.copy(alpha = 0.25f)
+                    else -> cs.outlineVariant.copy(alpha = 0.85f)
                 },
             ),
             shadowElevation = 0.dp,
@@ -1352,10 +1383,24 @@ private fun AssistantMessageBlock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Surface(
+                    color = cs.primaryContainer,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.size(22.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = responseLabel.ifBlank { "H" }.take(1).uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
+                }
                 Text(
                     text = responseLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.primary,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
                 )
                 if (item.itemKind == "voice_transcript") {
                     Text(
@@ -1504,53 +1549,61 @@ private fun CollapsibleReasoningPill(
     val cs = MaterialTheme.colorScheme
     var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
 
-    Column(
+    // Hermes Desktop v1.0 rounded "Thought ... Show" bar (flat hairline divider when expanded, no card-in-card)
+    Surface(
+        color = cs.surfaceContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, cs.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("reasoning_disclosure"),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Psychology,
-                contentDescription = null,
-                tint = cs.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = if (isStreaming) "Thinking…" else "Reasoning",
-                style = MaterialTheme.typography.labelMedium,
-                color = cs.onSurfaceVariant,
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
-                contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
-                tint = cs.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Surface(
-                color = cs.surfaceContainerLow,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, cs.outlineVariant),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        text = reasoningText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp),
-                    )
+                Icon(
+                    imageVector = Icons.Outlined.Psychology,
+                    contentDescription = null,
+                    tint = if (isStreaming) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (isStreaming) "Thinking…" else "Thought",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (expanded) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = cs.onSurfaceVariant,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                    contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.7f))
+                    SelectionContainer {
+                        Text(
+                            text = reasoningText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }
