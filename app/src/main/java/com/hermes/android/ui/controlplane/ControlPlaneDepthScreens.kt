@@ -350,48 +350,54 @@ fun HostLogsScreen(
             )
         }
 
-        if (filtered.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (isLoading) "Loading host logs…" else "No matching log lines.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant,
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("logs_list"),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                itemsIndexed(filtered, key = { idx, _ -> idx }) { _, line ->
-                    val upper = line.uppercase()
-                    val lineColor = when {
-                        "ERROR" in upper || "EXCEPTION" in upper || "TRACEBACK" in upper -> cs.error
-                        "WARN" in upper -> hermesColors.warn
-                        else -> cs.onSurface
-                    }
-                    Surface(
-                        color = cs.surfaceContainer,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = lineColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+        com.hermes.android.ui.components.DiaktorPullToRefreshBox(
+            isLoading = isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isLoading) "Loading host logs…" else "No matching log lines.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("logs_list"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(filtered, key = { idx, _ -> idx }) { _, line ->
+                        val upper = line.uppercase()
+                        val lineColor = when {
+                            "ERROR" in upper || "EXCEPTION" in upper || "TRACEBACK" in upper -> cs.error
+                            "WARN" in upper -> hermesColors.warn
+                            else -> cs.onSurface
+                        }
+                        Surface(
+                            color = cs.surfaceContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = lineColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }

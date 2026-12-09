@@ -441,11 +441,17 @@ fun KanbanScreen(
         }
 
         // 3. Body: Mobile-First List View OR Horizontal Peeking Board View
+        com.hermes.android.ui.components.DiaktorPullToRefreshBox(
+            isLoading = state.isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
         if (filteredTasks.isEmpty() && !state.isLoading) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .padding(32.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -476,8 +482,7 @@ fun KanbanScreen(
         } else if (viewMode == KanbanViewMode.LIST) {
             LazyColumn(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .testTag("kanban_list_view"),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -576,8 +581,7 @@ fun KanbanScreen(
             }
             LazyRow(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .testTag("kanban_board_view"),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -645,6 +649,7 @@ fun KanbanScreen(
                     }
                 }
             }
+        }
         }
     }
 

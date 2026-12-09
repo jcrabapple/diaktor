@@ -2,9 +2,15 @@ package com.hermes.android.ui.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -143,6 +149,13 @@ import com.hermes.android.ui.workspace.UnifiedDiffSheet
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private sealed interface StageRoute {
+    data object Pairing : StageRoute
+    data object Hub : StageRoute
+    data object Chat : StageRoute
+    data class Destination(val dest: WorkspaceDestination) : StageRoute
+}
 
 /**
  * Root adaptive Instrument Deck shell (`docs/DESIGN.md` §§5–7):
@@ -671,7 +684,11 @@ fun InstrumentDeckShell(
                     )
                 }
 
-                if (chatSearchOpen && isInChatTimeline) {
+                AnimatedVisibility(
+                    visible = chatSearchOpen && isInChatTimeline,
+                    enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically(tween(170, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+                    exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+                ) {
                     InChatSearchBar(
                         query = chatSearchQuery,
                         matchIndex = chatSearchMatchIndex,
@@ -828,8 +845,20 @@ fun InstrumentDeckShell(
                         Modifier.fillMaxSize()
                     }
 
-                    when {
-                        state.showPairingScreen || state.activeWorkspaceDestination == WorkspaceDestination.PAIRING -> {
+                    val stageRoute = when {
+                        state.showPairingScreen || state.activeWorkspaceDestination == WorkspaceDestination.PAIRING -> StageRoute.Pairing
+                        state.workspaceHubOpen -> StageRoute.Hub
+                        state.activeWorkspaceDestination != null -> StageRoute.Destination(state.activeWorkspaceDestination)
+                        else -> StageRoute.Chat
+                    }
+
+                    Crossfade(
+                        targetState = stageRoute,
+                        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 150, easing = FastOutSlowInEasing),
+                        label = "stage_route_crossfade",
+                    ) { route ->
+                    when (route) {
+                        StageRoute.Pairing -> {
                             PairingScreen(
                                 onPairHost = onPairHost,
                                 onLoginWithPassword = onLoginWithPassword,
@@ -838,7 +867,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.workspaceHubOpen -> {
+                        StageRoute.Hub -> {
                             WorkspaceHubOverlay(
                                 onSelectDestination = { dest -> onNavigateWorkspace(dest) },
                                 onDismiss = { onOpenWorkspaceHub(false) },
@@ -855,7 +884,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.HOME -> {
+                        StageRoute.Destination(WorkspaceDestination.HOME) -> {
                             ConsoleHomeScreen(
                                 serverName = state.activeServer?.serverName ?: "Hermes",
                                 isOnline = state.connectionState is ConnectionState.Connected,
@@ -897,7 +926,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.GROUP_ROOM -> {
+                        StageRoute.Destination(WorkspaceDestination.GROUP_ROOM) -> {
                             GroupRoomScreen(
                                 state = state.groupRooms,
                                 onBack = navigateBack,
@@ -923,7 +952,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.KANBAN -> {
+                        StageRoute.Destination(WorkspaceDestination.KANBAN) -> {
                             KanbanScreen(
                                 state = state.controlPlane.kanban,
                                 availableProfiles = state.profiles.map { it.name },
@@ -942,7 +971,7 @@ fun InstrumentDeckShell(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.SETTINGS -> {
+                        StageRoute.Destination(WorkspaceDestination.SETTINGS) -> {
                             SearchableSettingsScreen(
                                 themeSource = themeSource,
                                 themePolarity = themePolarity,
@@ -1016,7 +1045,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.VAULT_LOGINS -> {
+                        StageRoute.Destination(WorkspaceDestination.VAULT_LOGINS) -> {
                             com.hermes.android.ui.controlplane.VaultLoginsScreen(
                                 serverId = state.activeServer?.serverId,
                                 serverName = state.activeServer?.serverName ?: "Hermes",
@@ -1031,7 +1060,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.STARMAP -> {
+                        StageRoute.Destination(WorkspaceDestination.STARMAP) -> {
                             StarmapScreen(
                                 profileName = state.activeProfileName,
                                 graph = state.controlPlane.starmap,
@@ -1041,7 +1070,7 @@ fun InstrumentDeckShell(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.CRON -> {
+                        StageRoute.Destination(WorkspaceDestination.CRON) -> {
                             CronJobsScreen(
                                 jobs = state.controlPlane.cronJobs,
                                 isLoading = state.controlPlane.isLoading,
@@ -1060,7 +1089,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.SKILLS_MCP -> {
+                        StageRoute.Destination(WorkspaceDestination.SKILLS_MCP) -> {
                             SkillsMcpPluginsScreen(
                                 skills = state.controlPlane.skills,
                                 mcpServers = state.controlPlane.mcpServers,
@@ -1088,7 +1117,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.MEMORY -> {
+                        StageRoute.Destination(WorkspaceDestination.MEMORY) -> {
                             MemoryScreen(
                                 status = state.controlPlane.memoryStatus,
                                 memoryCards = state.controlPlane.memoryCards,
@@ -1101,7 +1130,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.CONNECTORS -> {
+                        StageRoute.Destination(WorkspaceDestination.CONNECTORS) -> {
                             ConnectorsAndWebhooksScreen(
                                 platforms = state.controlPlane.messagingPlatforms,
                                 webhooks = state.controlPlane.webhooks,
@@ -1112,7 +1141,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.ANALYTICS -> {
+                        StageRoute.Destination(WorkspaceDestination.ANALYTICS) -> {
                             AnalyticsScreen(
                                 analytics = state.controlPlane.analytics,
                                 selectedDays = state.controlPlane.analyticsDays,
@@ -1123,7 +1152,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.HOST_CONFIG -> {
+                        StageRoute.Destination(WorkspaceDestination.HOST_CONFIG) -> {
                             com.hermes.android.ui.controlplane.HostConfigScreen(
                                 state = state.parity.hostConfig,
                                 activeProfileName = state.activeProfileName,
@@ -1136,7 +1165,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.LOGS -> {
+                        StageRoute.Destination(WorkspaceDestination.LOGS) -> {
                             com.hermes.android.ui.controlplane.HostLogsScreen(
                                 lines = state.controlPlane.hostLogLines,
                                 selectedFile = state.controlPlane.hostLogFile,
@@ -1151,7 +1180,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.COMMAND_CENTER -> {
+                        StageRoute.Destination(WorkspaceDestination.COMMAND_CENTER) -> {
                             CommandCenterScreen(
                                 state = state.commandCenter,
                                 onRefresh = onRefreshCommandCenter,
@@ -1163,7 +1192,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.FILES_GIT -> {
+                        StageRoute.Destination(WorkspaceDestination.FILES_GIT) -> {
                             FilesAndGitScreen(
                                 state = state.filesGit,
                                 softWrapDiffs = state.softWrapDiffs,
@@ -1198,7 +1227,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.ARTIFACTS -> {
+                        StageRoute.Destination(WorkspaceDestination.ARTIFACTS) -> {
                             ArtifactsDestinationView(
                                 artifacts = state.artifacts,
                                 activeArtifact = state.activeArtifact,
@@ -1211,7 +1240,7 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination == WorkspaceDestination.TERMINAL -> {
+                        StageRoute.Destination(WorkspaceDestination.TERMINAL) -> {
                             TerminalOutputScreen(
                                 streams = state.terminalStreams,
                                 onCopy = onCopyText,
@@ -1219,14 +1248,14 @@ fun InstrumentDeckShell(
                                 modifier = contentModifier,
                             )
                         }
-                        state.activeWorkspaceDestination != null -> {
+                        is StageRoute.Destination -> {
                             WorkspacePlaceholderDestination(
-                                destination = state.activeWorkspaceDestination,
+                                destination = route.dest,
                                 onBack = navigateBack,
                                 modifier = contentModifier,
                             )
                         }
-                        else -> {
+                        StageRoute.Chat -> {
                             key(state.activeSessionId) {
                                 InstrumentDeckTimeline(
                                     items = state.timeline,
@@ -1273,6 +1302,7 @@ fun InstrumentDeckShell(
                                 )
                             }
                         }
+                    }
                     }
                 }
 
@@ -1377,19 +1407,27 @@ fun InstrumentDeckShell(
 
                 // Smart Replies chip: shown only above an empty composer when idle, enabled, and no Lane A card is blocking.
                 val smartReply = state.smartReplySuggestion
-                if (smartReply != null &&
+                var lastSmartReplyText by remember { mutableStateOf(smartReply?.text.orEmpty()) }
+                if (smartReply != null) lastSmartReplyText = smartReply.text
+                val showSmartReply = smartReply != null &&
                     state.smartRepliesEnabled &&
                     isInChatTimeline &&
                     !hasBlockingLaneA &&
                     !state.isGenerating &&
                     state.composerDraft.isEmpty() &&
                     state.dockState == LiveDockState.TEXT_COMPOSER
+                AnimatedVisibility(
+                    visible = showSmartReply,
+                    enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+                    exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
                 ) {
-                    SmartReplySuggestionChip(
-                        text = smartReply.text,
-                        onUse = onUseSmartReply,
-                        onDismiss = onDismissSmartReply,
-                    )
+                    if (lastSmartReplyText.isNotEmpty()) {
+                        SmartReplySuggestionChip(
+                            text = smartReply?.text ?: lastSmartReplyText,
+                            onUse = onUseSmartReply,
+                            onDismiss = onDismissSmartReply,
+                        )
+                    }
                 }
 
                 // Morphing Bottom Live Dock — ALWAYS keeps active voice call mini-bar mounted,
@@ -1536,15 +1574,21 @@ fun InstrumentDeckShell(
                     centerStageWithDock(Modifier.weight(1f))
 
                     // Toggleable Right Context Pane (stream state lives in state.contextPaneState above this conditional!)
-                    if (state.rightContextPaneOpen) {
-                        VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        TabletRightContextPane(
-                            state = state.contextPaneState,
-                            onSelectTab = onSelectContextPaneTab,
-                            modifier = Modifier
-                                .width(if (isExpandedTablet) 340.dp else 280.dp)
-                                .fillMaxHeight(),
-                        )
+                    AnimatedVisibility(
+                        visible = state.rightContextPaneOpen,
+                        enter = if (reducedMotion) fadeIn(tween(0)) else expandHorizontally(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+                        exit = if (reducedMotion) fadeOut(tween(0)) else shrinkHorizontally(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                    ) {
+                        Row(modifier = Modifier.fillMaxHeight()) {
+                            VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            TabletRightContextPane(
+                                state = state.contextPaneState,
+                                onSelectTab = onSelectContextPaneTab,
+                                modifier = Modifier
+                                    .width(if (isExpandedTablet) 340.dp else 280.dp)
+                                    .fillMaxHeight(),
+                            )
+                        }
                     }
                 }
             }

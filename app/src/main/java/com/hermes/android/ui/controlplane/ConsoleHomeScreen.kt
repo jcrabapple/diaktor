@@ -58,6 +58,7 @@ import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.protocol.model.CronJobSummary
 import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.DiaktorPullToRefreshBox
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -192,10 +193,15 @@ fun ConsoleHomeScreen(
             }
         }
 
-        LazyColumn(
+        DiaktorPullToRefreshBox(
+            onRefresh = onRefresh,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
+                .fillMaxWidth(),
+        ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
                 .testTag("console_home_list"),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -923,6 +929,7 @@ fun ConsoleHomeScreen(
             }
 
             item(key = "home_spacer") { Spacer(Modifier.height(12.dp)) }
+        }
         }
     }
 }

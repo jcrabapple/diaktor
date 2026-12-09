@@ -1,8 +1,17 @@
 package com.hermes.android.ui.interruptions
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -112,103 +121,122 @@ fun LaneACardStack(
         }
     }
 
-    if (isMinimized) {
-        val label = buildString {
-            append(if (active.kind == "clarify") "Question waiting" else "Approval waiting")
-            if (totalCount > 1) append(" · +${totalCount - 1} more")
-        }
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                color = hermesColors.warnContainer,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, hermesColors.warn.copy(alpha = 0.75f)),
-                shadowElevation = 3.dp,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { minimizedRequestId = null }
-                    .testTag("lane_a_minimized_pill"),
+    val stackReducedMotion = LocalReducedMotion.current
+    val stackView = LocalView.current
+    val stackHapticsEnabled = LocalDiaktorHapticsEnabled.current
+
+    AnimatedContent(
+        targetState = isMinimized,
+        transitionSpec = {
+            if (stackReducedMotion) {
+                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+            } else {
+                (fadeIn(tween(150, easing = FastOutSlowInEasing)) + scaleIn(tween(170, easing = FastOutSlowInEasing), initialScale = 0.94f)) togetherWith
+                    (fadeOut(tween(110)) + scaleOut(tween(130), targetScale = 0.94f))
+            }
+        },
+        label = "lane_a_minimize_expand",
+    ) { minimized ->
+        if (minimized) {
+            val label = buildString {
+                append(if (active.kind == "clarify") "Question waiting" else "Approval waiting")
+                if (totalCount > 1) append(" · +${totalCount - 1} more")
+            }
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                Surface(
+                    color = hermesColors.warnContainer,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, hermesColors.warn.copy(alpha = 0.75f)),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            DiaktorHaptics.tick(stackView, stackHapticsEnabled)
+                            minimizedRequestId = null
+                        }
+                        .testTag("lane_a_minimized_pill"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = hermesColors.warn,
-                        modifier = Modifier.size(16.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = hermesColors.warn,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = hermesColors.onWarnContainer,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowUp,
+                            contentDescription = "Expand request",
+                            tint = hermesColors.onWarnContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("lane_a_card_stack"),
+            ) {
+                // Subtle stacked card edge preview when >1 Lane A requests await attention
+                if (totalCount > 1) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .height(4.dp)
+                            .background(cs.outlineVariant, MaterialTheme.shapes.extraSmall),
                     )
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = hermesColors.onWarnContainer,
+                    Spacer(Modifier.height(2.dp))
+                }
+
+                if (active.kind == "clarify") {
+                    ClarifyCard(
+                        entity = active,
+                        stackCount = totalCount,
+                        armDelayMs = armDelayMs,
+                        onMinimize = { minimizedRequestId = active.requestId },
+                        onSubmit = { ans -> onRespondClarify(active.requestId, ans) },
+                        onSubmitBatch = { answers ->
+                            if (onRespondClarifyBatch != null) {
+                                onRespondClarifyBatch(active.requestId, answers)
+                            } else {
+                                val combined = answers.values.filterNotNull().joinToString("\n")
+                                onRespondClarify(active.requestId, combined)
+                            }
+                        },
+                        onLockAnswer = { qid, ans ->
+                            onLockClarifyAnswer?.invoke(active.requestId, qid, ans)
+                        },
+                        onCancel = { onCancelClarify(active.requestId) },
                     )
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowUp,
-                        contentDescription = "Expand request",
-                        tint = hermesColors.onWarnContainer,
-                        modifier = Modifier.size(18.dp),
+                } else {
+                    ApprovalCard(
+                        entity = active,
+                        stackCount = totalCount,
+                        armDelayMs = armDelayMs,
+                        onMinimize = { minimizedRequestId = active.requestId },
+                        onCopyText = onCopyText,
+                        onRespond = { choice, reason -> onRespondApproval(active.requestId, choice, reason) },
                     )
                 }
             }
-        }
-        return
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("lane_a_card_stack"),
-    ) {
-        // Subtle stacked card edge preview when >1 Lane A requests await attention
-        if (totalCount > 1) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .height(4.dp)
-                    .background(cs.outlineVariant, MaterialTheme.shapes.extraSmall),
-            )
-            Spacer(Modifier.height(2.dp))
-        }
-
-        if (active.kind == "clarify") {
-            ClarifyCard(
-                entity = active,
-                stackCount = totalCount,
-                armDelayMs = armDelayMs,
-                onMinimize = { minimizedRequestId = active.requestId },
-                onSubmit = { ans -> onRespondClarify(active.requestId, ans) },
-                onSubmitBatch = { answers ->
-                    if (onRespondClarifyBatch != null) {
-                        onRespondClarifyBatch(active.requestId, answers)
-                    } else {
-                        val combined = answers.values.filterNotNull().joinToString("\n")
-                        onRespondClarify(active.requestId, combined)
-                    }
-                },
-                onLockAnswer = { qid, ans ->
-                    onLockClarifyAnswer?.invoke(active.requestId, qid, ans)
-                },
-                onCancel = { onCancelClarify(active.requestId) },
-            )
-        } else {
-            ApprovalCard(
-                entity = active,
-                stackCount = totalCount,
-                armDelayMs = armDelayMs,
-                onMinimize = { minimizedRequestId = active.requestId },
-                onCopyText = onCopyText,
-                onRespond = { choice, reason -> onRespondApproval(active.requestId, choice, reason) },
-            )
         }
     }
 }
@@ -826,71 +854,92 @@ private fun ClarifyCard(
                 }
             }
 
-            Text(
-                text = question?.question ?: "Please clarify how to proceed.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = cs.onSurface,
-                modifier = Modifier.testTag("lane_a_clarify_question_text"),
-            )
+            AnimatedContent(
+                targetState = safeIndex,
+                transitionSpec = {
+                    if (clarifyReducedMotion) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else if (targetState > initialState) {
+                        (slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(150))) togetherWith
+                            (slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(110)))
+                    } else {
+                        (slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeIn(tween(150))) togetherWith
+                            (slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(110)))
+                    }
+                },
+                label = "clarify_batch_question_step",
+            ) { animIdx ->
+                val stepQ = questions.getOrNull(animIdx) ?: question
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stepQ?.question ?: "Please clarify how to proceed.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = cs.onSurface,
+                        modifier = Modifier.testTag("lane_a_clarify_question_text"),
+                    )
 
-            for ((choiceIdx, opt) in choices.withIndex()) {
-                val isSelected = if (multiSelect) opt in selectedMulti else selectedSingle == opt
-                Surface(
-                    color = if (isSelected) cs.primaryContainer else cs.surfaceContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        width = if (isSelected) 1.5.dp else 1.dp,
-                        color = if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.65f),
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            if (!armed) return@clickable
-                            if (multiSelect) {
-                                DiaktorHaptics.tick(view, hapticsEnabled)
-                                if (opt in selectedMulti) selectedMulti.remove(opt) else selectedMulti.add(opt)
-                            } else {
-                                selectedSingle = opt
-                                customAnswer = ""
-                                commitAnswerAndAdvance(opt)
+                    val stepChoices = stepQ?.choices.orEmpty()
+                    val stepMulti = stepQ?.multiSelect == true
+                    for ((choiceIdx, opt) in stepChoices.withIndex()) {
+                        val isSelected = if (stepMulti) opt in selectedMulti else selectedSingle == opt
+                        Surface(
+                            color = if (isSelected) cs.primaryContainer else cs.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) cs.primary else cs.outlineVariant.copy(alpha = 0.65f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (!armed) return@clickable
+                                    if (stepMulti) {
+                                        DiaktorHaptics.tick(view, hapticsEnabled)
+                                        if (opt in selectedMulti) selectedMulti.remove(opt) else selectedMulti.add(opt)
+                                    } else {
+                                        selectedSingle = opt
+                                        customAnswer = ""
+                                        commitAnswerAndAdvance(opt)
+                                    }
+                                }
+                                .testTag("lane_a_clarify_choice_$choiceIdx"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (stepMulti) {
+                                    Checkbox(
+                                        checked = opt in selectedMulti,
+                                        onCheckedChange = { checked ->
+                                            if (!armed) return@Checkbox
+                                            DiaktorHaptics.tick(view, hapticsEnabled)
+                                            if (checked) selectedMulti.add(opt) else selectedMulti.remove(opt)
+                                        },
+                                    )
+                                } else {
+                                    RadioButton(
+                                        selected = selectedSingle == opt,
+                                        onClick = {
+                                            if (!armed) return@RadioButton
+                                            selectedSingle = opt
+                                            customAnswer = ""
+                                            commitAnswerAndAdvance(opt)
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = opt,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
+                                )
                             }
                         }
-                        .testTag("lane_a_clarify_choice_$choiceIdx"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (multiSelect) {
-                            Checkbox(
-                                checked = opt in selectedMulti,
-                                onCheckedChange = { checked ->
-                                    if (!armed) return@Checkbox
-                                    DiaktorHaptics.tick(view, hapticsEnabled)
-                                    if (checked) selectedMulti.add(opt) else selectedMulti.remove(opt)
-                                },
-                            )
-                        } else {
-                            RadioButton(
-                                selected = selectedSingle == opt,
-                                onClick = {
-                                    if (!armed) return@RadioButton
-                                    selectedSingle = opt
-                                    customAnswer = ""
-                                    commitAnswerAndAdvance(opt)
-                                },
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = opt,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isSelected) cs.onPrimaryContainer else cs.onSurface,
-                        )
                     }
                 }
             }

@@ -1,6 +1,7 @@
 package com.hermes.android.ui.dock
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -13,8 +14,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -180,82 +185,118 @@ fun BottomLiveDockBar(
     onToggleInlineKeyboard: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    when (dockState) {
-        LiveDockState.TEXT_COMPOSER -> {
-            Column(modifier = modifier.fillMaxWidth()) {
-                if (readAloudState.isActive && onToggleReadAloudPause != null && onStopReadAloud != null) {
-                    ReadAloudMiniBar(
-                        state = readAloudState,
-                        onTogglePause = onToggleReadAloudPause,
-                        onStop = onStopReadAloud,
-                    )
-                }
+    val reducedMotion = LocalReducedMotion.current
+    val expandEnter = if (reducedMotion) fadeIn(tween(0)) else expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150))
+    val shrinkExit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120))
 
-                val trigger = ComposerTriggerDetector.detect(draft)
-                if (trigger != null) {
-                    val items = when (trigger) {
-                        is ActiveComposerTrigger.Slash -> slashCompletions
-                        is ActiveComposerTrigger.AtRef -> pathCompletions
+    AnimatedContent(
+        targetState = dockState,
+        transitionSpec = {
+            if (reducedMotion) {
+                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+            } else {
+                (slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 4 } + fadeIn(tween(160))) togetherWith
+                    (slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(120)))
+            }
+        },
+        label = "bottom_live_dock_morph",
+    ) { activeDockState ->
+        when (activeDockState) {
+            LiveDockState.TEXT_COMPOSER -> {
+                Column(modifier = modifier.fillMaxWidth()) {
+                    AnimatedVisibility(
+                        visible = readAloudState.isActive && onToggleReadAloudPause != null && onStopReadAloud != null,
+                        enter = expandEnter,
+                        exit = shrinkExit,
+                    ) {
+                        if (onToggleReadAloudPause != null && onStopReadAloud != null) {
+                            ReadAloudMiniBar(
+                                state = readAloudState,
+                                onTogglePause = onToggleReadAloudPause,
+                                onStop = onStopReadAloud,
+                            )
+                        }
                     }
-                    ComposerCompletionPopover(
-                        trigger = trigger,
-                        items = items,
-                        onSelect = onSelectCompletion,
-                    )
-                }
 
-                if (contextMaxTokens > 0L) {
-                    ContextWindowProgressBar(
-                        usedTokens = contextUsedTokens,
-                        maxTokens = contextMaxTokens,
-                        onClick = onOpenUsageModal,
-                    )
-                }
+                    val trigger = ComposerTriggerDetector.detect(draft)
+                    var lastTrigger by remember { mutableStateOf<ActiveComposerTrigger?>(trigger) }
+                    if (trigger != null) lastTrigger = trigger
+                    AnimatedVisibility(
+                        visible = trigger != null,
+                        enter = expandEnter,
+                        exit = shrinkExit,
+                    ) {
+                        val shownTrigger = trigger ?: lastTrigger
+                        if (shownTrigger != null) {
+                            val items = when (shownTrigger) {
+                                is ActiveComposerTrigger.Slash -> slashCompletions
+                                is ActiveComposerTrigger.AtRef -> pathCompletions
+                            }
+                            ComposerCompletionPopover(
+                                trigger = shownTrigger,
+                                items = items,
+                                onSelect = onSelectCompletion,
+                            )
+                        }
+                    }
 
-                TextReadyComposerDock(
-                    draft = draft,
-                    isGenerating = isGenerating,
-                    queuedPromptCount = queuedPromptCount,
-                    activeModelLabel = activeModelLabel,
-                    reasoningEffort = reasoningEffort,
-                    reasoningEffortWire = reasoningEffortWire,
-                    attachments = attachments,
-                    dictationState = dictationState,
-                    onDraftChange = onDraftChange,
-                    onRemoveAttachment = onRemoveAttachment,
-                    onOpenModelPicker = onOpenModelPicker,
-                    onSend = onSend,
-                    onQueuePrompt = onQueuePrompt,
-                    onStopGenerating = onStopGenerating,
-                    onInsertSlash = onInsertSlash,
-                    onInsertAtRef = onInsertAtRef,
-                    onPickPhotos = onPickPhotos,
-                    onPickFiles = onPickFiles,
-                    onPasteClipboardImage = onPasteClipboardImage,
-                    onToggleDictation = onToggleDictation,
-                    hideComposerMic = hideComposerMic,
-                    onStartVoice = onStartVoice,
-                )
-            }
-        }
-        LiveDockState.ACTIVE_MINI_BAR -> {
-            Column(modifier = modifier.fillMaxWidth()) {
-                if (inlineKeyboardOpen) {
-                    InlineVoiceTextBar(
+                    if (contextMaxTokens > 0L) {
+                        ContextWindowProgressBar(
+                            usedTokens = contextUsedTokens,
+                            maxTokens = contextMaxTokens,
+                            onClick = onOpenUsageModal,
+                        )
+                    }
+
+                    TextReadyComposerDock(
                         draft = draft,
+                        isGenerating = isGenerating,
+                        queuedPromptCount = queuedPromptCount,
+                        activeModelLabel = activeModelLabel,
+                        reasoningEffort = reasoningEffort,
+                        reasoningEffortWire = reasoningEffortWire,
+                        attachments = attachments,
+                        dictationState = dictationState,
                         onDraftChange = onDraftChange,
+                        onRemoveAttachment = onRemoveAttachment,
+                        onOpenModelPicker = onOpenModelPicker,
                         onSend = onSend,
+                        onQueuePrompt = onQueuePrompt,
+                        onStopGenerating = onStopGenerating,
+                        onInsertSlash = onInsertSlash,
+                        onInsertAtRef = onInsertAtRef,
+                        onPickPhotos = onPickPhotos,
+                        onPickFiles = onPickFiles,
+                        onPasteClipboardImage = onPasteClipboardImage,
+                        onToggleDictation = onToggleDictation,
+                        hideComposerMic = hideComposerMic,
+                        onStartVoice = onStartVoice,
                     )
                 }
-                ActiveLiveMiniDock(
-                    voiceState = voiceState,
-                    onExpandStage = onExpandVoiceStage,
-                    onToggleMute = onToggleMute,
-                    onToggleKeyboard = onToggleInlineKeyboard,
-                )
             }
+            LiveDockState.ACTIVE_MINI_BAR -> {
+                Column(modifier = modifier.fillMaxWidth()) {
+                    AnimatedVisibility(
+                        visible = inlineKeyboardOpen,
+                        enter = expandEnter,
+                        exit = shrinkExit,
+                    ) {
+                        InlineVoiceTextBar(
+                            draft = draft,
+                            onDraftChange = onDraftChange,
+                            onSend = onSend,
+                        )
+                    }
+                    ActiveLiveMiniDock(
+                        voiceState = voiceState,
+                        onExpandStage = onExpandVoiceStage,
+                        onToggleMute = onToggleMute,
+                        onToggleKeyboard = onToggleInlineKeyboard,
+                    )
+                }
+            }
+            LiveDockState.FULL_VOICE_STAGE -> Box(modifier = Modifier.fillMaxWidth())
         }
-        LiveDockState.FULL_VOICE_STAGE -> Unit
     }
 }
 

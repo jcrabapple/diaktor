@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -43,9 +44,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -715,4 +718,41 @@ fun ExpressiveBottomSheet(
             }
         }
     }
+}
+
+/**
+ * Unified Material 3 pull-to-refresh container with tactile haptic trigger and reduced-motion gate.
+ * Automatically suppresses continuous refresh spinner animations when [com.hermes.android.ui.theme.LocalReducedMotion]
+ * is enabled (respecting user accessibility settings and keeping Robolectric idle assertions deterministic).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiaktorPullToRefreshBox(
+    isLoading: Boolean = false,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
+    val reducedMotion = com.hermes.android.ui.theme.LocalReducedMotion.current
+    var localPulling by remember { mutableStateOf(false) }
+
+    LaunchedEffect(localPulling) {
+        if (localPulling) {
+            kotlinx.coroutines.delay(450L)
+            localPulling = false
+        }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = (isLoading || localPulling) && !reducedMotion,
+        onRefresh = {
+            DiaktorHaptics.tick(view, hapticsEnabled)
+            if (!reducedMotion) localPulling = true
+            onRefresh()
+        },
+        modifier = modifier,
+        content = content,
+    )
 }

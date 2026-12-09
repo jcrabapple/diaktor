@@ -1,5 +1,12 @@
 package com.hermes.android.ui.shell
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -77,6 +84,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -107,7 +115,11 @@ import com.hermes.android.ui.controlplane.BotAvatarEncoder
 import com.hermes.android.ui.state.ProjectsUiState
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReducedMotion
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private enum class DrawerTab { CHATS, BOTS, TOOLS }
 private enum class SessionFilter { ALL, RUNNING, NEEDS_YOU, ARCHIVED }
@@ -822,88 +834,99 @@ private fun ChatsTabBody(
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    val reducedMotion = LocalReducedMotion.current
+    val searchView = LocalView.current
+    val searchHapticsEnabled = LocalDiaktorHapticsEnabled.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Sleek Pill Search Field
-        Surface(
-            color = cs.surfaceContainer,
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, cs.outlineVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(42.dp),
+        // Sleek Pill Search Field + compact inline Home button (frees an entire 54dp vertical row)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
+            Surface(
+                color = cs.surfaceContainer,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .weight(1f)
+                    .height(42.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search chats",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search chats",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
+                            cursorBrush = SolidColor(cs.primary),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
-                        cursorBrush = SolidColor(cs.primary),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Clear search",
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                DiaktorHaptics.tick(searchView, searchHapticsEnabled)
+                                onSearchQueryChange("")
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Clear search",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
-
-        // Compact primary top-level shortcuts (Home & Kanban); full control plane lives in the Tools tab
-        if (onNavigateWorkspace != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                QuickDestTile(
-                    icon = Icons.Outlined.Home,
-                    label = "Home",
-                    onClick = { onNavigateWorkspace(WorkspaceDestination.HOME) },
+            if (onNavigateWorkspace != null) {
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, cs.outlineVariant),
                     modifier = Modifier
-                        .weight(1f)
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            DiaktorHaptics.click(searchView, searchHapticsEnabled)
+                            onNavigateWorkspace(WorkspaceDestination.HOME)
+                        }
                         .testTag("drawer_tile_HOME"),
-                )
-                QuickDestTile(
-                    icon = Icons.Outlined.ViewKanban,
-                    label = "Kanban",
-                    onClick = { onNavigateWorkspace(WorkspaceDestination.KANBAN) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("drawer_tile_KANBAN"),
-                )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Home,
+                            contentDescription = "Home",
+                            tint = cs.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -994,39 +1017,58 @@ private fun ChatsTabBody(
             }
         }
 
-        // Live Status Filter Pills (All | Running | Needs you)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // Live Status Filter Pills (All | Running | Needs you) — hidden when everything is idle to keep chats high
+        val showStatusFilters = runningCount > 0 || needsYouCount > 0 || archivedCount > 0 || sessionFilter != SessionFilter.ALL
+        AnimatedVisibility(
+            visible = showStatusFilters,
+            enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(130)),
+            exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(100)),
         ) {
-            FilterStatusChip(
-                label = "All",
-                count = null,
-                selected = sessionFilter == SessionFilter.ALL,
-                onClick = { onSelectFilter(SessionFilter.ALL) },
-            )
-            FilterStatusChip(
-                label = "Running",
-                count = runningCount.takeIf { it > 0 },
-                selected = sessionFilter == SessionFilter.RUNNING,
-                onClick = { onSelectFilter(SessionFilter.RUNNING) },
-            )
-            FilterStatusChip(
-                label = "Needs you",
-                count = needsYouCount.takeIf { it > 0 },
-                selected = sessionFilter == SessionFilter.NEEDS_YOU,
-                onClick = { onSelectFilter(SessionFilter.NEEDS_YOU) },
-            )
-            if (archivedCount > 0 || sessionFilter == SessionFilter.ARCHIVED) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterStatusChip(
-                    label = "Archived",
-                    count = archivedCount.takeIf { it > 0 },
-                    selected = sessionFilter == SessionFilter.ARCHIVED,
-                    onClick = { onSelectFilter(SessionFilter.ARCHIVED) },
-                    modifier = Modifier.testTag("drawer_filter_archived"),
+                    label = "All",
+                    count = null,
+                    selected = sessionFilter == SessionFilter.ALL,
+                    onClick = {
+                        DiaktorHaptics.tick(searchView, searchHapticsEnabled)
+                        onSelectFilter(SessionFilter.ALL)
+                    },
                 )
+                FilterStatusChip(
+                    label = "Running",
+                    count = runningCount.takeIf { it > 0 },
+                    selected = sessionFilter == SessionFilter.RUNNING,
+                    onClick = {
+                        DiaktorHaptics.tick(searchView, searchHapticsEnabled)
+                        onSelectFilter(SessionFilter.RUNNING)
+                    },
+                )
+                FilterStatusChip(
+                    label = "Needs you",
+                    count = needsYouCount.takeIf { it > 0 },
+                    selected = sessionFilter == SessionFilter.NEEDS_YOU,
+                    onClick = {
+                        DiaktorHaptics.tick(searchView, searchHapticsEnabled)
+                        onSelectFilter(SessionFilter.NEEDS_YOU)
+                    },
+                )
+                if (archivedCount > 0 || sessionFilter == SessionFilter.ARCHIVED) {
+                    FilterStatusChip(
+                        label = "Archived",
+                        count = archivedCount.takeIf { it > 0 },
+                        selected = sessionFilter == SessionFilter.ARCHIVED,
+                        onClick = {
+                            DiaktorHaptics.tick(searchView, searchHapticsEnabled)
+                            onSelectFilter(SessionFilter.ARCHIVED)
+                        },
+                        modifier = Modifier.testTag("drawer_filter_archived"),
+                    )
+                }
             }
         }
 
@@ -1795,9 +1837,22 @@ private fun BotProfileCard(
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
     val avatarColor = BOT_AVATAR_PALETTE[abs(profile.name.hashCode()) % BOT_AVATAR_PALETTE.size]
-    val avatarBitmap = remember(avatarDataUrl) { BotAvatarEncoder.decodeDataUrlBitmap(avatarDataUrl) }
+    val avatarBitmap = produceState<android.graphics.Bitmap?>(initialValue = null, key1 = avatarDataUrl) {
+        value = if (avatarDataUrl.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                BotAvatarEncoder.decodeDataUrlBitmap(avatarDataUrl)
+            }
+        }
+    }.value
     var menuOpen by remember(profile.name) { mutableStateOf(false) }
-    val nowMs = System.currentTimeMillis()
+    val nowMs by produceState(initialValue = System.currentTimeMillis(), key1 = profile.workerSessionId) {
+        while (!profile.workerSessionId.isNullOrBlank()) {
+            delay(15_000L)
+            value = System.currentTimeMillis()
+        }
+    }
     val isWorking = !profile.workerSessionId.isNullOrBlank() &&
         profile.updatedAt > 0L &&
         (nowMs - profile.updatedAt) in -60_000L..180_000L

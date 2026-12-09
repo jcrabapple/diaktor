@@ -146,71 +146,84 @@ fun CommandCenterScreen(
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
         }
 
-        if (state.subagents.isEmpty() && state.processes.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "No active subagents or background processes in this session.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.testTag("command_center_empty"),
-                )
-            }
-            return
+        if (state.isLoading && state.subagents.isEmpty() && state.processes.isEmpty()) {
+            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        LazyColumn(
+        com.hermes.android.ui.components.DiaktorPullToRefreshBox(
+            isLoading = state.isLoading,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .imePadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .testTag("command_center_list"),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .fillMaxWidth(),
         ) {
-            if (state.subagents.isNotEmpty()) {
-                item(key = "header_subagents") {
+            if (state.subagents.isEmpty() && state.processes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = "SUBAGENTS (${state.subagents.size})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                items(state.subagents, key = { it.subagentId }) { sub ->
-                    val expanded = state.selectedSubagentId == sub.subagentId
-                    SubagentCard(
-                        subagent = sub,
-                        nowEpochSec = nowEpochSec,
-                        expanded = expanded,
-                        tailText = state.tailTextBySubagent[sub.subagentId].orEmpty(),
-                        onToggleExpand = {
-                            onSelectSubagent(if (expanded) null else sub.subagentId)
+                        text = if (state.isLoading) {
+                            "Loading subagents and background processes…"
+                        } else {
+                            "No active subagents or background processes in this session."
                         },
-                        onSteer = { text -> onSteerSubagent(sub.subagentId, text) },
-                        onInterrupt = { onInterruptSubagent(sub.subagentId) },
-                    )
-                }
-            }
-
-            if (state.processes.isNotEmpty()) {
-                item(key = "header_processes") {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "BACKGROUND PROCESSES (${state.processes.size})",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,
+                        modifier = Modifier.testTag("command_center_empty"),
                     )
                 }
-                items(state.processes, key = { it.sessionId }) { proc ->
-                    BackgroundProcessCard(
-                        process = proc,
-                        onKill = { onKillProcess(proc.sessionId) },
-                    )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("command_center_list"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (state.subagents.isNotEmpty()) {
+                        item(key = "header_subagents") {
+                            Text(
+                                text = "SUBAGENTS (${state.subagents.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        items(state.subagents, key = { it.subagentId }) { sub ->
+                            val expanded = state.selectedSubagentId == sub.subagentId
+                            SubagentCard(
+                                subagent = sub,
+                                nowEpochSec = nowEpochSec,
+                                expanded = expanded,
+                                tailText = state.tailTextBySubagent[sub.subagentId].orEmpty(),
+                                onToggleExpand = {
+                                    onSelectSubagent(if (expanded) null else sub.subagentId)
+                                },
+                                onSteer = { text -> onSteerSubagent(sub.subagentId, text) },
+                                onInterrupt = { onInterruptSubagent(sub.subagentId) },
+                            )
+                        }
+                    }
+
+                    if (state.processes.isNotEmpty()) {
+                        item(key = "header_processes") {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "BACKGROUND PROCESSES (${state.processes.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        items(state.processes, key = { it.sessionId }) { proc ->
+                            BackgroundProcessCard(
+                                process = proc,
+                                onKill = { onKillProcess(proc.sessionId) },
+                            )
+                        }
+                    }
                 }
             }
         }

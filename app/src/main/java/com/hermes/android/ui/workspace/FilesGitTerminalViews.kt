@@ -503,12 +503,16 @@ fun FilesAndGitScreen(
                     }
                 }
             }
+            com.hermes.android.ui.components.DiaktorPullToRefreshBox(
+                onRefresh = onRefresh,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
             if (state.entries.isEmpty() && parentPath == null) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No files in this directory.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
                     if (parentPath != null) {
                         item(key = "__parent_dir__") {
                             Row(
@@ -603,6 +607,7 @@ fun FilesAndGitScreen(
                         HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
                     }
                 }
+            }
             }
         } else if (selectedTab == FilesGitTab.GIT) {
             // Git tab

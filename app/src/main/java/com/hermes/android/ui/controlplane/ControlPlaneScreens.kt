@@ -116,6 +116,7 @@ import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
 import com.hermes.android.ui.theme.UiDesignStyle
 import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.DiaktorPullToRefreshBox
 import com.hermes.android.ui.components.ExpressiveCardGroup
 import com.hermes.android.ui.components.ExpressiveGroupItemSurface
 import com.hermes.android.ui.components.ExpressiveNavigationRow
@@ -407,17 +408,23 @@ fun CronJobsScreen(
             if (isLoadingRuns && cronRuns.isEmpty()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
+            DiaktorPullToRefreshBox(
+                isLoading = isLoadingRuns,
+                onRefresh = { onRefreshRuns?.invoke() ?: onRefresh() },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
             if (filteredRuns.isEmpty()) {
                 EmptySurfaceNote(
-                    if (isLoadingRuns) "Loading cron run history…"
+                    message = if (isLoadingRuns) "Loading cron run history…"
                     else if (failuresOnly) "No failed cron runs found."
-                    else "No cron runs recorded yet."
+                    else "No cron runs recorded yet.",
+                    actionLabel = if (!isLoadingRuns && failuresOnly) "Show all runs" else null,
+                    onAction = if (!isLoadingRuns && failuresOnly) { { failuresOnly = false } } else null,
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .testTag("cron_runs_list"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -526,6 +533,7 @@ fun CronJobsScreen(
                     }
                 }
             }
+            }
             return
         }
         if (onCreateCronJob != null) {
@@ -560,11 +568,25 @@ fun CronJobsScreen(
         if (isLoading && jobs.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
+        DiaktorPullToRefreshBox(
+            isLoading = isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         if (filtered.isEmpty()) {
-            EmptySurfaceNote(if (isLoading) "Loading scheduled jobs…" else "No scheduled cron jobs found.")
+            EmptySurfaceNote(
+                message = if (isLoading) "Loading scheduled jobs…" else "No scheduled cron jobs found.",
+                actionLabel = if (!isLoading && onCreateCronJob != null) "Create Job" else null,
+                onAction = if (!isLoading && onCreateCronJob != null) {
+                    {
+                        editingJob = null
+                        editorOpen = true
+                    }
+                } else null,
+            )
         } else {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -734,6 +756,7 @@ fun CronJobsScreen(
                 }
             }
         }
+        }
     }
 
     if (editorOpen) {
@@ -865,6 +888,12 @@ fun SkillsMcpPluginsScreen(
             }
         }
 
+        DiaktorPullToRefreshBox(
+            isLoading = isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         val q = query.trim().lowercase()
         when (selectedTab) {
             0 -> {
@@ -1286,6 +1315,8 @@ fun SkillsMcpPluginsScreen(
                 }
             }
         }
+        }
+        }
     }
 
     if (selectedSkillName != null && onDismissSkillDetail != null) {
@@ -1437,10 +1468,14 @@ fun MemoryScreen(
         if (isLoading && memoryCards.isEmpty() && status.providers.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
+        DiaktorPullToRefreshBox(
+            isLoading = isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1685,6 +1720,7 @@ fun MemoryScreen(
                 }
             }
         }
+        }
         if (confirmReset) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { confirmReset = false },
@@ -1755,11 +1791,16 @@ fun ConnectorsAndWebhooksScreen(
             }
         }
 
+        DiaktorPullToRefreshBox(
+            isLoading = isLoading,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         if (selectedTab == 0) {
             if (platforms.isEmpty()) {
                 EmptySurfaceNote(if (isLoading) "Loading messaging connectors…" else "No messaging platforms configured.")
             } else {
-                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(platforms, key = { it.id.ifBlank { it.name } }) { platform ->
                         Row(
                             modifier = Modifier
@@ -1804,7 +1845,7 @@ fun ConnectorsAndWebhooksScreen(
             if (webhooks.subscriptions.isEmpty()) {
                 EmptySurfaceNote(if (isLoading) "Loading webhooks…" else "No webhook subscriptions configured.")
             } else {
-                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(webhooks.subscriptions, key = { it.name }) { route ->
                         Row(
                             modifier = Modifier
@@ -1835,6 +1876,7 @@ fun ConnectorsAndWebhooksScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1880,8 +1922,12 @@ fun AnalyticsScreen(
             }
         }
 
+        DiaktorPullToRefreshBox(
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "summary_card") {
@@ -2029,6 +2075,7 @@ fun AnalyticsScreen(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -3665,7 +3712,12 @@ private fun ControlPlaneStatusBanner(message: String) {
 }
 
 @Composable
-internal fun EmptySurfaceNote(message: String) {
+internal fun EmptySurfaceNote(
+    message: String,
+    icon: ImageVector = Icons.Outlined.Info,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     val cs = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
@@ -3673,11 +3725,40 @@ internal fun EmptySurfaceNote(message: String) {
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = cs.onSurfaceVariant,
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                color = cs.surfaceContainer,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                OutlinedButton(
+                    onClick = onAction,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
     }
 }
 

@@ -2047,22 +2047,37 @@ fun LiveWorkingStatusCard(
                     color = cs.primary,
                     modifier = Modifier.size(18.dp),
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = headline,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!activeToolSummary.isNullOrBlank()) {
+                val workingReducedMotion = LocalReducedMotion.current
+                AnimatedContent(
+                    targetState = headline to activeToolSummary.orEmpty(),
+                    transitionSpec = {
+                        if (workingReducedMotion) {
+                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        } else {
+                            (slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(150))) togetherWith
+                                (slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(110)))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "live_working_status_text",
+                ) { (animHeadline, animSummary) ->
+                    Column {
                         Text(
-                            text = activeToolSummary,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = cs.primary,
+                            text = animHeadline,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (animSummary.isNotBlank()) {
+                            Text(
+                                text = animSummary,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = cs.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 Text(
@@ -2363,9 +2378,25 @@ private fun TimelineLoadingSkeleton(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = LocalReducedMotion.current
+    val pulseAlpha = if (!reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "timeline_skeleton_pulse")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.90f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "timeline_skeleton_alpha",
+        ).value
+    } else {
+        0.75f
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = pulseAlpha }
             .padding(horizontal = horizontalPadding, vertical = 18.dp)
             .testTag("timeline_loading_skeleton"),
         verticalArrangement = Arrangement.spacedBy(18.dp),
