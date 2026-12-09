@@ -355,7 +355,7 @@ fun BotEditorBottomSheet(
                 maxLines = 12,
                 label = { Text("SOUL.md (persona & instructions)") },
                 placeholder = { Text("# Persona\nWrite this bot's voice, boundaries, and defaults…") },
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("bot_editor_soul_input"),

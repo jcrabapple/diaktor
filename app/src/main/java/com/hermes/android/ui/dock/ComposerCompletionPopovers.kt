@@ -200,12 +200,12 @@ fun ContextWindowProgressBar(
         ) {
             Text(
                 text = "${formatCompactTokenCount(usedTokens)} / ${formatCompactTokenCount(maxTokens)} context",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                 color = cs.onSurfaceVariant,
             )
             Text(
                 text = "$pct%",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                 color = barColor,
             )
         }

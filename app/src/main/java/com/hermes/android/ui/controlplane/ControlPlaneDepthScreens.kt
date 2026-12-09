@@ -393,7 +393,7 @@ fun HostLogsScreen(
                         ) {
                             Text(
                                 text = line,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                                 color = lineColor,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )

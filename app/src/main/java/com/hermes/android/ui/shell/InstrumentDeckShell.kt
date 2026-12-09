@@ -1833,7 +1833,7 @@ private fun InChatSearchBar(
             if (countLabel.isNotEmpty()) {
                 Text(
                     text = countLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                     color = if (totalMatches > 0) cs.primary else cs.onSurfaceVariant,
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
@@ -2096,7 +2096,7 @@ private fun InstrumentDeckTopBar(
                             Text(
                                 text = String.format(Locale.US, "%d:%02d", mins, secs),
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = com.hermes.android.ui.theme.HermesMono,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                                 color = cs.onPrimaryContainer,

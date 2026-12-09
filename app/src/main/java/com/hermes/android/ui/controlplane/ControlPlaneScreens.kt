@@ -1,6 +1,13 @@
 package com.hermes.android.ui.controlplane
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -111,7 +118,9 @@ import com.hermes.android.push.FlavorPushTransport
 import com.hermes.android.ui.chat.MarkdownContent
 import com.hermes.android.ui.state.WorkspaceDestination
 import com.hermes.android.ui.theme.BuiltinSkins
+import com.hermes.android.ui.theme.HermesMono
 import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReducedMotion
 import com.hermes.android.ui.theme.ThemePolarity
 import com.hermes.android.ui.theme.ThemeSource
 import com.hermes.android.ui.theme.UiDesignStyle
@@ -188,6 +197,9 @@ internal fun ControlPlaneTopBar(
     testTagPrefix: String,
 ) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = LocalReducedMotion.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     var searchOpen by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth().background(cs.surfaceContainerLow)) {
@@ -200,7 +212,13 @@ internal fun ControlPlaneTopBar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = {
+                        DiaktorHaptics.tick(view, hapticsEnabled)
+                        onBack()
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = "Back",
@@ -219,6 +237,7 @@ internal fun ControlPlaneTopBar(
                 if (onSearchChange != null) {
                     IconButton(
                         onClick = {
+                            DiaktorHaptics.tick(view, hapticsEnabled)
                             searchOpen = !searchOpen
                             if (!searchOpen) onSearchChange("")
                         },
@@ -235,7 +254,10 @@ internal fun ControlPlaneTopBar(
                 }
                 if (onRefresh != null) {
                     IconButton(
-                        onClick = onRefresh,
+                        onClick = {
+                            DiaktorHaptics.tick(view, hapticsEnabled)
+                            onRefresh()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("${testTagPrefix}_refresh"),
@@ -249,23 +271,42 @@ internal fun ControlPlaneTopBar(
                 }
             }
         }
-        if (searchOpen && onSearchChange != null) {
-            val searchFocusRequester = remember { FocusRequester() }
-            LaunchedEffect(searchOpen) {
-                runCatching { searchFocusRequester.requestFocus() }
+        AnimatedVisibility(
+            visible = searchOpen && onSearchChange != null,
+            enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically(tween(170, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+            exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+        ) {
+            if (onSearchChange != null) {
+                val searchFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(searchOpen) {
+                    if (searchOpen) runCatching { searchFocusRequester.requestFocus() }
+                }
+                OutlinedTextField(
+                    value = searchQuery.orEmpty(),
+                    onValueChange = onSearchChange,
+                    singleLine = true,
+                    placeholder = { Text("Filter $title…") },
+                    trailingIcon = if (!searchQuery.isNullOrEmpty()) {
+                        {
+                            IconButton(
+                                onClick = {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    onSearchChange("")
+                                },
+                            ) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear filter")
+                            }
+                        }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .focusRequester(searchFocusRequester)
+                        .testTag("${testTagPrefix}_search_input"),
+                )
             }
-            OutlinedTextField(
-                value = searchQuery.orEmpty(),
-                onValueChange = onSearchChange,
-                singleLine = true,
-                placeholder = { Text("Filter $title…") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .focusRequester(searchFocusRequester)
-                    .testTag("${testTagPrefix}_search_input"),
-            )
         }
         HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
     }
@@ -667,7 +708,7 @@ fun CronJobsScreen(
                                 if (metaParts.isNotEmpty()) {
                                     Text(
                                         text = metaParts.joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HermesMono),
                                         color = cs.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -743,7 +784,7 @@ fun CronJobsScreen(
                                         tint = hermesColors.ok,
                                     )
                                 }
-                                Switch(
+                                ExpressiveSwitch(
                                     checked = !isPaused,
                                     onCheckedChange = { enable ->
                                         onCronAction(job.id, if (enable) "resume" else "pause")
@@ -1079,7 +1120,7 @@ fun SkillsMcpPluginsScreen(
                                         ) {
                                             Text("Test")
                                         }
-                                        Switch(
+                                        ExpressiveSwitch(
                                             checked = server.enabled,
                                             onCheckedChange = { onToggleMcp(server.name, it) },
                                             modifier = Modifier.testTag("mcp_toggle_${server.name}"),
@@ -1176,7 +1217,7 @@ fun SkillsMcpPluginsScreen(
                                                 }
                                             }
                                         }
-                                        Switch(
+                                        ExpressiveSwitch(
                                             checked = enabled,
                                             onCheckedChange = { onTogglePlugin(plugin.name, it) },
                                             modifier = Modifier.testTag("plugin_toggle_${plugin.name}"),
@@ -1389,7 +1430,7 @@ fun SkillsMcpPluginsScreen(
                         onValueChange = { editedContent = it },
                         minLines = 10,
                         maxLines = 22,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = HermesMono),
                         label = { Text("SKILL.md") },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1866,7 +1907,7 @@ fun ConnectorsAndWebhooksScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Switch(
+                            ExpressiveSwitch(
                                 checked = route.enabled,
                                 onCheckedChange = { onToggleWebhook(route.name, it) },
                                 modifier = Modifier.testTag("webhook_toggle_${route.name}"),
@@ -3657,28 +3698,16 @@ fun SearchableSettingsScreen(
                 item(key = "jump_header") {
                     Text("JUMP TO SURFACE", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 }
-                items(matchingControlSurfaces, key = { it.name }) { dest ->
-                    Surface(
-                        color = cs.surfaceContainer,
-                        shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            .clickable { onOpenDestination(dest) }
-                            .testTag("settings_jump_${dest.name}"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column {
-                                Text(dest.title, style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                                Text(dest.subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                            }
-                            Text("GO", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                item(key = "jump_group") {
+                    ExpressiveCardGroup {
+                        matchingControlSurfaces.forEach { dest ->
+                            ExpressiveNavigationRow(
+                                icon = Icons.Outlined.Dns,
+                                title = dest.title,
+                                subtitle = dest.subtitle,
+                                onClick = { onOpenDestination(dest) },
+                                modifier = Modifier.testTag("settings_jump_${dest.name}"),
+                            )
                         }
                     }
                 }

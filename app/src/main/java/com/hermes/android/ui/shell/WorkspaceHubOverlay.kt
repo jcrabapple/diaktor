@@ -207,7 +207,7 @@ fun WorkspaceHubOverlay(
                                 if (activeModelLabel.isNotBlank()) {
                                     Text(
                                         text = activeModelLabel.substringAfterLast('/'),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                                         color = cs.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -220,13 +220,13 @@ fun WorkspaceHubOverlay(
                                     ) {
                                         Text(
                                             text = "${formatCompactCtx(contextUsedTokens)} / ${formatCompactCtx(contextMaxTokens)} tokens",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                                             color = cs.onSurfaceVariant,
                                         )
                                         Text(
                                             text = "$pct%",
                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = com.hermes.android.ui.theme.HermesMono,
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
                                             color = barColor,

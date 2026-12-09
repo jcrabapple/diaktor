@@ -672,7 +672,7 @@ private fun VaultLoginRow(
                             Text(
                                 text = "2FA",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = com.hermes.android.ui.theme.HermesMono,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                                 color = cs.onPrimaryContainer,

@@ -410,10 +410,13 @@ fun PairingScreen(
         }
 
         if (mode == PairingMode.SCAN_QR) {
+            val pairView = androidx.compose.ui.platform.LocalView.current
+            val pairHapticsEnabled = com.hermes.android.ui.components.LocalDiaktorHapticsEnabled.current
             if (cameraGranted) {
                 QrScannerViewfinder(
                     resetToken = qrResetToken,
                     onPairUriDecoded = { parsed ->
+                        com.hermes.android.ui.components.DiaktorHaptics.confirm(pairView, pairHapticsEnabled)
                         hostUrl = parsed.primaryUrl
                         pairCode = parsed.pairCode
                         spkiPin = parsed.spkiSha256
@@ -435,6 +438,7 @@ fun PairingScreen(
                         }
                     },
                     onInvalidQr = { msg ->
+                        com.hermes.android.ui.components.DiaktorHaptics.reject(pairView, pairHapticsEnabled)
                         errorMessage = msg
                         qrResetToken++
                     },
@@ -680,7 +684,10 @@ fun PairingScreen(
                     },
                     label = { Text("Pair Code") },
                     placeholder = { Text("ABCD-EFGH") },
-                    textStyle = MaterialTheme.typography.bodySmall,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = com.hermes.android.ui.theme.HermesMono,
+                        letterSpacing = androidx.compose.ui.unit.TextUnit(1.2f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    ),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
@@ -897,6 +904,11 @@ private fun QrScannerViewfinder(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        Text(
+            text = "Point your camera at the Hermes pairing QR code",
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurfaceVariant,
+        )
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -180,7 +180,7 @@ fun ConnectionDiagnosticsCard(
                     if (diagnostics.targetUrl.isNotBlank()) {
                         Text(
                             text = diagnostics.targetUrl,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                             color = cs.primary,
                             maxLines = 1,
                         )

@@ -437,7 +437,7 @@ private fun ApprovalCard(
                                 ) {
                                     Text(
                                         text = "$ ${parsed.detailBoxText}",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                                         color = cs.onSurface,
                                         maxLines = if (commandExpanded) Int.MAX_VALUE else 4,
                                         overflow = TextOverflow.Ellipsis,

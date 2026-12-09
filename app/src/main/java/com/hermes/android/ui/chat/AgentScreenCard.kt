@@ -766,7 +766,7 @@ private fun A2uiComponentTree(
                     }
                     Text(
                         text = current.roundToInt().toString(),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                         color = cs.onSurface,
                     )
                 }
@@ -943,7 +943,7 @@ private fun A2uiCodeBlock(
                 BasicText(
                     text = highlighted,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = com.hermes.android.ui.theme.HermesMono,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = cs.onSurface,
@@ -1004,7 +1004,7 @@ private fun A2uiDiffCard(
                         Text(
                             text = "+$addedCount",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = com.hermes.android.ui.theme.HermesMono,
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = hermesColors.ok,
@@ -1012,7 +1012,7 @@ private fun A2uiDiffCard(
                         Text(
                             text = "-$removedCount",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = com.hermes.android.ui.theme.HermesMono,
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = cs.error,
@@ -1049,7 +1049,7 @@ private fun A2uiDiffCard(
                     Text(
                         text = line.take(500),
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = com.hermes.android.ui.theme.HermesMono,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                         ),

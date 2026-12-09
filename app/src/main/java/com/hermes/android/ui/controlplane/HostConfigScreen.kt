@@ -240,7 +240,7 @@ fun HostConfigScreen(
                     OutlinedTextField(
                         value = yamlDraft,
                         onValueChange = { yamlDraft = it },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -447,7 +447,7 @@ private fun SchemaFieldCard(
                     )
                     Text(
                         text = field.effectiveKey,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                         color = cs.onSurfaceVariant,
                     )
                 }
@@ -493,7 +493,7 @@ private fun SchemaFieldCard(
                         isError = parseError != null,
                         supportingText = parseError?.let { err -> { Text(err) } },
                         textStyle = if (isStructuredType) {
-                            MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                            MaterialTheme.typography.bodySmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono)
                         } else {
                             MaterialTheme.typography.bodyMedium
                         },
@@ -564,7 +564,7 @@ private fun EnvVarRowItem(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = row.key,
-                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                     color = cs.onSurface,
                 )
                 Text(

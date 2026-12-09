@@ -130,7 +130,9 @@ import com.hermes.android.ui.state.GoneSessionRescue
 import com.hermes.android.ui.state.QuickReactionPreset
 import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.DitheredDiaktorLogo
+import com.hermes.android.ui.components.ExpressiveBottomSheet
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
+import com.hermes.android.ui.theme.HermesMono
 import com.hermes.android.ui.theme.LocalFlatNoGlow
 import com.hermes.android.ui.theme.LocalHermesBranding
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -975,7 +977,7 @@ fun InstrumentDeckTimeline(
     }
 
     inspectedTool?.let { tool ->
-        ModalBottomSheet(
+        ExpressiveBottomSheet(
             onDismissRequest = { inspectedTool = null },
             containerColor = cs.surfaceContainerLow,
         ) {
@@ -1008,7 +1010,7 @@ fun InstrumentDeckTimeline(
         }
         val hasPassageActions = onAddPassageComment != null || onExplainPassage != null || onAskAsidePassage != null
 
-        ModalBottomSheet(
+        ExpressiveBottomSheet(
             onDismissRequest = { selectTextSheetState = null },
             containerColor = cs.surfaceContainerLow,
             modifier = Modifier.testTag("select_text_sheet"),
@@ -1939,59 +1941,138 @@ private fun ToolPayloadSheetContent(
             }
         }
 
+        val payloadView = LocalView.current
+        val payloadHapticsEnabled = LocalDiaktorHapticsEnabled.current
+        val hermesColors = LocalHermesColors.current
+
         tool.toolArgsJson?.takeIf { it.isNotBlank() }?.let { args ->
-            Text("ARGUMENTS", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("ARGUMENTS", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                IconButton(
+                    onClick = {
+                        DiaktorHaptics.tick(payloadView, payloadHapticsEnabled)
+                        onCopy(args)
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy arguments", tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                }
+            }
             Surface(
                 color = cs.surfaceContainerHigh,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = args,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = cs.onSurface,
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
-                )
+                SelectionContainer {
+                    Text(
+                        text = args,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HermesMono),
+                        color = cs.onSurface,
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    )
+                }
             }
         }
 
         val result = (tool.toolResultSummary ?: tool.content).trim()
         if (result.isNotBlank()) {
-            Text("RESULT", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("RESULT", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                IconButton(
+                    onClick = {
+                        DiaktorHaptics.tick(payloadView, payloadHapticsEnabled)
+                        onCopy(result)
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy result", tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                }
+            }
             Surface(
                 color = cs.surfaceContainerHigh,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = result,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = cs.onSurface,
-                    modifier = Modifier.padding(10.dp),
-                )
+                SelectionContainer {
+                    Text(
+                        text = result,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HermesMono),
+                        color = cs.onSurface,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
             }
         }
 
         tool.inlineDiff?.takeIf { it.isNotBlank() }?.let { diff ->
-            Text("DIFF", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("DIFF", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                IconButton(
+                    onClick = {
+                        DiaktorHaptics.tick(payloadView, payloadHapticsEnabled)
+                        onCopy(diff)
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy diff", tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                }
+            }
             Surface(
                 color = cs.surfaceContainerHigh,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = diff,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = cs.onSurface,
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
-                )
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp),
+                    ) {
+                        for (line in diff.lines()) {
+                            val isHeader = line.startsWith("@@") || line.startsWith("diff ")
+                            val isAdded = line.startsWith("+") && !line.startsWith("+++")
+                            val isRemoved = line.startsWith("-") && !line.startsWith("---")
+                            val lineBg = when {
+                                isAdded -> hermesColors.diffAddedBg
+                                isRemoved -> hermesColors.diffRemovedBg
+                                else -> Color.Transparent
+                            }
+                            val lineFg = when {
+                                isAdded -> hermesColors.diffAddedFg
+                                isRemoved -> hermesColors.diffRemovedFg
+                                isHeader -> cs.primary
+                                else -> cs.onSurface
+                            }
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = HermesMono),
+                                color = lineFg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(lineBg)
+                                    .padding(horizontal = 10.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -2072,7 +2153,7 @@ fun LiveWorkingStatusCard(
                         if (animSummary.isNotBlank()) {
                             Text(
                                 text = animSummary,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = HermesMono),
                                 color = cs.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -2082,7 +2163,7 @@ fun LiveWorkingStatusCard(
                 }
                 Text(
                     text = elapsedLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
@@ -2229,7 +2310,7 @@ private fun ToolTelemetryRow(
             )
             Text(
                 text = toolName,
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
                 color = cs.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2259,7 +2340,7 @@ private fun ToolTelemetryRow(
             if (cleanArgs.isNotEmpty() && cleanArgs != "{}") {
                 Text(
                     text = "Args: ${cleanArgs.take(240)}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = HermesMono),
                     color = cs.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,

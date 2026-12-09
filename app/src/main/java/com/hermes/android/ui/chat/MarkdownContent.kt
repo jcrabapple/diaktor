@@ -41,7 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -56,6 +58,10 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
+import com.hermes.android.ui.theme.HermesMono
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 data class BulletListItem(
@@ -378,11 +384,16 @@ fun MarkdownContent(
                             2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         }
+                        val topPad = when (block.level) {
+                            1 -> 12.dp
+                            2 -> 8.dp
+                            else -> 4.dp
+                        }
                         Text(
                             text = styledInline(block.text),
                             style = style,
                             color = textColor,
-                            modifier = Modifier.padding(top = 4.dp),
+                            modifier = Modifier.padding(top = topPad),
                         )
                     }
                     is MarkdownBlock.Paragraph -> {
@@ -453,7 +464,7 @@ fun MarkdownContent(
                                         text = num,
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             fontWeight = FontWeight.SemiBold,
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = HermesMono,
                                         ),
                                         color = linkColor,
                                         modifier = Modifier.padding(top = 2.dp, end = 8.dp),
@@ -549,6 +560,8 @@ private fun SyntaxHighlightedCodeCard(
     onCopy: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -561,6 +574,7 @@ private fun SyntaxHighlightedCodeCard(
     val highlighted = remember(code, language, cs.primary, cs.tertiary, cs.secondary, cs.onSurfaceVariant) {
         highlightCodeSnippet(
             code = code,
+            language = language,
             keywordColor = cs.primary,
             stringColor = cs.tertiary,
             numberColor = cs.secondary,
@@ -599,7 +613,7 @@ private fun SyntaxHighlightedCodeCard(
                         )
                         Text(
                             text = language.ifBlank { "code" },
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = HermesMono),
                             color = cs.onSurfaceVariant,
                         )
                     }
@@ -609,6 +623,7 @@ private fun SyntaxHighlightedCodeCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
+                                DiaktorHaptics.tick(view, hapticsEnabled)
                                 onCopy()
                                 copied = true
                             }
@@ -630,20 +645,36 @@ private fun SyntaxHighlightedCodeCard(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = highlighted,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 20.sp,
-                    ),
-                    color = cs.onSurface,
-                )
+            val codeScrollState = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(codeScrollState)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = highlighted,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = HermesMono,
+                            lineHeight = 20.sp,
+                        ),
+                        color = cs.onSurface,
+                    )
+                }
+                if (codeScrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(24.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, cs.surfaceContainerHigh),
+                                )
+                            ),
+                    )
+                }
             }
         }
     }
@@ -669,16 +700,18 @@ private fun MarkdownTableCard(
             (maxChars * 7.5f + 24f).coerceIn(72f, 220f).dp
         }
     }
+    val tableScrollState = rememberScrollState()
     Surface(
         color = cs.surfaceContainerLow,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, cs.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(tableScrollState),
         ) {
             val styledHeaders = remember(headers, inlineCodeBg, inlineCodeFg, linkColor) {
                 headers.map { buildInlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor) }
@@ -727,6 +760,20 @@ private fun MarkdownTableCard(
                 }
             }
         }
+        if (tableScrollState.canScrollForward) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(22.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, cs.surfaceContainerLow),
+                        )
+                    ),
+            )
+        }
+        }
     }
 }
 
@@ -753,7 +800,7 @@ fun buildInlineMarkdown(
             token.startsWith("`") && token.endsWith("`") && token.length >= 2 -> {
                 withStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = HermesMono,
                         background = inlineCodeBg,
                         color = inlineCodeFg,
                         fontSize = 13.sp,
@@ -853,31 +900,63 @@ fun buildInlineMarkdown(
     }
 }
 
+private val HASH_COMMENT_LANGS = setOf(
+    "py", "python", "sh", "bash", "zsh", "fish", "shell", "console",
+    "yaml", "yml", "toml", "rb", "ruby", "r", "pl", "perl", "ps1", "powershell",
+    "dockerfile", "makefile", "make", "conf", "ini", "env", "dotenv",
+    "tf", "hcl", "nix", "elixir", "ex", "exs", "graphql", "gql",
+)
+
+private val DASH_COMMENT_LANGS = setOf(
+    "sql", "pgsql", "postgres", "postgresql", "sqlite", "mysql",
+    "lua", "hs", "haskell", "ada", "vhdl",
+)
+
+private val SHELL_FLAG_LANGS = setOf(
+    "sh", "bash", "zsh", "fish", "shell", "console", "dockerfile", "makefile",
+)
+
 private val CODE_TOKEN_RE = Regex(
-    """(#[^\n]*|//[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(--?[a-zA-Z0-9_-]+)|(\b(?:fun|val|var|class|object|interface|return|if|else|when|for|while|try|catch|finally|import|package|def|async|await|from|as|with|in|not|and|or|const|let|function|export|true|false|null|None|True|False|sudo|cd|ls|rm|cp|mv|git|docker|curl|grep|xargs|head|tail)\b)|(\b\d+(?:\.\d+)?\b)"""
+    """(#[^\n]*|//[^\n]*|--[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(--?[a-zA-Z][a-zA-Z0-9_-]*)|(\b(?:fun|val|var|class|object|interface|return|if|else|when|for|while|try|catch|finally|import|package|def|async|await|from|as|with|in|not|and|or|const|let|function|export|true|false|null|None|True|False|sudo|cd|ls|rm|cp|mv|git|docker|curl|grep|xargs|head|tail)\b)|(\b\d+(?:\.\d+)?\b)"""
 )
 
 private fun highlightCodeSnippet(
     code: String,
+    language: String = "",
     keywordColor: Color,
     stringColor: Color,
     numberColor: Color,
     commentColor: Color,
 ): AnnotatedString = buildAnnotatedString {
+    val normLang = language.trim().lowercase(Locale.US)
+    val allowHashComments = normLang in HASH_COMMENT_LANGS || (normLang.isEmpty() && code.trimStart().startsWith("#!"))
+    val allowDashComments = normLang in DASH_COMMENT_LANGS
+    val allowSlashComments = normLang !in setOf("json", "yaml", "yml", "toml", "ini", "html", "xml", "md", "markdown")
+    val allowShellFlags = normLang in SHELL_FLAG_LANGS || normLang.isEmpty()
+
     var cursor = 0
     for (match in CODE_TOKEN_RE.findAll(code)) {
         if (match.range.first > cursor) {
             append(code.substring(cursor, match.range.first))
         }
+        val token = match.value
         val style = when {
-            match.groups[1] != null -> SpanStyle(color = commentColor, fontStyle = FontStyle.Italic)
+            match.groups[1] != null -> {
+                val isValidComment = when {
+                    token.startsWith("#") -> allowHashComments
+                    token.startsWith("--") -> allowDashComments
+                    token.startsWith("//") -> allowSlashComments
+                    else -> false
+                }
+                if (isValidComment) SpanStyle(color = commentColor, fontStyle = FontStyle.Italic) else SpanStyle()
+            }
             match.groups[2] != null -> SpanStyle(color = stringColor)
-            match.groups[3] != null -> SpanStyle(color = numberColor)
+            match.groups[3] != null -> if (allowShellFlags) SpanStyle(color = numberColor) else SpanStyle()
             match.groups[4] != null -> SpanStyle(color = keywordColor, fontWeight = FontWeight.SemiBold)
             match.groups[5] != null -> SpanStyle(color = numberColor)
             else -> SpanStyle()
         }
-        withStyle(style) { append(match.value) }
+        withStyle(style) { append(token) }
         cursor = match.range.last + 1
     }
     if (cursor < code.length) {

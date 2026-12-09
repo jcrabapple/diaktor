@@ -2,6 +2,11 @@ package com.hermes.android.ui.rooms
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,11 +33,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -65,9 +72,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,8 +85,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.database.entity.ProfileEntity
@@ -88,6 +99,8 @@ import com.hermes.android.protocol.model.RoomMember
 import com.hermes.android.protocol.model.RoomMemberActivity
 import com.hermes.android.protocol.model.RoomPendingAction
 import com.hermes.android.ui.chat.MarkdownContent
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.state.GroupRoomHelpers
 import com.hermes.android.ui.state.GroupRoomsUiState
 import com.hermes.android.ui.theme.LocalHermesColors
@@ -95,6 +108,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -366,6 +380,19 @@ fun GroupRoomScreen(
                     }
                 }
             } else {
+                val roomScrollScope = rememberCoroutineScope()
+                val roomView = LocalView.current
+                val roomHapticsEnabled = LocalDiaktorHapticsEnabled.current
+                val isNearBottom by remember(visibleEvents.size) {
+                    derivedStateOf {
+                        if (visibleEvents.isEmpty()) true
+                        else {
+                            val layout = listState.layoutInfo
+                            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            layout.totalItemsCount <= 1 || lastVisible >= (visibleEvents.lastIndex - 1)
+                        }
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -386,6 +413,42 @@ fun GroupRoomScreen(
                         )
                     }
                     item { Spacer(Modifier.height(6.dp)) }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isNearBottom && visibleEvents.isNotEmpty(),
+                    enter = fadeIn() + slideInVertically { it / 3 },
+                    exit = fadeOut() + slideOutVertically { it / 3 },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp),
+                ) {
+                    Surface(
+                        color = cs.surfaceContainerHighest,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                DiaktorHaptics.tick(roomView, roomHapticsEnabled)
+                                roomScrollScope.launch {
+                                    if (visibleEvents.isNotEmpty()) {
+                                        listState.animateScrollToItem(visibleEvents.lastIndex)
+                                    }
+                                }
+                            }
+                            .testTag("group_room_jump_to_bottom"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDownward,
+                                contentDescription = "Scroll to latest message",
+                                tint = cs.onSurface,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -643,12 +706,12 @@ fun GroupRoomScreen(
                                     )
                                     IconButton(
                                         onClick = { onRemoveAttachment(chip.id) },
-                                        modifier = Modifier.size(22.dp),
+                                        modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Close,
                                             contentDescription = "Remove attachment",
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }
@@ -656,6 +719,8 @@ fun GroupRoomScreen(
                         }
                     }
                 }
+                val composerView = LocalView.current
+                val composerHapticsEnabled = LocalDiaktorHapticsEnabled.current
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
@@ -663,8 +728,11 @@ fun GroupRoomScreen(
                 ) {
                     if (state.canUseMethod("groups.attachment.upload")) {
                         IconButton(
-                            onClick = onPickPhotos,
-                            modifier = Modifier.size(44.dp),
+                            onClick = {
+                                DiaktorHaptics.tick(composerView, composerHapticsEnabled)
+                                onPickPhotos()
+                            },
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Image,
@@ -673,8 +741,11 @@ fun GroupRoomScreen(
                             )
                         }
                         IconButton(
-                            onClick = onPickFiles,
-                            modifier = Modifier.size(44.dp),
+                            onClick = {
+                                DiaktorHaptics.tick(composerView, composerHapticsEnabled)
+                                onPickFiles()
+                            },
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.AttachFile,
@@ -704,6 +775,7 @@ fun GroupRoomScreen(
                             onValueChange = onDraftChange,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
                             cursorBrush = SolidColor(cs.primary),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("group_room_composer_input"),
@@ -711,7 +783,10 @@ fun GroupRoomScreen(
                     }
                     val canSend = (state.composerDraft.isNotBlank() || state.attachments.isNotEmpty()) && !state.isSending
                     IconButton(
-                        onClick = onSend,
+                        onClick = {
+                            DiaktorHaptics.click(composerView, composerHapticsEnabled)
+                            onSend()
+                        },
                         enabled = canSend,
                         modifier = Modifier
                             .size(48.dp)

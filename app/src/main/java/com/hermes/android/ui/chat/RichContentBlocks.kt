@@ -511,7 +511,7 @@ fun RichPreviewCard(
                     Text(
                         text = source,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = com.hermes.android.ui.theme.HermesMono,
                             lineHeight = 19.sp,
                         ),
                         color = cs.onSurface,

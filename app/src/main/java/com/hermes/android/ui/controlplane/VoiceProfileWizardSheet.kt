@@ -640,7 +640,7 @@ fun VoiceProfileWizardSheet(
                                         ) {
                                             Text(
                                                 text = rec.commandOrTip,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = com.hermes.android.ui.theme.HermesMono),
                                                 color = cs.onSurface,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,

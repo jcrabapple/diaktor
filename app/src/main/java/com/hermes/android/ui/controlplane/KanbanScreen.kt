@@ -177,7 +177,9 @@ fun KanbanScreen(
             .background(cs.background)
             .testTag("kanban_screen"),
     ) {
-        // 1. Pill Header Bar (inspired by Console's tactile pill top bar)
+        // 1. Pill Header Bar (inspired by Console's tactile pill top bar, 48dp accessible hit targets)
+        val kanbanView = androidx.compose.ui.platform.LocalView.current
+        val kanbanHapticsEnabled = com.hermes.android.ui.components.LocalDiaktorHapticsEnabled.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,9 +191,15 @@ fun KanbanScreen(
                 color = cs.surfaceContainerHigh,
                 shape = CircleShape,
                 border = BorderStroke(1.dp, cs.outlineVariant),
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.fillMaxSize()) {
+                IconButton(
+                    onClick = {
+                        com.hermes.android.ui.components.DiaktorHaptics.tick(kanbanView, kanbanHapticsEnabled)
+                        onBack()
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = "Back",
@@ -208,15 +216,18 @@ fun KanbanScreen(
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, cs.outlineVariant),
                     modifier = Modifier
-                        .height(42.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable { boardMenuOpen = true }
+                        .clickable {
+                            com.hermes.android.ui.components.DiaktorHaptics.tick(kanbanView, kanbanHapticsEnabled)
+                            boardMenuOpen = true
+                        }
                         .testTag("kanban_board_switcher"),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         Text(
                             text = activeBoardTitle.uppercase(),
@@ -251,6 +262,7 @@ fun KanbanScreen(
                                 )
                             },
                             onClick = {
+                                com.hermes.android.ui.components.DiaktorHaptics.click(kanbanView, kanbanHapticsEnabled)
                                 boardMenuOpen = false
                                 onSelectBoard(b.slug)
                             },
@@ -264,13 +276,16 @@ fun KanbanScreen(
                 color = cs.surfaceContainerHigh,
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, cs.outlineVariant),
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.height(48.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = { showCreateSheet = true },
+                        onClick = {
+                            com.hermes.android.ui.components.DiaktorHaptics.click(kanbanView, kanbanHapticsEnabled)
+                            showCreateSheet = true
+                        },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("kanban_add_task_button"),
                     ) {
                         Icon(
@@ -281,9 +296,12 @@ fun KanbanScreen(
                         )
                     }
                     IconButton(
-                        onClick = onRefresh,
+                        onClick = {
+                            com.hermes.android.ui.components.DiaktorHaptics.tick(kanbanView, kanbanHapticsEnabled)
+                            onRefresh()
+                        },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("kanban_refresh_button"),
                     ) {
                         Icon(
@@ -1267,10 +1285,18 @@ private fun KanbanCreateTaskSheet(
                         color = cs.onSurfaceVariant,
                     )
                 }
-                Switch(checked = startInTriage, onCheckedChange = { startInTriage = it })
+                com.hermes.android.ui.components.ExpressiveSwitch(
+                    checked = startInTriage,
+                    onCheckedChange = { startInTriage = it },
+                )
             }
+            val createView = androidx.compose.ui.platform.LocalView.current
+            val createHapticsEnabled = com.hermes.android.ui.components.LocalDiaktorHapticsEnabled.current
             Button(
-                onClick = { onCreate(title, body, selectedAssignee, priority, startInTriage) },
+                onClick = {
+                    com.hermes.android.ui.components.DiaktorHaptics.confirm(createView, createHapticsEnabled)
+                    onCreate(title, body, selectedAssignee, priority, startInTriage)
+                },
                 enabled = title.isNotBlank(),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier

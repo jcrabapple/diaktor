@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,7 +45,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,7 +151,7 @@ fun ConsoleHomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "Back to chat",
@@ -185,7 +193,7 @@ fun ConsoleHomeScreen(
                 IconButton(
                     onClick = onRefresh,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .testTag("console_home_refresh"),
                 ) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Home", tint = cs.onSurfaceVariant)
@@ -270,6 +278,8 @@ fun ConsoleHomeScreen(
                             }
 
                             // Central glowing Voice Call Orb
+                            val orbView = LocalView.current
+                            val orbHapticsEnabled = LocalDiaktorHapticsEnabled.current
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -277,6 +287,7 @@ fun ConsoleHomeScreen(
                                     .clip(CircleShape)
                                     .background(heroAccent.copy(alpha = 0.14f))
                                     .clickable {
+                                        DiaktorHaptics.confirm(orbView, orbHapticsEnabled)
                                         if (isLiveCall) onExpandVoiceStage() else onStartVoice()
                                     }
                                     .testTag("console_home_voice_orb"),
@@ -706,7 +717,12 @@ fun ConsoleHomeScreen(
                                 )
                             }
 
-                            profiles.take(5).forEachIndexed { idx, profile ->
+                            var showAllBots by remember { mutableStateOf(false) }
+                            val homeBotView = LocalView.current
+                            val homeBotHapticsEnabled = LocalDiaktorHapticsEnabled.current
+                            val visibleProfiles = if (showAllBots || profiles.size <= 5) profiles else profiles.take(5)
+
+                            visibleProfiles.forEachIndexed { idx, profile ->
                                 val avatarColor = HOME_AVATAR_PALETTE[abs(profile.name.hashCode()) % HOME_AVATAR_PALETTE.size]
                                 val working = isProfileWorking(profile)
                                 val needsYou = profile.openRequestCount > 0
@@ -718,7 +734,10 @@ fun ConsoleHomeScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onOpenBotChat(profile) }
+                                        .clickable {
+                                            DiaktorHaptics.click(homeBotView, homeBotHapticsEnabled)
+                                            onOpenBotChat(profile)
+                                        }
                                         .padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -772,9 +791,12 @@ fun ConsoleHomeScreen(
                                             color = cs.primaryContainer.copy(alpha = 0.7f),
                                             shape = CircleShape,
                                             modifier = Modifier
-                                                .size(36.dp)
+                                                .size(42.dp)
                                                 .clip(CircleShape)
-                                                .clickable { onCallBot(profile) }
+                                                .clickable {
+                                                    DiaktorHaptics.confirm(homeBotView, homeBotHapticsEnabled)
+                                                    onCallBot(profile)
+                                                }
                                                 .testTag("home_call_bot_${profile.name}"),
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
@@ -782,14 +804,27 @@ fun ConsoleHomeScreen(
                                                     imageVector = Icons.Outlined.Call,
                                                     contentDescription = "Call ${profile.displayName.ifBlank { profile.name }}",
                                                     tint = cs.onPrimaryContainer,
-                                                    modifier = Modifier.size(17.dp),
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                if (idx < profiles.take(5).lastIndex) {
+                                if (idx < visibleProfiles.lastIndex) {
                                     HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.5f))
+                                }
+                            }
+                            if (profiles.size > 5) {
+                                TextButton(
+                                    onClick = {
+                                        DiaktorHaptics.tick(homeBotView, homeBotHapticsEnabled)
+                                        showAllBots = !showAllBots
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("console_home_bots_expand_toggle"),
+                                ) {
+                                    Text(if (showAllBots) "Show fewer" else "View all ${profiles.size} bots")
                                 }
                             }
                         }
@@ -797,10 +832,14 @@ fun ConsoleHomeScreen(
                 }
             }
 
-            // 3. 2-Column Bento Row: Kanban & Cron
+            // 3. 2-Column Bento Row: Kanban & Cron (min 148dp + IntrinsicSize.Min so large font scales never clip)
             item(key = "bento_row") {
+                val bentoView = LocalView.current
+                val bentoHapticsEnabled = LocalDiaktorHapticsEnabled.current
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     // Kanban Bento Card
@@ -810,9 +849,13 @@ fun ConsoleHomeScreen(
                         border = BorderStroke(1.dp, cs.outlineVariant),
                         modifier = Modifier
                             .weight(1f)
-                            .height(148.dp)
+                            .fillMaxHeight()
+                            .heightIn(min = 148.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .clickable { onOpenDestination(WorkspaceDestination.KANBAN) }
+                            .clickable {
+                                DiaktorHaptics.click(bentoView, bentoHapticsEnabled)
+                                onOpenDestination(WorkspaceDestination.KANBAN)
+                            }
                             .testTag("console_home_kanban_card"),
                     ) {
                         Column(
@@ -865,9 +908,13 @@ fun ConsoleHomeScreen(
                         border = BorderStroke(1.dp, cs.outlineVariant),
                         modifier = Modifier
                             .weight(1f)
-                            .height(148.dp)
+                            .fillMaxHeight()
+                            .heightIn(min = 148.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .clickable { onOpenDestination(WorkspaceDestination.CRON) }
+                            .clickable {
+                                DiaktorHaptics.click(bentoView, bentoHapticsEnabled)
+                                onOpenDestination(WorkspaceDestination.CRON)
+                            }
                             .testTag("console_home_cron_card"),
                     ) {
                         Column(

@@ -103,7 +103,7 @@ fun PassageCommentsStrip(
                         text = "#${comment.number}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = com.hermes.android.ui.theme.HermesMono,
                         ),
                         color = cs.primary,
                     )
@@ -217,13 +217,13 @@ fun AsideOverlayCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
+                        .heightIn(max = 200.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    Text(
+                    MarkdownContent(
                         text = aside.answer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurface,
+                        onCopyCode = onCopy,
+                        selectable = true,
                     )
                 }
                 Row(
@@ -259,6 +259,11 @@ fun BackgroundTasksStrip(
     if (tasks.isEmpty()) return
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val hapticsEnabled = com.hermes.android.ui.components.LocalDiaktorHapticsEnabled.current
+    var showAllTasks by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val hiddenCount = (tasks.size - 3).coerceAtLeast(0)
+    val visibleTasks = if (showAllTasks || hiddenCount == 0) tasks else tasks.takeLast(3)
 
     Column(
         modifier = modifier
@@ -267,7 +272,29 @@ fun BackgroundTasksStrip(
             .testTag("background_tasks_strip"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        for (task in tasks.takeLast(3)) {
+        if (hiddenCount > 0) {
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        com.hermes.android.ui.components.DiaktorHaptics.tick(view, hapticsEnabled)
+                        showAllTasks = !showAllTasks
+                    }
+                    .testTag("background_tasks_overflow_toggle"),
+            ) {
+                Text(
+                    text = if (showAllTasks) "Show latest 3" else "+$hiddenCount earlier background task${if (hiddenCount == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+        for (task in visibleTasks) {
+            var expandedOutput by androidx.compose.runtime.remember(task.taskId) { androidx.compose.runtime.mutableStateOf(false) }
             val isRunning = task.status == "running"
             val isFailed = task.status == "failed"
             Surface(
@@ -324,19 +351,39 @@ fun BackgroundTasksStrip(
                             Text(task.error, style = MaterialTheme.typography.bodySmall, color = cs.error, maxLines = 3)
                         }
                         task.output.isNotBlank() -> {
-                            Text(
-                                text = task.output,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = if (expandedOutput) 240.dp else 88.dp)
+                                    .then(if (expandedOutput) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                                    .clickable {
+                                        com.hermes.android.ui.components.DiaktorHaptics.tick(view, hapticsEnabled)
+                                        expandedOutput = !expandedOutput
+                                    },
+                            ) {
+                                MarkdownContent(
+                                    text = task.output,
+                                    onCopyCode = onCopy,
+                                    selectable = expandedOutput,
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                TextButton(onClick = { onCopy(task.output) }) { Text("Copy") }
-                                TextButton(onClick = { onInsertIntoComposer(task.output) }) { Text("Insert") }
+                                TextButton(
+                                    onClick = {
+                                        com.hermes.android.ui.components.DiaktorHaptics.tick(view, hapticsEnabled)
+                                        expandedOutput = !expandedOutput
+                                    },
+                                ) {
+                                    Text(if (expandedOutput) "Collapse" else "Expand")
+                                }
+                                Row {
+                                    TextButton(onClick = { onCopy(task.output) }) { Text("Copy") }
+                                    TextButton(onClick = { onInsertIntoComposer(task.output) }) { Text("Insert") }
+                                }
                             }
                         }
                         isRunning -> {

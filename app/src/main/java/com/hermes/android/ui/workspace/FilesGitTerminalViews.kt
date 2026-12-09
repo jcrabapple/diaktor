@@ -249,9 +249,50 @@ fun FilesAndGitScreen(
 
         // File content preview overlay
         if (state.previewFilePath != null && state.previewFileContent != null) {
+            var confirmDiscardEdits by remember(state.previewFilePath) { mutableStateOf(false) }
+            var discardAndClosePreview by remember(state.previewFilePath) { mutableStateOf(false) }
+            val hasUnsavedEdits = isEditingPreviewFile && previewEditDraft != state.previewFileContent
+
+            if (confirmDiscardEdits) {
+                AlertDialog(
+                    onDismissRequest = { confirmDiscardEdits = false },
+                    title = { Text("Discard unsaved edits?") },
+                    text = { Text("Your changes to ${state.previewFilePath.substringAfterLast('/')} have not been saved.") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                confirmDiscardEdits = false
+                                isEditingPreviewFile = false
+                                previewEditDraft = state.previewFileContent
+                                if (discardAndClosePreview) {
+                                    discardAndClosePreview = false
+                                    onDismissDiffOrPreview()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.error,
+                                contentColor = cs.onError,
+                            ),
+                            modifier = Modifier.testTag("file_preview_discard_confirm"),
+                        ) { Text("Discard") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            confirmDiscardEdits = false
+                            discardAndClosePreview = false
+                        }) { Text("Keep editing") }
+                    },
+                )
+            }
+
             androidx.activity.compose.BackHandler(enabled = isEditingPreviewFile) {
-                isEditingPreviewFile = false
-                previewEditDraft = state.previewFileContent
+                if (hasUnsavedEdits) {
+                    discardAndClosePreview = false
+                    confirmDiscardEdits = true
+                } else {
+                    isEditingPreviewFile = false
+                    previewEditDraft = state.previewFileContent
+                }
             }
             Column(
                 modifier = Modifier
@@ -286,8 +327,13 @@ fun FilesAndGitScreen(
                         if (isEditingPreviewFile) {
                             TextButton(
                                 onClick = {
-                                    isEditingPreviewFile = false
-                                    previewEditDraft = state.previewFileContent
+                                    if (hasUnsavedEdits) {
+                                        discardAndClosePreview = false
+                                        confirmDiscardEdits = true
+                                    } else {
+                                        isEditingPreviewFile = false
+                                        previewEditDraft = state.previewFileContent
+                                    }
                                 },
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -322,8 +368,13 @@ fun FilesAndGitScreen(
                     }
                     IconButton(
                         onClick = {
-                            isEditingPreviewFile = false
-                            onDismissDiffOrPreview()
+                            if (hasUnsavedEdits) {
+                                discardAndClosePreview = true
+                                confirmDiscardEdits = true
+                            } else {
+                                isEditingPreviewFile = false
+                                onDismissDiffOrPreview()
+                            }
                         },
                         modifier = Modifier.size(48.dp),
                     ) {
@@ -335,7 +386,7 @@ fun FilesAndGitScreen(
                         value = previewEditDraft,
                         onValueChange = { previewEditDraft = it },
                         textStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontFamily = com.hermes.android.ui.theme.HermesMono,
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -354,7 +405,7 @@ fun FilesAndGitScreen(
                         Text(
                             text = state.previewFileContent,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                fontFamily = com.hermes.android.ui.theme.HermesMono,
                             ),
                             color = cs.onSurface,
                             modifier = Modifier
