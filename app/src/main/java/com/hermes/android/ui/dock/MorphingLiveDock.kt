@@ -419,7 +419,7 @@ private fun TextReadyComposerDock(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Surface(
             color = cs.surfaceContainerHigh,
@@ -521,8 +521,8 @@ private fun TextReadyComposerDock(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 8.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (draft.isEmpty()) {
@@ -568,7 +568,7 @@ private fun TextReadyComposerDock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, end = 8.dp, bottom = 6.dp),
+                    .padding(start = 8.dp, end = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {

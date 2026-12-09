@@ -243,7 +243,7 @@ fun SessionAndBotRosterContent(
         modifier = modifier
             .fillMaxHeight()
             .background(cs.surfaceContainerLow)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
     ) {
         // 1. Brand Header: Hermes Desktop v1.0 blue wing badge + Host status + Settings gear
         val connectionLabel = when (connectionState) {
@@ -1064,7 +1064,7 @@ private fun ChatsTabBody(
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (hasNeedsYouSection) {
                     item(key = "hdr_needs_you") {
@@ -1224,7 +1224,7 @@ private fun SessionDrawerRow(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = 58.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .combinedClickable(
                     onClick = { onSelectSession(session.sessionId) },
@@ -1235,9 +1235,9 @@ private fun SessionDrawerRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = if (hasActions) 4.dp else 10.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = if (hasActions) 6.dp else 12.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Status icon circle
                 Box(
@@ -1611,7 +1611,7 @@ private fun BotsTabBody(
         for (pair in rows) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 for (profile in pair) {
                     BotProfileCard(
@@ -1783,7 +1783,7 @@ private fun BotProfileCard(
             },
         ),
         modifier = modifier
-            .heightIn(min = 108.dp)
+            .heightIn(min = 116.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
@@ -1804,8 +1804,8 @@ private fun BotProfileCard(
             .testTag("bot_roster_row_${profile.name}"),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

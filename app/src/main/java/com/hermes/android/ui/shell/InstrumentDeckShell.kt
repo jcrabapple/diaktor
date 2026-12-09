@@ -421,7 +421,7 @@ fun InstrumentDeckShell(
         val screenWidth = maxWidth
         val isTablet = screenWidth >= 600.dp
         val isExpandedTablet = screenWidth >= 840.dp
-        val horizontalPadding = if (screenWidth < 360.dp) 12.dp else 16.dp
+        val horizontalPadding = if (screenWidth < 360.dp) 12.dp else 18.dp
 
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         val drawerScope = rememberCoroutineScope()
@@ -1868,12 +1868,12 @@ private fun InstrumentDeckTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(62.dp)
                 .background(cs.background)
-                .padding(horizontal = 6.dp)
+                .padding(horizontal = 10.dp)
                 .testTag("instrument_top_bar"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Left Slot (48dp min touch target): Clean hamburger menu + badge only when unread/pending approvals exist
             Box(

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -654,10 +655,10 @@ fun InstrumentDeckTimeline(
             contentPadding = PaddingValues(
                 start = horizontalPadding,
                 end = horizontalPadding,
-                top = 12.dp,
-                bottom = 16.dp,
+                top = 18.dp,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             items(
                 items = grouped,
@@ -1167,7 +1168,7 @@ private fun UserMessageBubble(
                 .widthIn(max = 520.dp)
                 .testTag("user_message_bubble"),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 if (item.itemKind == "voice_transcript") {
                     Text(
                         text = "VOICE",
@@ -1377,7 +1378,7 @@ private fun AssistantMessageBlock(
         }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1387,7 +1388,7 @@ private fun AssistantMessageBlock(
                     color = cs.primaryContainer,
                     shape = CircleShape,
                     border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(24.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -1547,6 +1548,7 @@ private fun CollapsibleReasoningPill(
     defaultExpanded: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = LocalReducedMotion.current
     var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
 
     // Hermes Desktop v1.0 rounded "Thought ... Show" bar (flat hairline divider when expanded, no card-in-card)
@@ -1564,10 +1566,10 @@ private fun CollapsibleReasoningPill(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Psychology,
@@ -1593,7 +1595,25 @@ private fun CollapsibleReasoningPill(
                     modifier = Modifier.size(16.dp),
                 )
             }
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = if (reducedMotion) {
+                    fadeIn(tween(80))
+                } else {
+                    expandVertically(
+                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Top,
+                    ) + fadeIn(tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(tween(80))
+                } else {
+                    shrinkVertically(
+                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top,
+                    ) + fadeOut(tween(durationMillis = 190, easing = FastOutSlowInEasing))
+                },
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.7f))
                     SelectionContainer {
@@ -1601,7 +1621,7 @@ private fun CollapsibleReasoningPill(
                             text = reasoningText,
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         )
                     }
                 }
@@ -1637,14 +1657,14 @@ private fun GroupedToolBurstPill(
         mutableStateOf(hasRunning)
     }
 
-    // Keep the drawer open while tools are actively running and hold a short settle grace
-    // (~450ms) once finished so back-to-back tools never flap closed/open, then glide shut smoothly.
+    // Keep the drawer open while tools are actively running and hold a gentle settle grace
+    // (~550ms) once finished so back-to-back tools never flap closed/open, then glide shut smoothly.
     LaunchedEffect(hasRunning, tools.size, reducedMotion) {
         if (hasRunning) {
             autoExpandedForLive = true
         } else if (autoExpandedForLive) {
             if (!reducedMotion) {
-                delay(450L)
+                delay(550L)
             }
             autoExpandedForLive = false
         }
@@ -1662,15 +1682,16 @@ private fun GroupedToolBurstPill(
 
     val pillBorderColor by animateColorAsState(
         targetValue = if (hasRunning) accentColor.copy(alpha = 0.55f) else cs.outlineVariant,
-        animationSpec = tween(220),
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label = "tool_pill_border",
     )
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = if (reducedMotion) {
+            tween(0)
+        } else {
+            tween(durationMillis = 280, easing = FastOutSlowInEasing)
+        },
         label = "tool_pill_chevron",
     )
 
@@ -1678,7 +1699,6 @@ private fun GroupedToolBurstPill(
         modifier = modifier
             .fillMaxWidth()
             .testTag("grouped_tool_pill"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
             color = cs.surfaceContainer,
@@ -1691,20 +1711,17 @@ private fun GroupedToolBurstPill(
                     userExpandedOverride = !expanded
                 }
                 .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 ),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AnimatedContent(
                     targetState = hasRunning,
-                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
                     label = "tool_pill_leading_icon",
                 ) { running ->
                     if (running) {
@@ -1728,12 +1745,14 @@ private fun GroupedToolBurstPill(
                         val enter = if (reducedMotion) {
                             fadeIn(tween(80))
                         } else {
-                            fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 }
+                            fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                                slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 3 }
                         }
                         val exit = if (reducedMotion) {
                             fadeOut(tween(60))
                         } else {
-                            fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 3 }
+                            fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { -it / 3 }
                         }
                         (enter togetherWith exit).using(SizeTransform(clip = false))
                     },
@@ -1758,31 +1777,30 @@ private fun GroupedToolBurstPill(
             }
         }
 
+        // Single height/alpha curve (no competing nested animateContentSize, and top spacer lives
+        // inside AnimatedVisibility so there is zero end-of-collapse snap).
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(180)) + expandVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-                expandFrom = Alignment.Top,
-            ),
-            exit = fadeOut(tween(160)) + shrinkVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-                shrinkTowards = Alignment.Top,
-            ),
+            enter = if (reducedMotion) {
+                fadeIn(tween(80))
+            } else {
+                expandVertically(
+                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(tween(durationMillis = 240, easing = FastOutSlowInEasing))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(80))
+            } else {
+                shrinkVertically(
+                    animationSpec = tween(durationMillis = 290, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            },
         ) {
             Column(
-                modifier = Modifier.animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                ),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (tool in tools) {
                     ToolTelemetryRow(
