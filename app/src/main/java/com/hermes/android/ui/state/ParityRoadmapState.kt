@@ -121,4 +121,6 @@ data class ParityRoadmapActions(
     val onToggleShortAnswers: (Boolean) -> Unit = {},
     val onUpdateReadingPreferences: (com.hermes.android.ui.theme.ReadingPreferences) -> Unit = {},
     val onResetReadingPreferences: () -> Unit = {},
+    val onSaveCustomTheme: (com.hermes.android.ui.theme.CustomTheme) -> Unit = {},
+    val onDeleteCustomTheme: (String) -> Unit = {},
 )

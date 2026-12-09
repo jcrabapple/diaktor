@@ -2195,6 +2195,9 @@ fun SearchableSettingsScreen(
     readingPreferences: ReadingPreferences = ReadingPreferences.DEFAULT,
     onUpdateReadingPreferences: (ReadingPreferences) -> Unit = {},
     onResetReadingPreferences: () -> Unit = {},
+    customThemes: List<com.hermes.android.ui.theme.CustomTheme> = emptyList(),
+    onSaveCustomTheme: (com.hermes.android.ui.theme.CustomTheme) -> Unit = {},
+    onDeleteCustomTheme: (String) -> Unit = {},
     smartRepliesEnabled: Boolean = true,
     smartRepliesPluginStatus: com.hermes.android.ui.state.SmartRepliesPluginStatus = com.hermes.android.ui.state.SmartRepliesPluginStatus.UNKNOWN,
     smartRepliesStatusNote: String? = null,
@@ -2251,6 +2254,7 @@ fun SearchableSettingsScreen(
             "tokyo", "catppuccin", "nord", "dracula", "gruvbox", "oled", "amoled", "black", "flat", "glow",
             "contrast", "high", "obsidian", "cobalt", "amber", "emerald", "hc",
             "style", "expressive", "one", "ui", "samsung", "haptic", "haptics", "vibration",
+            "custom", "editor", "palette", "fix", "compare",
         )
     )
     val showNotificationCategories = selectedCategory == SettingsCategory.NOTIFICATIONS || matchesKeywords(
@@ -3248,6 +3252,19 @@ fun SearchableSettingsScreen(
                             switchModifier = Modifier.testTag("settings_haptics_toggle"),
                         )
                     }
+                }
+                item(key = "custom_themes_section") {
+                    CustomThemesSection(
+                        customThemes = customThemes,
+                        activeSkinName = activeSkin.name,
+                        onSelectSkin = { themeId ->
+                            customThemes.firstOrNull { it.id == themeId }?.let {
+                                onSelectPreviewSkin(it.toSkinPayload())
+                            }
+                        },
+                        onSaveCustomTheme = onSaveCustomTheme,
+                        onDeleteCustomTheme = onDeleteCustomTheme,
+                    )
                 }
             }
 

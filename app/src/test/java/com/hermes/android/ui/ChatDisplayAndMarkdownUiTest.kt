@@ -625,4 +625,47 @@ class ChatDisplayAndMarkdownUiTest {
         timeline.value = timeline.value.map { it.copy(status = "committed", content = "Done.") }
         composeRule.onNodeWithTag("chat_completion_announcer").assertExists()
     }
+
+    @Test
+    fun customThemeEditorShowsContrastReadoutFixesAllAndSaves() {
+        var savedTheme: com.hermes.android.ui.theme.CustomTheme? = null
+        val lowContrast = com.hermes.android.ui.theme.CustomTheme(
+            id = "custom:demo",
+            name = "Midnight Draft",
+            palette = com.hermes.android.ui.theme.CustomThemePalette(
+                background = "#10141A",
+                surface = "#1A2029",
+                text = "#353B45",
+                secondary = "#2B313B",
+                link = "#254070",
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                reducedMotionOverride = true,
+            ) {
+                com.hermes.android.ui.controlplane.CustomThemeEditorDialog(
+                    initialTheme = lowContrast,
+                    onDismiss = {},
+                    onSave = { savedTheme = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("custom_theme_editor_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_theme_live_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_theme_contrast_readout").assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_theme_fix_all_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_theme_fix_all_button").performClick()
+        composeRule.onNodeWithTag("custom_theme_fix_all_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("custom_theme_save_button").performClick()
+
+        assertTrue(savedTheme != null)
+        assertTrue(
+            com.hermes.android.ui.theme.CustomThemeContrastEngine.failingPairs(savedTheme!!.palette).isEmpty(),
+        )
+    }
 }

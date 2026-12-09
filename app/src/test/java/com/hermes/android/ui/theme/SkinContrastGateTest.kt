@@ -91,4 +91,38 @@ class SkinContrastGateTest {
             }
         }
     }
+
+    @Test
+    fun customThemeFixAllRemediatesFailingPaletteToWcagAaAndConvertsToSkin() {
+        val lowContrast = CustomThemePalette(
+            background = "#10141A",
+            surface = "#1A2029",
+            text = "#333A45",
+            secondary = "#2B313B",
+            heading = "#3B424D",
+            bold = "#333A45",
+            link = "#254070",
+            inlineCode = "#5A4B20",
+            accent = "#253D73",
+            error = "#6A2525",
+        )
+        assertTrue(
+            "Low-contrast fixture must initially fail AA",
+            CustomThemeContrastEngine.failingPairs(lowContrast).isNotEmpty(),
+        )
+
+        val fixed = CustomThemeContrastEngine.fixAll(lowContrast)
+        assertTrue(
+            "Fix all must resolve every pair to >= 4.5:1 AA",
+            CustomThemeContrastEngine.failingPairs(fixed).isEmpty(),
+        )
+        val worst = CustomThemeContrastEngine.worstPair(fixed)
+        assertTrue("Worst pair must be >= 4.5:1 (got ${worst?.ratio})", (worst?.ratio ?: 0f) >= 4.5f)
+
+        val theme = CustomTheme(id = "custom:test-fixed", name = "Test Fixed", palette = fixed)
+        val bundle = SkinToColorScheme.convert(theme.toSkinPayload(), darkTheme = true)
+        val cs = bundle.colorScheme
+        assertTrue(SkinToColorScheme.contrastRatio(cs.onBackground, cs.background) >= 4.5f)
+        assertTrue(SkinToColorScheme.contrastRatio(cs.primary, cs.surface) >= 4.5f)
+    }
 }

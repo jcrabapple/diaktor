@@ -200,6 +200,7 @@ data class HermesShellUiState(
     val smartStartInstruction: String = com.hermes.android.protocol.model.SmartStartSeedBuilder.DEFAULT_INSTRUCTION,
     val shortAnswersEnabled: Boolean = false,
     val readingPreferences: com.hermes.android.ui.theme.ReadingPreferences = com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
+    val customThemes: List<com.hermes.android.ui.theme.CustomTheme> = emptyList(),
     val smartRepliesEnabled: Boolean = true,
     val smartReplySuggestion: SmartReplySuggestion? = null,
     val smartRepliesPluginStatus: SmartRepliesPluginStatus = SmartRepliesPluginStatus.UNKNOWN,

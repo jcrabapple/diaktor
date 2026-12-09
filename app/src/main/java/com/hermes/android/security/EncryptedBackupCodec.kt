@@ -71,6 +71,7 @@ object EncryptedBackupCodec {
         val starredModels: Set<String> = emptySet(),
         val readingPreferences: com.hermes.android.ui.theme.ReadingPreferences = com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
         val shortAnswersEnabled: Boolean = false,
+        val customThemes: List<com.hermes.android.ui.theme.CustomTheme> = emptyList(),
     ) {
         companion object {
             fun fromSettings(s: SettingsRepository.Settings): BackupSettingsSnapshot = BackupSettingsSnapshot(
@@ -101,6 +102,7 @@ object EncryptedBackupCodec {
                 starredModels = s.starredModels,
                 readingPreferences = s.readingPreferences,
                 shortAnswersEnabled = s.shortAnswersEnabled,
+                customThemes = s.customThemes,
             )
         }
     }
@@ -226,6 +228,9 @@ object EncryptedBackupCodec {
         }
         if (next.shortAnswersEnabled != currentSettings.shortAnswersEnabled) {
             changes += "Short answers → ${if (next.shortAnswersEnabled) "On" else "Off"}"
+        }
+        if (next.customThemes != currentSettings.customThemes) {
+            changes += "Custom themes → ${next.customThemes.size} saved"
         }
         return BackupDiffPreview(
             payload = incoming,

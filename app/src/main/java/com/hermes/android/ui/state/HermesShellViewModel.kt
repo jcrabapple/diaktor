@@ -340,10 +340,11 @@ class HermesShellViewModel(
     private fun observePersistedTheme() {
         viewModelScope.launch {
             settingsRepository.settings.collect { settings ->
-                val resolvedSkin = com.hermes.android.ui.theme.BuiltinSkins.findByName(settings.previewSkinName)
+                val resolvedSkin = settings.customThemes.firstOrNull { it.id == settings.previewSkinName }?.toSkinPayload()
+                    ?: com.hermes.android.ui.theme.BuiltinSkins.findByName(settings.previewSkinName)
                     ?: com.hermes.android.ui.theme.BuiltinSkins.nous
                 _uiState.update { current ->
-                    val skinChanged = current.activeSkin.name != resolvedSkin.name
+                    val skinChanged = current.activeSkin != resolvedSkin || current.customThemes != settings.customThemes
                     val engineChanged = current.voiceSetup.selectedEngine != settings.voiceEnginePreference
                     val profileChanged = current.voiceSetup.selectedVoiceProfile != settings.preferredVoiceProfile ||
                         current.preferredVoiceProfile != settings.preferredVoiceProfile
@@ -358,6 +359,7 @@ class HermesShellViewModel(
                     if (!skinChanged && !engineChanged && !profileChanged && !smartChanged && !presetsChanged && !starredChanged) current
                     else current.copy(
                         activeSkin = resolvedSkin,
+                        customThemes = settings.customThemes,
                         preferredVoiceProfile = settings.preferredVoiceProfile,
                         smartStartEnabled = settings.smartStartEnabled,
                         smartStartInstruction = settings.smartStartInstruction,
@@ -6605,6 +6607,33 @@ class HermesShellViewModel(
         updateReadingPreferences(com.hermes.android.ui.theme.ReadingPreferences.DEFAULT)
     }
 
+    fun saveCustomTheme(theme: com.hermes.android.ui.theme.CustomTheme) {
+        val current = _uiState.value.customThemes.filterNot { it.id == theme.id }
+        val updated = current + theme
+        _uiState.update { it.copy(customThemes = updated, activeSkin = theme.toSkinPayload()) }
+        viewModelScope.launch {
+            settingsRepository.setCustomThemes(updated)
+            settingsRepository.setPreviewSkinName(theme.id)
+        }
+    }
+
+    fun deleteCustomTheme(themeId: String) {
+        val updated = _uiState.value.customThemes.filterNot { it.id == themeId }
+        val wasActive = _uiState.value.activeSkin.name == themeId
+        _uiState.update { cur ->
+            cur.copy(
+                customThemes = updated,
+                activeSkin = if (wasActive) com.hermes.android.ui.theme.BuiltinSkins.nous else cur.activeSkin,
+            )
+        }
+        viewModelScope.launch {
+            settingsRepository.setCustomThemes(updated)
+            if (wasActive) {
+                settingsRepository.setPreviewSkinName(com.hermes.android.ui.theme.BuiltinSkins.nous.name)
+            }
+        }
+    }
+
     fun setSmartRepliesEnabled(enabled: Boolean) {
         _uiState.update { cur ->
             cur.copy(
@@ -8133,6 +8162,7 @@ class HermesShellViewModel(
         settingsRepository.setSmartStartInstruction(s.smartStartInstruction)
         settingsRepository.setShortAnswersEnabled(s.shortAnswersEnabled)
         settingsRepository.setReadingPreferences(s.readingPreferences)
+        settingsRepository.setCustomThemes(s.customThemes)
         settingsRepository.setSmartRepliesEnabled(s.smartRepliesEnabled)
         settingsRepository.setVoiceEnginePreference(s.voiceEnginePreference)
         settingsRepository.setVoiceInputMode(s.voiceInputMode)

@@ -88,6 +88,7 @@ class SettingsRepository(
         private val INTERACTIVE_CARDS_ENABLED = booleanPreferencesKey("interactive_cards_enabled")
         private val READING_PREFERENCES_JSON = stringPreferencesKey("reading_preferences_json")
         private val SHORT_ANSWERS_ENABLED = booleanPreferencesKey("short_answers_enabled")
+        private val CUSTOM_THEMES_JSON = stringPreferencesKey("custom_themes_json")
     }
 
     val settings: Flow<Settings> = dataStore.data.map { prefs ->
@@ -175,6 +176,16 @@ class SettingsRepository(
                 }.getOrNull()
             } ?: com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
             shortAnswersEnabled = prefs[SHORT_ANSWERS_ENABLED] ?: false,
+            customThemes = prefs[CUSTOM_THEMES_JSON]?.let { raw ->
+                runCatching {
+                    com.hermes.android.protocol.HermesJson.decodeFromString(
+                        kotlinx.serialization.builtins.ListSerializer(
+                            com.hermes.android.ui.theme.CustomTheme.serializer(),
+                        ),
+                        raw,
+                    )
+                }.getOrNull()
+            } ?: emptyList(),
         )
     }
 
@@ -367,6 +378,17 @@ class SettingsRepository(
         dataStore.edit { prefs -> prefs[SHORT_ANSWERS_ENABLED] = enabled }
     }
 
+    suspend fun setCustomThemes(themes: List<com.hermes.android.ui.theme.CustomTheme>) {
+        dataStore.edit { prefs ->
+            prefs[CUSTOM_THEMES_JSON] = com.hermes.android.protocol.HermesJson.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(
+                    com.hermes.android.ui.theme.CustomTheme.serializer(),
+                ),
+                themes,
+            )
+        }
+    }
+
     suspend fun scrubLegacyPlaintextCredentials() {
         dataStore.edit { prefs ->
             prefs.remove(LEGACY_PASSWORD)
@@ -408,5 +430,6 @@ class SettingsRepository(
         val interactiveCardsEnabled: Boolean = true,
         val readingPreferences: com.hermes.android.ui.theme.ReadingPreferences = com.hermes.android.ui.theme.ReadingPreferences.DEFAULT,
         val shortAnswersEnabled: Boolean = false,
+        val customThemes: List<com.hermes.android.ui.theme.CustomTheme> = emptyList(),
     )
 }

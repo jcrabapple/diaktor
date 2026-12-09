@@ -1268,6 +1268,8 @@ class MainActivity : ComponentActivity() {
         onToggleShortAnswers = shellViewModel::setShortAnswersEnabled,
         onUpdateReadingPreferences = shellViewModel::updateReadingPreferences,
         onResetReadingPreferences = shellViewModel::resetReadingPreferences,
+        onSaveCustomTheme = shellViewModel::saveCustomTheme,
+        onDeleteCustomTheme = shellViewModel::deleteCustomTheme,
         onLoginWithOidc = { url, providerHint, allowLan ->
             shellViewModel.loginWithOidcLoopback(
                 endpointUrl = url,
