@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -36,6 +38,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -867,6 +872,7 @@ fun MarkdownContent(
                             inlineCodeBg = inlineCodeBg,
                             inlineCodeFg = inlineCodeFg,
                             linkColor = linkColor,
+                            onCopyTable = onCopyCode,
                         )
                     }
                     is MarkdownBlock.MathBlock -> {
@@ -917,6 +923,7 @@ private fun SyntaxHighlightedCodeCard(
     val view = LocalView.current
     val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     var copied by remember { mutableStateOf(false) }
+    var readerOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -974,27 +981,45 @@ private fun SyntaxHighlightedCodeCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                DiaktorHaptics.tick(view, hapticsEnabled)
-                                onCopy()
-                                copied = true
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                            .testTag("code_block_copy_button"),
                     ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy code",
-                            tint = if (copied) cs.primary else cs.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
                         Text(
-                            text = if (copied) "Copied" else "Copy",
+                            text = "Reader",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (copied) cs.primary else cs.onSurfaceVariant,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    readerOpen = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("code_block_reader_button"),
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    onCopy()
+                                    copied = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("code_block_copy_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy code",
+                                tint = if (copied) cs.primary else cs.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (copied) "Copied" else "Copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (copied) cs.primary else cs.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -1043,7 +1068,84 @@ private fun SyntaxHighlightedCodeCard(
             }
         }
     }
+
+    if (readerOpen) {
+        Dialog(
+            onDismissRequest = { readerOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = cs.background,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+                    .testTag("code_reader_dialog"),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(cs.surfaceContainer)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Code Reader · ${language.ifBlank { "code" }}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = HermesMono),
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = "Close",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { readerOpen = false }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("code_reader_close"),
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                    val modalReading = LocalReadingPreferences.current.normalized()
+                    val vScroll = rememberScrollState()
+                    val hScroll = rememberScrollState()
+                    SelectionContainer(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(vScroll)
+                            .horizontalScroll(hScroll)
+                            .padding(16.dp),
+                    ) {
+                        Text(
+                            text = highlighted,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = HermesMono,
+                                fontSize = (13f * modalReading.textScale * modalReading.codeTextScale).sp,
+                                lineHeight = (20f * modalReading.textScale * modalReading.codeTextScale).sp,
+                                fontFeatureSettings = if (modalReading.codeLigatures) "tnum" else "tnum, liga 0, calt 0",
+                            ),
+                            color = cs.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
+
+fun formatMarkdownTable(headers: List<String>, rows: List<List<String>>): String = buildString {
+    if (headers.isEmpty()) return@buildString
+    append("| ").append(headers.joinToString(" | ")).append(" |\n")
+    append("| ").append(headers.joinToString(" | ") { "---" }).append(" |\n")
+    for (row in rows) {
+        val padded = List(headers.size) { idx -> row.getOrElse(idx) { "" } }
+        append("| ").append(padded.joinToString(" | ")).append(" |\n")
+    }
+}.trimEnd()
 
 @Composable
 private fun MarkdownTableCard(
@@ -1052,92 +1154,336 @@ private fun MarkdownTableCard(
     inlineCodeBg: Color,
     inlineCodeFg: Color,
     linkColor: Color,
+    onCopyTable: (String) -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
-    // Proportional column widths based on content length (narrow status/numeric columns stay compact;
-    // prose columns get breathing room up to 220dp before wrapping).
-    val colWidths = remember(headers, rows) {
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
+    val reading = LocalReadingPreferences.current.normalized()
+    var copied by remember { mutableStateOf(false) }
+    var readerOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
+
+    val colWidths = remember(headers, rows, reading.textScale) {
         headers.indices.map { colIdx ->
             val maxChars = maxOf(
                 headers.getOrElse(colIdx) { "" }.length,
                 rows.maxOfOrNull { it.getOrElse(colIdx) { "" }.length } ?: 0,
             )
-            (maxChars * 7.5f + 24f).coerceIn(72f, 220f).dp
+            ((maxChars * 7.5f + 24f) * reading.textScale.coerceAtLeast(1f)).coerceIn(72f, 240f).dp
+        }
+    }
+    val styledHeaders = remember(headers, inlineCodeBg, inlineCodeFg, linkColor) {
+        headers.map { buildInlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor) }
+    }
+    val styledRows = remember(rows, headers.size, inlineCodeBg, inlineCodeFg, linkColor) {
+        rows.map { row ->
+            List(headers.size) { colIdx ->
+                buildInlineMarkdown(row.getOrElse(colIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor)
+            }
         }
     }
     val tableScrollState = rememberScrollState()
+    val pinFirst = reading.tablePinnedFirstColumn && headers.size >= 2
+    val bodyFontFamily = reading.bodyFont.toFontFamily()
+
+    @Composable
+    fun TableGrid(scrollState: androidx.compose.foundation.ScrollState) {
+        if (pinFirst) {
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                // Pinned first column
+                Column(modifier = Modifier.width(colWidths[0])) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(cs.surfaceContainer)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = styledHeaders[0],
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = bodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = cs.onSurface,
+                        )
+                    }
+                    styledRows.forEachIndexed { rowIdx, row ->
+                        if (reading.tableRowLines) {
+                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (reading.tableStripedRows && rowIdx % 2 == 1) cs.surfaceContainerLowest.copy(alpha = 0.45f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = row[0],
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = bodyFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = cs.onSurface,
+                            )
+                        }
+                    }
+                }
+                VerticalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                // Horizontally scrollable remaining columns
+                Box(modifier = Modifier.weight(1f).height(IntrinsicSize.Min)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(scrollState),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .background(cs.surfaceContainer)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            for (colIdx in 1 until headers.size) {
+                                Text(
+                                    text = styledHeaders[colIdx],
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = bodyFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = cs.onSurface,
+                                    modifier = Modifier.width(colWidths[colIdx]),
+                                )
+                            }
+                        }
+                        styledRows.forEachIndexed { rowIdx, row ->
+                            if (reading.tableRowLines) {
+                                HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .background(
+                                        if (reading.tableStripedRows && rowIdx % 2 == 1) cs.surfaceContainerLowest.copy(alpha = 0.45f)
+                                        else Color.Transparent
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                for (colIdx in 1 until headers.size) {
+                                    Text(
+                                        text = row[colIdx],
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = bodyFontFamily),
+                                        color = cs.onSurface,
+                                        modifier = Modifier.width(colWidths[colIdx]),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (scrollState.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(22.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, cs.surfaceContainerLow),
+                                    )
+                                ),
+                        )
+                    }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .background(cs.surfaceContainer)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        styledHeaders.forEachIndexed { colIdx, h ->
+                            Text(
+                                text = h,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = bodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = cs.onSurface,
+                                modifier = Modifier.width(colWidths[colIdx]),
+                            )
+                        }
+                    }
+                    styledRows.forEachIndexed { rowIdx, row ->
+                        if (reading.tableRowLines) {
+                            HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .background(
+                                    if (reading.tableStripedRows && rowIdx % 2 == 1) cs.surfaceContainerLowest.copy(alpha = 0.45f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            for (colIdx in headers.indices) {
+                                Text(
+                                    text = row[colIdx],
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = bodyFontFamily),
+                                    color = cs.onSurface,
+                                    modifier = Modifier.width(colWidths[colIdx]),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (scrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(22.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, cs.surfaceContainerLow),
+                                )
+                            ),
+                    )
+                }
+            }
+        }
+    }
+
     Surface(
         color = cs.surfaceContainerLow,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, cs.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("markdown_table_card"),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(tableScrollState),
-        ) {
-            val styledHeaders = remember(headers, inlineCodeBg, inlineCodeFg, linkColor) {
-                headers.map { buildInlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor) }
-            }
-            val styledRows = remember(rows, headers.size, inlineCodeBg, inlineCodeFg, linkColor) {
-                rows.map { row ->
-                    List(headers.size) { colIdx ->
-                        buildInlineMarkdown(row.getOrElse(colIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor)
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .background(cs.surfaceContainer)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                styledHeaders.forEachIndexed { colIdx, h ->
-                    Text(
-                        text = h,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = cs.onSurface,
-                        modifier = Modifier.width(colWidths[colIdx]),
-                    )
-                }
-            }
-            styledRows.forEachIndexed { rowIdx, row ->
-                HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            DisableSelection {
                 Row(
                     modifier = Modifier
-                        .background(
-                            if (rowIdx % 2 == 1) cs.surfaceContainerLowest.copy(alpha = 0.45f)
-                            else Color.Transparent
-                        )
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        .fillMaxWidth()
+                        .background(cs.surfaceContainer)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    for (colIdx in headers.indices) {
+                    Text(
+                        text = "${rows.size} rows · ${headers.size} cols",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HermesMono),
+                        color = cs.onSurfaceVariant,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = row[colIdx],
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurface,
-                            modifier = Modifier.width(colWidths[colIdx]),
+                            text = "Reader",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    readerOpen = true
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("table_reader_button"),
+                        )
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) cs.primary else cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
+                                    onCopyTable(formatMarkdownTable(headers, rows))
+                                    copied = true
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("table_copy_button"),
                         )
                     }
                 }
+                HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
             }
+            TableGrid(tableScrollState)
         }
-        if (tableScrollState.canScrollForward) {
-            Box(
+    }
+
+    if (readerOpen) {
+        Dialog(
+            onDismissRequest = { readerOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = cs.background,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(22.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, cs.surfaceContainerLow),
+                    .fillMaxSize()
+                    .padding(16.dp)
+                    .testTag("table_reader_dialog"),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(cs.surfaceContainer)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Table Reader · ${rows.size} × ${headers.size}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = HermesMono),
+                            color = cs.onSurface,
                         )
-                    ),
-            )
-        }
+                        Text(
+                            text = "Close",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { readerOpen = false }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("table_reader_close"),
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                    val vScroll = rememberScrollState()
+                    val modalHScroll = rememberScrollState()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(vScroll)
+                            .padding(12.dp),
+                    ) {
+                        TableGrid(modalHScroll)
+                    }
+                }
+            }
         }
     }
 }

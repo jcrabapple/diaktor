@@ -38,6 +38,10 @@ data class ReadingPreferences(
     val paragraphFocus: Boolean = false,
     val readingRuler: Boolean = false,
     val readingRulerPosition: Float = 0.50f,
+    val tablePinnedFirstColumn: Boolean = true,
+    val tableStripedRows: Boolean = true,
+    val tableRowLines: Boolean = true,
+    val announceCompletionOnly: Boolean = false,
 ) {
     fun normalized(): ReadingPreferences = copy(
         textScale = textScale.coerceIn(0.85f, 1.50f),

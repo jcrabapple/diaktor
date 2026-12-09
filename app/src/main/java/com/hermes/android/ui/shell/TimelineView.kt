@@ -865,6 +865,32 @@ fun InstrumentDeckTimeline(
             }
         }
 
+        // TalkBack-friendly completion-only live region: announces turn completion without reading response text.
+        val anyStreaming = remember(items) { items.any { it.status == "streaming" } }
+        var wasStreaming by remember { mutableStateOf(anyStreaming) }
+        var completionAnnouncement by remember { mutableStateOf("") }
+        LaunchedEffect(anyStreaming, readingPrefs.announceCompletionOnly) {
+            if (anyStreaming) {
+                wasStreaming = true
+            } else if (wasStreaming) {
+                wasStreaming = false
+                if (readingPrefs.announceCompletionOnly) {
+                    completionAnnouncement = "Response activity ended"
+                }
+            }
+        }
+        if (readingPrefs.announceCompletionOnly && completionAnnouncement.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(1.dp)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = completionAnnouncement
+                    }
+                    .testTag("chat_completion_announcer"),
+            )
+        }
+
         // Floating Jump-to-Bottom / "New reply" pill (48dp touch target, Tokyo Night accent when unread)
         AnimatedVisibility(
             visible = !isNearBottom && grouped.isNotEmpty(),

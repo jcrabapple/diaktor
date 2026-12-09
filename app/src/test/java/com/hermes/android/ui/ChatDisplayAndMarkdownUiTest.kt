@@ -536,4 +536,93 @@ class ChatDisplayAndMarkdownUiTest {
         composeRule.onNodeWithTag("markdown_focus_clear").performClick()
         composeRule.onNodeWithTag("markdown_focused_block").assertDoesNotExist()
     }
+
+    @Test
+    fun tableCardSupportsPinnedFirstColumnCopyAndReaderModals() {
+        var copiedPayload: String? = null
+        val sample = """
+            | Service | Latency | Status |
+            | --- | --- | --- |
+            | Gateway | 12ms | Healthy |
+            | Room | 3ms | Healthy |
+
+            ```kotlin
+            fun greet() = "hi"
+            ```
+        """.trimIndent()
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                readingPreferences = com.hermes.android.ui.theme.ReadingPreferences(
+                    tablePinnedFirstColumn = true,
+                    tableStripedRows = true,
+                    tableRowLines = true,
+                ),
+                reducedMotionOverride = true,
+            ) {
+                com.hermes.android.ui.chat.MarkdownContent(
+                    text = sample,
+                    onCopyCode = { copiedPayload = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("markdown_table_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("table_copy_button").performClick()
+        assertTrue(copiedPayload?.contains("| Service | Latency | Status |") == true)
+
+        composeRule.onNodeWithTag("table_reader_button").performClick()
+        composeRule.onNodeWithTag("table_reader_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("table_reader_close").performClick()
+        composeRule.onNodeWithTag("table_reader_dialog").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("code_block_reader_button").performClick()
+        composeRule.onNodeWithTag("code_reader_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("code_reader_close").performClick()
+        composeRule.onNodeWithTag("code_reader_dialog").assertDoesNotExist()
+    }
+
+    @Test
+    fun completionOnlyAnnouncementEmitsLiveRegionWhenStreamingFinishes() {
+        val timeline = androidx.compose.runtime.mutableStateOf(
+            listOf(
+                TimelineItemEntity(
+                    itemId = "a-stream",
+                    serverId = "s1",
+                    profileName = "default",
+                    sessionId = "sess1",
+                    role = "assistant",
+                    itemKind = "message",
+                    content = "Working…",
+                    status = "streaming",
+                    createdAt = 1L,
+                    updatedAt = 1L,
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme(
+                themeSource = ThemeSource.SYNC_WITH_SERVER,
+                polarity = ThemePolarity.DARK,
+                readingPreferences = com.hermes.android.ui.theme.ReadingPreferences(announceCompletionOnly = true),
+                reducedMotionOverride = true,
+            ) {
+                InstrumentDeckTimeline(
+                    items = timeline.value,
+                    activeModel = "claude-sonnet-4-6",
+                    activeProfile = "default",
+                    horizontalPadding = 16.dp,
+                    onStarterPrompt = {},
+                    onStartVoice = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat_completion_announcer").assertDoesNotExist()
+        timeline.value = timeline.value.map { it.copy(status = "committed", content = "Done.") }
+        composeRule.onNodeWithTag("chat_completion_announcer").assertExists()
+    }
 }

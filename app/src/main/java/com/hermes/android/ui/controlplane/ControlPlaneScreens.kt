@@ -2242,6 +2242,7 @@ fun SearchableSettingsScreen(
             "short", "answers", "concise", "reading", "typography", "font", "serif", "sans",
             "line", "height", "paragraph", "gap", "spacing", "width", "code", "ligatures", "wrap",
             "outline", "heading", "headings", "jump", "section", "focus", "ruler",
+            "table", "pinned", "column", "striped", "rows", "hairlines", "reader", "announce", "completion", "talkback",
         )
     )
     val showAppearance = selectedCategory == SettingsCategory.APPEARANCE || matchesKeywords(
@@ -2967,6 +2968,34 @@ fun SearchableSettingsScreen(
                                     )
                                 }
                             }
+                            ExpressiveToggleRow(
+                                title = "Pin first table column",
+                                subtitle = "Keep the first column fixed when horizontally scrolling wide tables.",
+                                checked = reading.tablePinnedFirstColumn,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(tablePinnedFirstColumn = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_table_pin_toggle"),
+                            )
+                            ExpressiveToggleRow(
+                                title = "Striped table rows",
+                                subtitle = "Alternate subtle row shading for easier table scanning.",
+                                checked = reading.tableStripedRows,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(tableStripedRows = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_table_stripes_toggle"),
+                            )
+                            ExpressiveToggleRow(
+                                title = "Table row hairlines",
+                                subtitle = "Show horizontal divider lines between table rows.",
+                                checked = reading.tableRowLines,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(tableRowLines = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_table_lines_toggle"),
+                            )
+                            ExpressiveToggleRow(
+                                title = "Completion-only announcement",
+                                subtitle = "Announce via TalkBack when a reply finishes without reading the response text.",
+                                checked = reading.announceCompletionOnly,
+                                onCheckedChange = { onUpdateReadingPreferences(reading.copy(announceCompletionOnly = it)) },
+                                switchModifier = Modifier.testTag("settings_reading_announce_completion_toggle"),
+                            )
                         }
                     }
                 }
