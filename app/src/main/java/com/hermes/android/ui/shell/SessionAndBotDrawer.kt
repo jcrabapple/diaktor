@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -100,6 +101,8 @@ import com.hermes.android.database.entity.SessionEntity
 import com.hermes.android.protocol.model.ProjectTreeNode
 import com.hermes.android.protocol.model.Room
 import com.hermes.android.protocol.ws.ConnectionState
+import com.hermes.android.ui.components.DiaktorHaptics
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.controlplane.BotAvatarEncoder
 import com.hermes.android.ui.state.ProjectsUiState
 import com.hermes.android.ui.state.WorkspaceDestination
@@ -390,6 +393,8 @@ fun SessionAndBotRosterContent(
                 .height(40.dp)
                 .testTag("drawer_mode_switcher"),
         ) {
+            val tabView = LocalView.current
+            val tabHapticsEnabled = LocalDiaktorHapticsEnabled.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -399,7 +404,10 @@ fun SessionAndBotRosterContent(
                 DrawerSegmentTab(
                     label = "Chats",
                     selected = activeTab == DrawerTab.CHATS,
-                    onClick = { activeTab = DrawerTab.CHATS },
+                    onClick = {
+                        if (activeTab != DrawerTab.CHATS) DiaktorHaptics.tick(tabView, tabHapticsEnabled)
+                        activeTab = DrawerTab.CHATS
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("drawer_tab_chats"),
@@ -411,7 +419,10 @@ fun SessionAndBotRosterContent(
                         badgeCount = badgeCount.takeIf { it > 0 },
                         badgeIsAlert = totalNeedsYou > 0,
                         selected = activeTab == DrawerTab.BOTS,
-                        onClick = { activeTab = DrawerTab.BOTS },
+                        onClick = {
+                            if (activeTab != DrawerTab.BOTS) DiaktorHaptics.tick(tabView, tabHapticsEnabled)
+                            activeTab = DrawerTab.BOTS
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("drawer_tab_bots"),
@@ -421,7 +432,10 @@ fun SessionAndBotRosterContent(
                     DrawerSegmentTab(
                         label = "Tools",
                         selected = activeTab == DrawerTab.TOOLS,
-                        onClick = { activeTab = DrawerTab.TOOLS },
+                        onClick = {
+                            if (activeTab != DrawerTab.TOOLS) DiaktorHaptics.tick(tabView, tabHapticsEnabled)
+                            activeTab = DrawerTab.TOOLS
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("drawer_tab_tools"),
@@ -1213,6 +1227,8 @@ private fun SessionDrawerRow(
     val hasActions = onArchiveSession != null || onPinSession != null || onRequestDeleteSession != null || onRequestMoveSession != null
     val activeAttention = session.isRunning || session.unread
 
+    val rowView = LocalView.current
+    val rowHapticsEnabled = LocalDiaktorHapticsEnabled.current
     val rowSurface: @Composable () -> Unit = {
         Surface(
             color = if (selected) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainerLow,
@@ -1227,8 +1243,16 @@ private fun SessionDrawerRow(
                 .heightIn(min = 58.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .combinedClickable(
-                    onClick = { onSelectSession(session.sessionId) },
-                    onLongClick = if (hasActions) { { menuExpanded = true } } else null,
+                    onClick = {
+                        DiaktorHaptics.click(rowView, rowHapticsEnabled)
+                        onSelectSession(session.sessionId)
+                    },
+                    onLongClick = if (hasActions) {
+                        {
+                            DiaktorHaptics.tick(rowView, rowHapticsEnabled)
+                            menuExpanded = true
+                        }
+                    } else null,
                 )
                 .testTag("drawer_session_row_${session.sessionId}"),
         ) {
@@ -1409,10 +1433,12 @@ private fun SessionDrawerRow(
             confirmValueChange = { target ->
                 when (target) {
                     SwipeToDismissBoxValue.StartToEnd -> {
+                        DiaktorHaptics.tick(rowView, rowHapticsEnabled)
                         onPinSession?.invoke(session.sessionId, !session.isPinned)
                         false
                     }
                     SwipeToDismissBoxValue.EndToStart -> {
+                        DiaktorHaptics.tick(rowView, rowHapticsEnabled)
                         onArchiveSession?.invoke(session.sessionId, !session.isArchived)
                         false
                     }
@@ -1420,6 +1446,11 @@ private fun SessionDrawerRow(
                 }
             }
         )
+        LaunchedEffect(dismissState.targetValue) {
+            if (dismissState.targetValue != SwipeToDismissBoxValue.Settled) {
+                DiaktorHaptics.tick(rowView, rowHapticsEnabled)
+            }
+        }
         SwipeToDismissBox(
             state = dismissState,
             enableDismissFromStartToEnd = onPinSession != null,
@@ -1435,7 +1466,8 @@ private fun SessionDrawerRow(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .fillMaxHeight()
+                        .heightIn(min = 58.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(bgColor)
                         .padding(horizontal = 16.dp),

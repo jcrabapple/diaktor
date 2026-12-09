@@ -350,19 +350,19 @@ fun MarkdownContent(
 
     // Key by styling parameters (not full `text`) so unchanged earlier paragraphs stay cached while streaming.
     val inlineCache = remember(inlineCodeBg, inlineCodeFg, linkColor, searchHighlightQuery, isActiveSearchMatch) {
-        HashMap<String, AnnotatedString>()
+        android.util.LruCache<String, AnnotatedString>(256)
     }
 
     fun styledInline(raw: String): AnnotatedString {
-        if (inlineCache.size > 256) inlineCache.clear()
-        return inlineCache.getOrPut(raw) {
-            val base = buildInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
-            if (searchHighlightQuery.isBlank()) {
-                base
-            } else {
-                ChatSearchEngine.applyHighlight(base, searchHighlightQuery, matchBg, matchFg)
-            }
+        inlineCache.get(raw)?.let { return it }
+        val base = buildInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
+        val built = if (searchHighlightQuery.isBlank()) {
+            base
+        } else {
+            ChatSearchEngine.applyHighlight(base, searchHighlightQuery, matchBg, matchFg)
         }
+        inlineCache.put(raw, built)
+        return built
     }
 
     val body: @Composable () -> Unit = {

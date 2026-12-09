@@ -433,8 +433,10 @@ private fun HostFileAttachmentCard(
         scope.launch {
             busy = true
             errorMsg = null
-            val targetFile = HostMediaCache.cacheFileFor(context, directive.path, directive.displayName)
-            val existing = withContext(Dispatchers.IO) { targetFile.isFile && targetFile.length() > 0L }
+            val (targetFile, existing) = withContext(Dispatchers.IO) {
+                val file = HostMediaCache.cacheFileFor(context, directive.path, directive.displayName)
+                file to (file.isFile && file.length() > 0L)
+            }
             val readyFile = if (existing) {
                 Result.success(targetFile to directive.mimeType)
             } else {

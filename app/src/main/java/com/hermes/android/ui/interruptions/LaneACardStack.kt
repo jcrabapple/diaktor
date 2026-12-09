@@ -1,5 +1,8 @@
 package com.hermes.android.ui.interruptions
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -67,6 +70,7 @@ import com.hermes.android.protocol.model.ServerRequestPayload
 import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.theme.LocalHermesColors
+import com.hermes.android.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.delay
 
 internal const val APPROVAL_ARM_DELAY_MS = 700L
@@ -221,6 +225,9 @@ private fun ApprovalCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val hermesColors = LocalHermesColors.current
+    val reducedMotion = LocalReducedMotion.current
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
 
     val parsed = remember(entity.payloadJson) { parseApprovalCardModel(entity) }
     var showReasonInput by remember(entity.requestId) { mutableStateOf(false) }
@@ -231,12 +238,24 @@ private fun ApprovalCard(
 
     // 700ms arming delay so a late thumb tap in the composer zone never accidentally approves a command.
     var armed by remember(entity.requestId) { mutableStateOf(armDelayMs <= 0L) }
+    val armProgress = remember(entity.requestId) { Animatable(if (armDelayMs > 0L) 0f else 1f) }
     LaunchedEffect(entity.requestId, armDelayMs) {
         if (armDelayMs > 0L) {
             armed = false
-            delay(armDelayMs)
+            if (reducedMotion) {
+                armProgress.snapTo(0.35f)
+                delay(armDelayMs)
+                armProgress.snapTo(1f)
+            } else {
+                armProgress.snapTo(0f)
+                armProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = armDelayMs.toInt(), easing = LinearEasing),
+                )
+            }
             armed = true
         } else {
+            armProgress.snapTo(1f)
             armed = true
         }
     }
@@ -253,6 +272,7 @@ private fun ApprovalCard(
             confirmButton = {
                 Button(
                     onClick = {
+                        DiaktorHaptics.confirm(view, hapticsEnabled)
                         pendingAlwaysChoice = null
                         onRespond(alwaysChoice, null)
                     },
@@ -279,13 +299,20 @@ private fun ApprovalCard(
             .testTag("lane_a_approval_card"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // 3dp top warn accent bar
+            // 3dp top warn accent bar that sweeps across during the 700ms arming window
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
-                    .background(hermesColors.warn),
-            )
+                    .background(hermesColors.warn.copy(alpha = 0.22f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(armProgress.value.coerceIn(0f, 1f))
+                        .height(3.dp)
+                        .background(hermesColors.warn),
+                )
+            }
 
             Column(
                 modifier = Modifier
@@ -332,7 +359,10 @@ private fun ApprovalCard(
                         )
                     }
                     IconButton(
-                        onClick = onMinimize,
+                        onClick = {
+                            DiaktorHaptics.tick(view, hapticsEnabled)
+                            onMinimize()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .semantics { contentDescription = "Minimize approval to read chat" }
@@ -391,7 +421,10 @@ private fun ApprovalCard(
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(
-                                        onClick = { onCopyText(parsed.detailBoxText) },
+                                        onClick = {
+                                            DiaktorHaptics.tick(view, hapticsEnabled)
+                                            onCopyText(parsed.detailBoxText)
+                                        },
                                         modifier = Modifier
                                             .size(48.dp)
                                             .testTag("approval_copy_command_button"),
@@ -452,6 +485,7 @@ private fun ApprovalCard(
                                 OutlinedButton(
                                     onClick = {
                                         if (!armed) return@OutlinedButton
+                                        DiaktorHaptics.reject(view, hapticsEnabled)
                                         onRespond(choice, denialReason.takeIf { it.isNotBlank() })
                                     },
                                     enabled = armed,
@@ -467,6 +501,7 @@ private fun ApprovalCard(
                                 Button(
                                     onClick = {
                                         if (!armed) return@Button
+                                        DiaktorHaptics.confirm(view, hapticsEnabled)
                                         onRespond(choice, null)
                                     },
                                     enabled = armed,
@@ -481,6 +516,7 @@ private fun ApprovalCard(
                                 FilledTonalButton(
                                     onClick = {
                                         if (!armed) return@FilledTonalButton
+                                        DiaktorHaptics.confirm(view, hapticsEnabled)
                                         onRespond(choice, null)
                                     },
                                     enabled = armed,
@@ -495,6 +531,7 @@ private fun ApprovalCard(
                                 OutlinedButton(
                                     onClick = {
                                         if (!armed) return@OutlinedButton
+                                        DiaktorHaptics.tick(view, hapticsEnabled)
                                         pendingAlwaysChoice = choice
                                     },
                                     enabled = armed,
@@ -509,6 +546,7 @@ private fun ApprovalCard(
                                 OutlinedButton(
                                     onClick = {
                                         if (!armed) return@OutlinedButton
+                                        DiaktorHaptics.confirm(view, hapticsEnabled)
                                         onRespond(choice, null)
                                     },
                                     enabled = armed,
@@ -651,13 +689,26 @@ private fun ClarifyCard(
         )
     }
 
+    val clarifyReducedMotion = LocalReducedMotion.current
     var armed by remember(entity.requestId) { mutableStateOf(armDelayMs <= 0L) }
+    val clarifyArmProgress = remember(entity.requestId) { Animatable(if (armDelayMs > 0L) 0f else 1f) }
     LaunchedEffect(entity.requestId, armDelayMs) {
         if (armDelayMs > 0L) {
             armed = false
-            delay(armDelayMs)
+            if (clarifyReducedMotion) {
+                clarifyArmProgress.snapTo(0.35f)
+                delay(armDelayMs)
+                clarifyArmProgress.snapTo(1f)
+            } else {
+                clarifyArmProgress.snapTo(0f)
+                clarifyArmProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = armDelayMs.toInt(), easing = LinearEasing),
+                )
+            }
             armed = true
         } else {
+            clarifyArmProgress.snapTo(1f)
             armed = true
         }
     }
@@ -708,10 +759,26 @@ private fun ClarifyCard(
             .fillMaxWidth()
             .testTag("lane_a_clarify_card"),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!armed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(cs.primary.copy(alpha = 0.2f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(clarifyArmProgress.value.coerceIn(0f, 1f))
+                            .height(3.dp)
+                            .background(cs.primary),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -906,6 +973,7 @@ private fun ClarifyCard(
                         }
                     )
                 }
+            }
             }
         }
     }

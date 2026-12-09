@@ -91,6 +91,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -107,6 +109,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.audio.VoicePhase
@@ -539,6 +542,7 @@ private fun TextReadyComposerDock(
                     onValueChange = onDraftChange,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
                     cursorBrush = SolidColor(cs.primary),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     maxLines = 6,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -574,8 +578,13 @@ private fun TextReadyComposerDock(
             ) {
                 // Attach / Slash menu (+)
                 Box {
+                    val attachView = LocalView.current
+                    val attachHapticsEnabled = LocalDiaktorHapticsEnabled.current
                     IconButton(
-                        onClick = { actionMenuOpen = true },
+                        onClick = {
+                            DiaktorHaptics.tick(attachView, attachHapticsEnabled)
+                            actionMenuOpen = true
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("composer_attach_button"),
@@ -940,6 +949,12 @@ private fun InlineVoiceTextBar(
     onSend: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
     Surface(
         color = cs.surfaceContainer,
         border = BorderStroke(1.dp, cs.outlineVariant),
@@ -970,15 +985,29 @@ private fun InlineVoiceTextBar(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
                     cursorBrush = SolidColor(cs.primary),
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) onSend() }),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (draft.isNotBlank()) {
+                                DiaktorHaptics.click(view, hapticsEnabled)
+                                onSend()
+                            }
+                        },
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(focusRequester)
                         .semantics { contentDescription = "Type silently without ending voice" },
                 )
             }
             IconButton(
-                onClick = onSend,
+                onClick = {
+                    DiaktorHaptics.click(view, hapticsEnabled)
+                    onSend()
+                },
                 enabled = draft.isNotBlank(),
                 modifier = Modifier.size(48.dp),
             ) {
@@ -1341,22 +1370,29 @@ fun FullScreenVoiceStage(
                     VoicePhase.SPEAKING -> Color(0xFF7DCFFF)
                     else -> Color(0xFFBB9AF7)
                 }
+                val stageView = LocalView.current
+                val stageHapticsEnabled = LocalDiaktorHapticsEnabled.current
                 val currentBeginPushToTalk by rememberUpdatedState(onBeginPushToTalk)
                 val currentEndPushToTalk by rememberUpdatedState(onEndPushToTalk)
                 val ringInteractionModifier = when {
-                    isPttMode -> Modifier.pointerInput(Unit) {
+                    isPttMode -> Modifier.pointerInput(stageHapticsEnabled) {
                         detectTapGestures(
                             onPress = {
+                                DiaktorHaptics.click(stageView, stageHapticsEnabled)
                                 currentBeginPushToTalk()
                                 try {
                                     tryAwaitRelease()
                                 } finally {
+                                    DiaktorHaptics.tick(stageView, stageHapticsEnabled)
                                     currentEndPushToTalk()
                                 }
                             }
                         )
                     }
-                    canTapInterrupt -> Modifier.clickable(onClick = onInterruptSpeaking)
+                    canTapInterrupt -> Modifier.clickable {
+                        DiaktorHaptics.tick(stageView, stageHapticsEnabled)
+                        onInterruptSpeaking()
+                    }
                     else -> Modifier
                 }
                 Column(
@@ -1655,6 +1691,8 @@ fun FullScreenVoiceStage(
             }
 
             // 6. Bottom Transport Bar (56dp Type, 72dp Mute, 56dp End)
+            val transportView = LocalView.current
+            val transportHapticsEnabled = LocalDiaktorHapticsEnabled.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1668,7 +1706,10 @@ fun FullScreenVoiceStage(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onSwitchToType)
+                        .clickable {
+                            DiaktorHaptics.tick(transportView, transportHapticsEnabled)
+                            onSwitchToType()
+                        }
                         .semantics { contentDescription = "Switch to typing" }
                         .testTag("voice_stage_type_button"),
                 ) {
@@ -1683,7 +1724,10 @@ fun FullScreenVoiceStage(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onToggleMute)
+                        .clickable {
+                            DiaktorHaptics.toggle(transportView, !voiceState.isMuted, transportHapticsEnabled)
+                            onToggleMute()
+                        }
                         .semantics {
                             contentDescription = if (voiceState.isMuted) "Unmute microphone" else "Mute microphone"
                         }
@@ -1705,7 +1749,10 @@ fun FullScreenVoiceStage(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onEndVoice)
+                        .clickable {
+                            DiaktorHaptics.reject(transportView, transportHapticsEnabled)
+                            onEndVoice()
+                        }
                         .semantics { contentDescription = "End voice session" }
                         .testTag("voice_stage_end_button"),
                 ) {

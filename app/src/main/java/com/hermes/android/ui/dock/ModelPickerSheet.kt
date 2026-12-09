@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,14 +47,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.android.protocol.model.SessionAccountUsage
+import com.hermes.android.ui.components.DiaktorHaptics
 import com.hermes.android.ui.components.ExpressiveBottomSheet
+import com.hermes.android.ui.components.LocalDiaktorHapticsEnabled
 import com.hermes.android.ui.state.ModelChoiceItem
 import java.util.Locale
 
@@ -144,7 +146,8 @@ fun ModelPickerBottomSheet(
     accountUsage: SessionAccountUsage? = null,
 ) {
     val cs = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     var searchQuery by remember { mutableStateOf("") }
     // Lock chosen scope on first interaction so starring a model in "All" never yanks you to "Yours".
     var userChosenScope by remember { mutableStateOf<String?>(null) }
@@ -266,7 +269,10 @@ fun ModelPickerBottomSheet(
                                 border = BorderStroke(1.dp, if (fastModeEnabled) cs.primary else cs.outlineVariant),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onToggleFastMode(!fastModeEnabled) }
+                                    .clickable {
+                                        DiaktorHaptics.toggle(view, !fastModeEnabled, hapticsEnabled)
+                                        onToggleFastMode(!fastModeEnabled)
+                                    }
                                     .testTag("model_picker_fast_toggle"),
                             ) {
                                 Row(
@@ -313,6 +319,7 @@ fun ModelPickerBottomSheet(
                                 .heightIn(min = 38.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable {
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
                                     onSelectReasoning(if (wire == null) null else label, wire)
                                 }
                                 .testTag("thinking_chip_${label.lowercase()}"),
@@ -399,6 +406,19 @@ fun ModelPickerBottomSheet(
                 singleLine = true,
                 placeholder = { Text("Search models or providers…") },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = {
+                                DiaktorHaptics.tick(view, hapticsEnabled)
+                                searchQuery = ""
+                            },
+                            modifier = Modifier.testTag("model_picker_search_clear"),
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -467,11 +487,12 @@ fun ModelPickerBottomSheet(
                                     (activeProvider.isNullOrBlank() || item.providerId.equals(activeProvider, ignoreCase = true)),
                                 isStarred = true,
                                 onSelect = {
+                                    DiaktorHaptics.click(view, hapticsEnabled)
                                     onSelectModel(item.modelId, item.providerId.ifBlank { null })
                                     onDismiss()
                                 },
                                 onToggleStar = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
                                     toggleStarKeepingScope(item.modelId)
                                 },
                             )
@@ -532,11 +553,12 @@ fun ModelPickerBottomSheet(
                                     (activeProvider.isNullOrBlank() || item.providerId.equals(activeProvider, ignoreCase = true)),
                                 isStarred = false,
                                 onSelect = {
+                                    DiaktorHaptics.click(view, hapticsEnabled)
                                     onSelectModel(item.modelId, item.providerId.ifBlank { null })
                                     onDismiss()
                                 },
                                 onToggleStar = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    DiaktorHaptics.tick(view, hapticsEnabled)
                                     toggleStarKeepingScope(item.modelId)
                                 },
                             )

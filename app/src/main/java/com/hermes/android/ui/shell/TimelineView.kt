@@ -6,8 +6,12 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -21,6 +25,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -515,20 +520,22 @@ fun InstrumentDeckTimeline(
         return
     }
 
-    val agentScreens = remember(visibleItems, answeredAgentScreenCallIds, interactiveCardsEnabled) {
+    val toolItems = remember(visibleItems) {
+        visibleItems.filter { it.itemKind == "tool_call" || it.role == "tool" }
+    }
+    val agentScreens = remember(toolItems, answeredAgentScreenCallIds, interactiveCardsEnabled) {
         if (interactiveCardsEnabled) {
-            com.hermes.android.ui.chat.collectTimelineAgentScreens(visibleItems, answeredAgentScreenCallIds)
+            com.hermes.android.ui.chat.collectTimelineAgentScreens(toolItems, answeredAgentScreenCallIds)
         } else {
             emptyMap()
         }
     }
-    val agentScreenMergedUpdateIds = remember(visibleItems, agentScreens, interactiveCardsEnabled) {
+    val agentScreenMergedUpdateIds = remember(toolItems, agentScreens, interactiveCardsEnabled) {
         if (!interactiveCardsEnabled || agentScreens.isEmpty()) {
             emptySet()
         } else {
-            visibleItems.mapNotNull { item ->
-                val isTool = item.itemKind == "tool_call" || item.role == "tool"
-                if (!isTool || item.itemId in agentScreens) return@mapNotNull null
+            toolItems.mapNotNull { item ->
+                if (item.itemId in agentScreens) return@mapNotNull null
                 val screen = com.hermes.android.protocol.model.AgentScreen.fromArgsJson(item.toolName, item.toolArgsJson)
                 if (screen != null && screen.layoutProblem == null) item.itemId else null
             }.toSet()
@@ -546,6 +553,8 @@ fun InstrumentDeckTimeline(
     }
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
+    val timelineView = LocalView.current
+    val timelineHapticsEnabled = LocalDiaktorHapticsEnabled.current
 
     val density = LocalDensity.current
     val nearBottomThresholdPx = remember(density) { with(density) { 48.dp.roundToPx() } }
@@ -554,6 +563,7 @@ fun InstrumentDeckTimeline(
     // stays pinned to live streaming growth at the bottom, and shows a floating Jump / "New reply" pill.
     var pinnedToBottom by remember { mutableStateOf(true) }
     var hasUnreadReplyBelow by remember { mutableStateOf(false) }
+    var lastSeenAssistantId by remember { mutableStateOf<String?>(null) }
     var lastSeenAssistantChars by remember { mutableIntStateOf(0) }
 
     val isNearBottom by remember(grouped.size, nearBottomThresholdPx) {
@@ -590,6 +600,7 @@ fun InstrumentDeckTimeline(
 
     LaunchedEffect(grouped.size, lastUserId, lastAssistantId, lastAssistantChars) {
         if (grouped.isEmpty()) {
+            lastSeenAssistantId = null
             lastSeenAssistantChars = 0
             hasUnreadReplyBelow = false
             return@LaunchedEffect
@@ -600,12 +611,27 @@ fun InstrumentDeckTimeline(
             pinnedToBottom = true
             hasUnreadReplyBelow = false
         }
-        val assistantGrew = lastAssistantChars > lastSeenAssistantChars ||
-            (lastAssistantChars > 0 && lastAssistantId != null && !pinnedToBottom)
+        val assistantGrew = when {
+            lastAssistantId == null || lastAssistantChars <= 0 -> false
+            lastSeenAssistantId == null -> false
+            lastAssistantId != lastSeenAssistantId -> true
+            else -> lastAssistantChars > lastSeenAssistantChars
+        }
         if (pinnedToBottom) {
+            lastSeenAssistantId = lastAssistantId
             lastSeenAssistantChars = lastAssistantChars
             hasUnreadReplyBelow = false
-            listState.scrollToItem(grouped.lastIndex, Int.MAX_VALUE)
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val atLastItem = lastVisible != null && lastVisible.index >= grouped.lastIndex
+            if (atLastItem && !userSentNewMessage) {
+                val hiddenBelowPx = (lastVisible!!.offset + lastVisible.size) - info.viewportEndOffset
+                if (hiddenBelowPx > 0) {
+                    listState.scrollBy(hiddenBelowPx.toFloat())
+                }
+            } else {
+                listState.scrollToItem(grouped.lastIndex, Int.MAX_VALUE)
+            }
         } else if (assistantGrew) {
             hasUnreadReplyBelow = true
         }
@@ -820,8 +846,8 @@ fun InstrumentDeckTimeline(
         // Floating Jump-to-Bottom / "New reply" pill (48dp touch target, Tokyo Night accent when unread)
         AnimatedVisibility(
             visible = !isNearBottom && grouped.isNotEmpty(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(150)) { it / 3 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 14.dp, bottom = 12.dp),
@@ -838,8 +864,10 @@ fun InstrumentDeckTimeline(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .clickable {
+                        DiaktorHaptics.tick(timelineView, timelineHapticsEnabled)
                         pinnedToBottom = true
                         hasUnreadReplyBelow = false
+                        lastSeenAssistantId = lastAssistantId
                         lastSeenAssistantChars = lastAssistantChars
                         scrollScope.launch {
                             if (grouped.isNotEmpty()) {
@@ -1302,12 +1330,15 @@ private fun UserMessageBubble(
                     )
                 }
             }
+            val userView = LocalView.current
+            val userHapticsEnabled = LocalDiaktorHapticsEnabled.current
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable {
+                        DiaktorHaptics.tick(userView, userHapticsEnabled)
                         onCopyText(item.content)
                         copied = true
                     }
@@ -1349,6 +1380,9 @@ private fun AssistantMessageBlock(
     onRegenerateMessage: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val reducedMotion = LocalReducedMotion.current
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     val isStreaming = item.status == "streaming"
     val (inlineThink, cleanBody) = remember(item.content) { splitInlineThinking(item.content) }
     val mediaDirectives = remember(cleanBody) { HostMediaExtractor.extract(cleanBody) }
@@ -1364,60 +1398,76 @@ private fun AssistantMessageBlock(
         }
     }
 
-    Row(
+    val streamingPulseAlpha = if (isStreaming && !reducedMotion) {
+        val pulse = rememberInfiniteTransition(label = "assistant_stream_pulse")
+        pulse.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "assistant_stream_alpha",
+        ).value
+    } else if (isStreaming) {
+        0.9f
+    } else {
+        0.35f
+    }
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (isStreaming) {
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .heightIn(min = 24.dp)
-                    .background(cs.primary),
-            )
-            Spacer(Modifier.width(10.dp))
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                color = cs.primaryContainer,
+                shape = CircleShape,
+                border = BorderStroke(
+                    width = if (isStreaming) 1.5.dp else 1.dp,
+                    color = cs.primary.copy(alpha = streamingPulseAlpha),
+                ),
+                modifier = Modifier.size(24.dp),
             ) {
-                Surface(
-                    color = cs.primaryContainer,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier.size(24.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = responseLabel.ifBlank { "H" }.take(1).uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = cs.onPrimaryContainer,
-                        )
-                    }
-                }
-                Text(
-                    text = responseLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = cs.onSurface,
-                )
-                if (item.itemKind == "voice_transcript") {
+                Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = "SPOKEN",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                if (item.interrupted) {
-                    Text(
-                        text = "STOPPED",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.error,
+                        text = responseLabel.ifBlank { "H" }.take(1).uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = cs.onPrimaryContainer,
                     )
                 }
             }
+            Text(
+                text = responseLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = cs.onSurface,
+            )
+            if (isStreaming) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(cs.primary.copy(alpha = streamingPulseAlpha)),
+                )
+            }
+            if (item.itemKind == "voice_transcript") {
+                Text(
+                    text = "SPOKEN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            if (item.interrupted) {
+                Text(
+                    text = "STOPPED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.error,
+                )
+            }
+        }
 
             if (!inlineThink.isNullOrBlank() && thinkingVerbosity != ThinkingVerbosity.OFF) {
                 CollapsibleReasoningPill(
@@ -1514,6 +1564,7 @@ private fun AssistantMessageBlock(
                     }
                     IconButton(
                         onClick = {
+                            DiaktorHaptics.tick(view, hapticsEnabled)
                             onCopyText(copyableBody)
                             copiedMessage = true
                         },
@@ -1537,7 +1588,6 @@ private fun AssistantMessageBlock(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant.copy(alpha = 0.5f))
-        }
     }
 }
 
@@ -1549,7 +1599,14 @@ private fun CollapsibleReasoningPill(
 ) {
     val cs = MaterialTheme.colorScheme
     val reducedMotion = LocalReducedMotion.current
+    val view = LocalView.current
+    val hapticsEnabled = LocalDiaktorHapticsEnabled.current
     var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = if (reducedMotion) tween(0) else tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "reasoning_chevron_rotation",
+    )
 
     // Hermes Desktop v1.0 rounded "Thought ... Show" bar (flat hairline divider when expanded, no card-in-card)
     Surface(
@@ -1568,7 +1625,10 @@ private fun CollapsibleReasoningPill(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        DiaktorHaptics.tick(view, hapticsEnabled)
+                        expanded = !expanded
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Icon(
@@ -1589,10 +1649,12 @@ private fun CollapsibleReasoningPill(
                     color = cs.onSurfaceVariant,
                 )
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                    imageVector = Icons.Outlined.ChevronRight,
                     contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
                     tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
                 )
             }
             AnimatedVisibility(

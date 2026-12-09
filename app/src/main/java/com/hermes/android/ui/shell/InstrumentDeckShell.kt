@@ -83,6 +83,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import com.hermes.android.protocol.client.DownloadedHostFile
@@ -621,7 +623,6 @@ fun InstrumentDeckShell(
             Column(
                 modifier = stageModifier
                     .fillMaxHeight()
-                    .then(if (hasOwnTopBar) Modifier.statusBarsPadding() else Modifier)
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
@@ -1732,6 +1733,11 @@ private fun InChatSearchBar(
         else -> "${matchIndex + 1} / $totalMatches"
     }
 
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
     Surface(
         color = cs.surfaceContainerHigh,
         border = BorderStroke(1.dp, cs.outlineVariant),
@@ -1745,7 +1751,7 @@ private fun InChatSearchBar(
                 .heightIn(min = 48.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Search,
@@ -1776,6 +1782,7 @@ private fun InChatSearchBar(
                     cursorBrush = SolidColor(cs.primary),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(focusRequester)
                         .testTag("in_chat_search_input"),
                 )
             }
@@ -1793,7 +1800,7 @@ private fun InChatSearchBar(
                 onClick = onPrevious,
                 enabled = totalMatches > 0,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("in_chat_search_prev"),
             ) {
                 Icon(
@@ -1807,7 +1814,7 @@ private fun InChatSearchBar(
                 onClick = onNext,
                 enabled = totalMatches > 0,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("in_chat_search_next"),
             ) {
                 Icon(
@@ -1820,7 +1827,7 @@ private fun InChatSearchBar(
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("in_chat_search_close"),
             ) {
                 Icon(
