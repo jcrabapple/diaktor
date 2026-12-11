@@ -88,6 +88,13 @@ object VoiceNotificationFactory {
             builder.setContentIntent(contentIntent)
         }
 
+        VoiceServiceRuntimeRegistry.notificationExtender?.invoke(
+            context,
+            NOTIFICATION_ID,
+            builder,
+            resolvedStatus,
+        )
+
         return builder.build()
     }
 

@@ -65,6 +65,9 @@ data class ParityRoadmapUiState(
     val fastModeEnabled: Boolean = false,
     val modelPresets: Map<String, ModelPreset> = emptyMap(),
     val gatewayNotices: Map<String, NotificationShowPayload> = emptyMap(),
+    val wearCompanion: com.hermes.android.wear.WearCompanionUiState = com.hermes.android.wear.WearCompanionUiState(
+        isSupported = com.hermes.android.wear.FlavorWearBridge.IS_SUPPORTED,
+    ),
 )
 
 /**
@@ -123,4 +126,6 @@ data class ParityRoadmapActions(
     val onResetReadingPreferences: () -> Unit = {},
     val onSaveCustomTheme: (com.hermes.android.ui.theme.CustomTheme) -> Unit = {},
     val onDeleteCustomTheme: (String) -> Unit = {},
+    val onRefreshWatches: () -> Unit = {},
+    val onSendWatchHandoff: (nodeId: String, watchName: String, optionalPairCode: String?) -> Unit = { _, _, _ -> },
 )

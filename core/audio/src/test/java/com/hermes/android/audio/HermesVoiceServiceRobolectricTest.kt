@@ -255,6 +255,47 @@ class HermesVoiceServiceRobolectricTest {
         assertEquals("3", controller.pickPreferredRoute(routes.filter { it.type != AudioRouteType.BLE_HEADSET })?.id)
     }
 
+    @Test
+    fun nullTelecomBridgeFactorySkipsCoreTelecomOnWearOsWhileKeepingDefaultForPhone() = runBlocking {
+        assertNotNull(
+            "Default telecomBridgeFactory must remain non-null for :app phone calls",
+            VoiceServiceRuntimeRegistry.telecomBridgeFactory,
+        )
+
+        val extenderStatuses = CopyOnWriteArrayList<String>()
+        VoiceServiceRuntimeRegistry.telecomBridgeFactory = null
+        VoiceServiceRuntimeRegistry.notificationExtender = { _, _, _, status ->
+            extenderStatuses.add(status)
+        }
+
+        val serviceController = Robolectric.buildService(HermesVoiceService::class.java).create()
+        val service = serviceController.get()
+        try {
+            val startIntent = Intent(service, HermesVoiceService::class.java).apply {
+                action = HermesVoiceService.ACTION_START_VOICE
+                putExtra(HermesVoiceService.EXTRA_DISPLAY_NAME, "Diaktor Watch")
+                putExtra(HermesVoiceService.EXTRA_SESSION_ID, "watch-sess")
+            }
+            service.onStartCommand(startIntent, 0, 1)
+
+            assertTrue(service.isForegroundRunning.value)
+            assertFalse(
+                "REDCHECK-W2 (D9): telecomBridgeFactory = null must skip CoreTelecomBridge completely",
+                service.hasTelecomHandle(),
+            )
+            assertTrue("Notification extender hook must run for Wear OngoingActivity", extenderStatuses.isNotEmpty())
+
+            service.onStartCommand(
+                Intent(service, HermesVoiceService::class.java).setAction(HermesVoiceService.ACTION_STOP_VOICE),
+                0,
+                2,
+            )
+            assertFalse(service.isForegroundRunning.value)
+        } finally {
+            serviceController.destroy()
+        }
+    }
+
     private class ServiceFakeCapture : AudioCaptureSource {
         private val mutedFlag = AtomicBoolean(false)
         private val runningFlag = AtomicBoolean(false)

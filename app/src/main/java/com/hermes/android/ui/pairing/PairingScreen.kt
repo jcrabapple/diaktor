@@ -132,6 +132,9 @@ fun PairingScreen(
     onDone: () -> Unit,
     onLoginWithPassword: (suspend (url: String, username: String, password: String, deviceName: String, allowLan: Boolean) -> PairOutcome)? = null,
     onLoginWithOidc: (suspend (url: String, providerHint: String?, allowLan: Boolean) -> PairOutcome)? = null,
+    wearCompanion: com.hermes.android.wear.WearCompanionUiState = com.hermes.android.wear.WearCompanionUiState(),
+    onRefreshWatches: () -> Unit = {},
+    onSendWatchHandoff: ((nodeId: String, watchName: String, optionalPairCode: String?) -> Unit)? = null,
     initialMode: PairingMode = PairingMode.MANUAL_ENTRY,
     modifier: Modifier = Modifier,
 ) {
@@ -348,6 +351,14 @@ fun PairingScreen(
                                 )
                             }
                         }
+                    }
+                    if (wearCompanion.isSupported && onSendWatchHandoff != null) {
+                        SendToWatchCardSection(
+                            serverName = response.serverName,
+                            wearCompanion = wearCompanion,
+                            onRefreshWatches = onRefreshWatches,
+                            onSendWatchHandoff = onSendWatchHandoff,
+                        )
                     }
                     Button(
                         onClick = onDone,

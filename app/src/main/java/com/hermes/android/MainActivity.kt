@@ -1270,6 +1270,17 @@ class MainActivity : ComponentActivity() {
         onResetReadingPreferences = shellViewModel::resetReadingPreferences,
         onSaveCustomTheme = shellViewModel::saveCustomTheme,
         onDeleteCustomTheme = shellViewModel::deleteCustomTheme,
+        onRefreshWatches = {
+            shellViewModel.refreshConnectedWatches(this)
+        },
+        onSendWatchHandoff = { nodeId, watchName, optionalPairCode ->
+            shellViewModel.sendWatchPairHandoff(
+                context = this,
+                nodeId = nodeId,
+                watchName = watchName,
+                optionalPairCode = optionalPairCode,
+            )
+        },
         onLoginWithOidc = { url, providerHint, allowLan ->
             shellViewModel.loginWithOidcLoopback(
                 endpointUrl = url,

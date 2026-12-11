@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Diaktor</string>
+    <string name="wear_tile_label">Diaktor Voice</string>
+    <string name="wear_complication_label">Diaktor Voice</string>
 </resources>

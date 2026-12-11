@@ -1111,7 +1111,10 @@ class HermesShellViewModel(
                             controlPlane = ControlPlaneUiState(),
                             tier2 = Tier2SessionState(),
                             groupRooms = GroupRoomsUiState(),
-                            parity = ParityRoadmapUiState(modelPresets = current.parity.modelPresets),
+                            parity = ParityRoadmapUiState(
+                                modelPresets = current.parity.modelPresets,
+                                wearCompanion = current.parity.wearCompanion,
+                            ),
                         )
                     } else {
                         current
@@ -6630,6 +6633,226 @@ class HermesShellViewModel(
             settingsRepository.setCustomThemes(updated)
             if (wasActive) {
                 settingsRepository.setPreviewSkinName(com.hermes.android.ui.theme.BuiltinSkins.nous.name)
+            }
+        }
+    }
+
+    fun refreshConnectedWatches(context: android.content.Context) {
+        if (!com.hermes.android.wear.FlavorWearBridge.IS_SUPPORTED) return
+        _uiState.update { cur ->
+            cur.copy(
+                parity = cur.parity.copy(
+                    wearCompanion = cur.parity.wearCompanion.copy(
+                        isScanning = true,
+                        errorMessage = null,
+                    )
+                )
+            )
+        }
+        viewModelScope.launch {
+            val watches = com.hermes.android.wear.FlavorWearBridge.discoverWatches(context)
+            _uiState.update { cur ->
+                cur.copy(
+                    parity = cur.parity.copy(
+                        wearCompanion = cur.parity.wearCompanion.copy(
+                            connectedWatches = watches,
+                            isScanning = false,
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun sendWatchPairHandoff(
+        context: android.content.Context,
+        nodeId: String,
+        watchName: String,
+        optionalPairCode: String? = null,
+    ) {
+        if (!com.hermes.android.wear.FlavorWearBridge.IS_SUPPORTED) return
+        if (_uiState.value.parity.wearCompanion.isSending) return
+
+        _uiState.update { cur ->
+            cur.copy(
+                parity = cur.parity.copy(
+                    wearCompanion = cur.parity.wearCompanion.copy(
+                        isSending = true,
+                        statusMessage = null,
+                        errorMessage = null,
+                    )
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val server = _uiState.value.activeServer
+                    ?: store.database.serverDao().getActiveServer()
+                    ?: store.database.serverDao().listServers().firstOrNull()
+                if (server == null) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            parity = cur.parity.copy(
+                                wearCompanion = cur.parity.wearCompanion.copy(
+                                    isSending = false,
+                                    errorMessage = "Pair a Hermes host on your phone first.",
+                                )
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                val epEntities = store.database.serverDao().getEndpoints(server.serverId)
+                if (epEntities.isEmpty()) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            parity = cur.parity.copy(
+                                wearCompanion = cur.parity.wearCompanion.copy(
+                                    isSending = false,
+                                    errorMessage = "No endpoints configured for ${server.serverName}.",
+                                )
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                val endpoints = epEntities.map {
+                    EndpointDescriptor(
+                        url = it.url,
+                        kind = EndpointKind(it.kind),
+                        spkiSha256 = it.spkiSha256,
+                    )
+                }
+                val allowInsecureLan = epEntities.any { it.allowInsecureLan }
+
+                // Best-effort publish of non-secret host metadata hint via DataClient.
+                val primaryEp = endpoints.first()
+                runCatching {
+                    com.hermes.android.wear.FlavorWearBridge.publishNonSecretHostHint(
+                        context = context,
+                        hint = com.hermes.android.security.wear.WearHostHintPayload(
+                            serverId = server.serverId,
+                            serverName = server.serverName,
+                            primaryUrl = primaryEp.url,
+                            spkiSha256 = primaryEp.spkiSha256,
+                            allowInsecureLan = allowInsecureLan,
+                            updatedAtEpochMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+
+                val transportCfg = serverTransportAuthStore?.getConfigForServer(server.serverId)
+                val transportSummary = serverTransportAuthStore?.summaryFor(server.serverId)
+                val handedOffTransport = if (transportCfg != null && (transportCfg.hasCloudflareAccess || transportCfg.hasClientCert)) {
+                    val certB64 = transportCfg.clientCertPkcs12Bytes
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { Base64.getEncoder().encodeToString(it) }
+                    com.hermes.android.security.wear.WearHandedOffTransportAuth(
+                        cfAccessClientId = transportCfg.cfAccessClientId,
+                        cfAccessClientSecret = transportCfg.cfAccessClientSecret,
+                        clientCertPkcs12Base64 = certB64,
+                        clientCertPassphrase = transportCfg.clientCertPassphrase,
+                        clientCertLabel = transportSummary?.clientCertLabel?.takeIf { it.isNotBlank() },
+                    )
+                } else {
+                    null
+                }
+
+                val cleanedPairCode = optionalPairCode?.trim()?.takeIf { it.isNotEmpty() }
+                val payload = if (cleanedPairCode != null) {
+                    com.hermes.android.security.wear.WearPairHandoffPayload(
+                        handoffId = "hoff-${UUID.randomUUID()}",
+                        issuedAtEpochMs = System.currentTimeMillis(),
+                        mode = com.hermes.android.security.wear.WearHandoffMode.PAIR_CODE_REDEEM,
+                        serverId = server.serverId,
+                        serverName = server.serverName,
+                        endpoints = endpoints,
+                        allowInsecureLan = allowInsecureLan,
+                        pairCode = cleanedPairCode,
+                        transportAuth = handedOffTransport,
+                    )
+                } else {
+                    val cred = credentialStore.getCredential(server.serverId)
+                    if (cred == null || cred.bearerToken.isBlank()) {
+                        _uiState.update { cur ->
+                            cur.copy(
+                                parity = cur.parity.copy(
+                                    wearCompanion = cur.parity.wearCompanion.copy(
+                                        isSending = false,
+                                        errorMessage = "Active host credential is unavailable in Keystore.",
+                                    )
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                    com.hermes.android.security.wear.WearPairHandoffPayload(
+                        handoffId = "hoff-${UUID.randomUUID()}",
+                        issuedAtEpochMs = System.currentTimeMillis(),
+                        mode = com.hermes.android.security.wear.WearHandoffMode.CREDENTIAL_CLONE,
+                        serverId = server.serverId,
+                        serverName = server.serverName,
+                        endpoints = endpoints,
+                        allowInsecureLan = allowInsecureLan,
+                        credential = com.hermes.android.security.wear.WearHandedOffCredential(
+                            deviceId = cred.deviceId,
+                            bearerToken = cred.bearerToken,
+                            profileScope = cred.profileScope,
+                            defaultProfile = cred.defaultProfile,
+                            refreshToken = cred.refreshToken,
+                            accessTokenExpiresAtMs = cred.accessTokenExpiresAtMs,
+                            authProvider = cred.authProvider,
+                        ),
+                        transportAuth = handedOffTransport,
+                    )
+                }
+
+                val outcome = com.hermes.android.wear.FlavorWearBridge.sendPairHandoff(
+                    context = context,
+                    nodeId = nodeId,
+                    watchName = watchName,
+                    payload = payload,
+                )
+                val (statusMsg, errMsg) = when (outcome) {
+                    is com.hermes.android.wear.WearHandoffOutcome.Acked ->
+                        "Paired with ${outcome.watchName}" to null
+                    is com.hermes.android.wear.WearHandoffOutcome.SentPendingAck ->
+                        "Sent to ${outcome.watchName} — check your watch screen" to null
+                    is com.hermes.android.wear.WearHandoffOutcome.Rejected ->
+                        null to "Watch declined handoff: ${outcome.reason}"
+                    is com.hermes.android.wear.WearHandoffOutcome.Failure ->
+                        null to outcome.message
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            wearCompanion = cur.parity.wearCompanion.copy(
+                                isSending = false,
+                                statusMessage = statusMsg,
+                                errorMessage = errMsg,
+                            )
+                        )
+                    )
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val safe = com.hermes.android.protocol.security.SecretRedactor.redact(
+                    t.message ?: "Failed to send watch handoff."
+                )
+                _uiState.update { cur ->
+                    cur.copy(
+                        parity = cur.parity.copy(
+                            wearCompanion = cur.parity.wearCompanion.copy(
+                                isSending = false,
+                                errorMessage = safe,
+                            )
+                        )
+                    )
+                }
             }
         }
     }

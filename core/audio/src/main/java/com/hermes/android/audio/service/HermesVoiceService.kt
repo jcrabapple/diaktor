@@ -111,11 +111,13 @@ class AndroidVoicePowerLockHandle(
  * and optional [VoiceTelecomBridge] / [VoicePowerLockHandle] / launch [PendingIntent] before starting [HermesVoiceService].
  */
 object VoiceServiceRuntimeRegistry {
+    val DEFAULT_TELECOM_BRIDGE_FACTORY: (Context) -> VoiceTelecomBridge = { ctx -> CoreTelecomBridge(ctx) }
+
     @Volatile
     var controller: VoiceSessionController? = null
 
     @Volatile
-    var telecomBridgeFactory: ((Context) -> VoiceTelecomBridge)? = null
+    var telecomBridgeFactory: ((Context) -> VoiceTelecomBridge)? = DEFAULT_TELECOM_BRIDGE_FACTORY
 
     @Volatile
     var powerLockFactory: ((Context) -> VoicePowerLockHandle)? = null
@@ -123,11 +125,15 @@ object VoiceServiceRuntimeRegistry {
     @Volatile
     var contentIntentFactory: ((Context) -> PendingIntent?)? = null
 
+    @Volatile
+    var notificationExtender: ((Context, Int, androidx.core.app.NotificationCompat.Builder, String) -> Unit)? = null
+
     fun reset() {
         controller = null
-        telecomBridgeFactory = null
+        telecomBridgeFactory = DEFAULT_TELECOM_BRIDGE_FACTORY
         powerLockFactory = null
         contentIntentFactory = null
+        notificationExtender = null
     }
 }
 
@@ -225,13 +231,14 @@ class HermesVoiceService : Service() {
 
         if (telecomHandle == null) {
             val bridge = VoiceServiceRuntimeRegistry.telecomBridgeFactory?.invoke(this)
-                ?: CoreTelecomBridge(this)
-            telecomHandle = bridge.startCall(
-                scope = serviceScope,
-                displayName = activeDisplayName,
-                sessionTag = activeSessionTag,
-                onRemoteDisconnect = { stopVoiceForeground() },
-            )
+            if (bridge != null) {
+                telecomHandle = bridge.startCall(
+                    scope = serviceScope,
+                    displayName = activeDisplayName,
+                    sessionTag = activeSessionTag,
+                    onRemoteDisconnect = { stopVoiceForeground() },
+                )
+            }
         }
 
         if (controller != null) {
@@ -301,6 +308,8 @@ class HermesVoiceService : Service() {
     internal fun isWakeLockHeld(): Boolean = powerLockHandle?.isWakeLockHeld == true
 
     internal fun isWifiLockHeld(): Boolean = powerLockHandle?.isWifiLockHeld == true
+
+    internal fun hasTelecomHandle(): Boolean = telecomHandle != null
 
     override fun onDestroy() {
         stateCollectorJob?.cancel()

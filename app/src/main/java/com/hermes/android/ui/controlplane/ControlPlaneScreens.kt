@@ -2213,6 +2213,9 @@ fun SearchableSettingsScreen(
     onUndoBackupRestore: (() -> Unit)? = null,
     interactiveCardsEnabled: Boolean = true,
     onToggleInteractiveCards: (Boolean) -> Unit = {},
+    wearCompanion: com.hermes.android.wear.WearCompanionUiState = com.hermes.android.wear.WearCompanionUiState(),
+    onRefreshWatches: () -> Unit = {},
+    onSendWatchHandoff: ((nodeId: String, watchName: String, optionalPairCode: String?) -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -2272,7 +2275,7 @@ fun SearchableSettingsScreen(
     val showHost = selectedCategory == SettingsCategory.CONNECTION || matchesKeywords(
         listOf(
             "pair", "host", "server", "qr", "tailscale", "lan", "check", "connection", "diagnostics", "websocket",
-            "mtls", "certificate", "cert", "p12", "pfx", "cloudflare", "access", "header",
+            "mtls", "certificate", "cert", "p12", "pfx", "cloudflare", "access", "header", "watch", "wear", "pixel",
         )
     )
     val showVoice = selectedCategory == SettingsCategory.VOICE || matchesKeywords(
@@ -3443,6 +3446,16 @@ fun SearchableSettingsScreen(
                             }
                             Text("OPEN", style = MaterialTheme.typography.labelMedium, color = cs.primary)
                         }
+                    }
+                }
+                if (wearCompanion.isSupported && onSendWatchHandoff != null) {
+                    item(key = "wear_watch_handoff") {
+                        com.hermes.android.ui.pairing.SendToWatchCardSection(
+                            serverName = serverName,
+                            wearCompanion = wearCompanion,
+                            onRefreshWatches = onRefreshWatches,
+                            onSendWatchHandoff = onSendWatchHandoff,
+                        )
                     }
                 }
                 item(key = "transport_auth_mtls_cf") {

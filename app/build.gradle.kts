@@ -108,6 +108,12 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.cpp.android)
 
+    // Play-flavor-only Wear OS Data Layer pairing bridge (FOSS flavor stays 100% GMS-free)
+    "playImplementation"(libs.play.services.wearable)
+    "playImplementation"(libs.kotlinx.coroutines.play.services)
+    "testPlayImplementation"(libs.play.services.wearable)
+    "testPlayImplementation"(libs.kotlinx.coroutines.play.services)
+
     // Test (Host JVM + Robolectric Compose UI)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

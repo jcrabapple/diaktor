@@ -863,6 +863,9 @@ fun InstrumentDeckShell(
                                 onPairHost = onPairHost,
                                 onLoginWithPassword = onLoginWithPassword,
                                 onLoginWithOidc = parityActions.onLoginWithOidc,
+                                wearCompanion = state.parity.wearCompanion,
+                                onRefreshWatches = parityActions.onRefreshWatches,
+                                onSendWatchHandoff = parityActions.onSendWatchHandoff,
                                 onDone = onClosePairing,
                                 modifier = contentModifier,
                             )
@@ -1050,6 +1053,9 @@ fun InstrumentDeckShell(
                                 onUndoBackupRestore = onUndoBackupRestore,
                                 interactiveCardsEnabled = state.interactiveCardsEnabled,
                                 onToggleInteractiveCards = onToggleInteractiveCards,
+                                wearCompanion = state.parity.wearCompanion,
+                                onRefreshWatches = parityActions.onRefreshWatches,
+                                onSendWatchHandoff = parityActions.onSendWatchHandoff,
                                 modifier = contentModifier,
                             )
                         }
