@@ -72,6 +72,7 @@ dependencies {
     implementation(project(":core:protocol"))
     implementation(project(":core:database"))
     implementation(project(":core:audio"))
+    implementation(project(":core:security"))
 
     // Compose BOM
     val composeBom = platform(libs.androidx.compose.bom)

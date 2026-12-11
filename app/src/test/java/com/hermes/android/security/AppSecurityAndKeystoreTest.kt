@@ -18,6 +18,7 @@ import com.hermes.android.protocol.model.GatewayEvent
 import com.hermes.android.protocol.model.MessageCompletePayload
 import com.hermes.android.protocol.model.MessageDeltaPayload
 import com.hermes.android.protocol.model.ServerRequestPayload
+import com.hermes.android.ui.state.Tier2SessionState
 import java.io.File
 import java.nio.charset.StandardCharsets
 import javax.crypto.KeyGenerator
@@ -142,6 +143,13 @@ class AppSecurityAndKeystoreTest {
             tokenStore.deleteCredential(cred.serverId)
             assertNull(tokenStore.getCredential(cred.serverId))
             assertTrue(tokenStore.listServerIds().isEmpty())
+
+            // 5. Tier2UiState typealias seam binds :core:security ServerTransportAuthSummary cleanly
+            val transportStore = ServerTransportAuthStore(dataStore, keyProvider)
+            transportStore.saveCloudflareAccess(cred.serverId, "cf_app_seam_123456", "cf_app_secret")
+            val tier2State = Tier2SessionState(transportAuthSummary = transportStore.summaryFor(cred.serverId))
+            assertTrue(tier2State.transportAuthSummary.hasCloudflareAccess)
+            assertEquals("cf_app…3456", tier2State.transportAuthSummary.cfClientIdPreview)
         } finally {
             dsScope.cancel()
         }

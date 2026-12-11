@@ -21,4 +21,6 @@ include(
     ":core:protocol",
     ":core:database",
     ":core:audio",
+    ":core:security",
+    ":wear",
 )

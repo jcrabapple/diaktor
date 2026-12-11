@@ -103,13 +103,7 @@ data class RollbackUiState(
     val statusMessage: String? = null,
 )
 
-data class ServerTransportAuthSummary(
-    val serverId: String = "",
-    val hasCloudflareAccess: Boolean = false,
-    val cfClientIdPreview: String = "",
-    val hasClientCert: Boolean = false,
-    val clientCertLabel: String = "",
-)
+typealias ServerTransportAuthSummary = com.hermes.android.security.ServerTransportAuthSummary
 
 data class Tier2SessionState(
     val passageComments: List<PassageComment> = emptyList(),

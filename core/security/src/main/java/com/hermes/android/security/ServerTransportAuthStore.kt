@@ -10,7 +10,6 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.hermes.android.protocol.HermesJson
 import com.hermes.android.protocol.model.EndpointDescriptor
 import com.hermes.android.protocol.network.TransportAuthConfig
-import com.hermes.android.ui.state.ServerTransportAuthSummary
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -23,6 +22,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
+
+data class ServerTransportAuthSummary(
+    val serverId: String = "",
+    val hasCloudflareAccess: Boolean = false,
+    val cfClientIdPreview: String = "",
+    val hasClientCert: Boolean = false,
+    val clientCertLabel: String = "",
+)
 
 /**
  * Keystore AES-256-GCM encrypted store for per-server transport authentication:
@@ -74,6 +81,8 @@ class ServerTransportAuthStore(
         val serverId = originToServerId[origin] ?: return null
         return byServerId[serverId]
     }
+
+    fun getConfigForServer(serverId: String): TransportAuthConfig? = byServerId[serverId]
 
     fun summaryFor(serverId: String): ServerTransportAuthSummary {
         val cfg = byServerId[serverId]
