@@ -161,7 +161,7 @@ private sealed interface StageRoute {
  * Root adaptive Instrument Deck shell (`docs/DESIGN.md` §§5–7):
  * - Phone (`< 600.dp`, verified at `320.dp` & `390.dp`): Top Bar + Left Drawer + Workspace Hub.
  * - Medium Tablet (`600.dp..839.dp`): Left `80.dp` `NavigationRail` + Center Stage + toggleable Right Context Pane.
- * - Expanded Tablet (`>= 840.dp`): Persistent `260.dp` Sidebar (1-tap collapsible) + Center Stage + Right Context Pane.
+ * - Expanded Tablet (`>= 840.dp`): Persistent `300.dp` Sidebar (1-tap collapsible) + Center Stage + Right Context Pane.
  * - Bottom Live Dock is mounted outside navigation/Workspace Hub so State 2 audio never drops.
  * - Lane B Privacy Curtain takes absolute Z-order priority, concealing underlying chat semantics and setting `FLAG_SECURE`.
  */
@@ -1519,7 +1519,7 @@ fun InstrumentDeckShell(
                         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
                         windowInsets = WindowInsets.navigationBars,
-                        modifier = Modifier.width((screenWidth - 48.dp).coerceAtMost(320.dp)),
+                        modifier = Modifier.width((screenWidth - 40.dp).coerceAtMost(360.dp)),
                     ) {
                         drawerBody()
                     }
@@ -1535,7 +1535,7 @@ fun InstrumentDeckShell(
                     if (sidebarExpanded && isExpandedTablet) {
                         Box(
                             modifier = Modifier
-                                .width(260.dp)
+                                .width(300.dp)
                                 .fillMaxHeight()
                                 .testTag("tablet_expanded_sidebar"),
                         ) {
@@ -1616,7 +1616,7 @@ fun InstrumentDeckShell(
                             drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
                             windowInsets = WindowInsets.navigationBars,
-                            modifier = Modifier.width(320.dp),
+                            modifier = Modifier.width(360.dp),
                         ) {
                             drawerBody()
                         }

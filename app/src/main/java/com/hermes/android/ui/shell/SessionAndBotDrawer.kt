@@ -102,6 +102,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hermes.android.R
 import com.hermes.android.database.entity.ProfileEntity
 import com.hermes.android.database.entity.ServerEntity
@@ -123,6 +124,81 @@ import kotlinx.coroutines.withContext
 
 private enum class DrawerTab { CHATS, BOTS, TOOLS }
 private enum class SessionFilter { ALL, RUNNING, NEEDS_YOU, ARCHIVED }
+
+internal enum class SessionSubtitleKind {
+    RUNNING,
+    UNREAD,
+    DRAFT,
+    PREVIEW,
+}
+
+internal data class SessionDrawerDisplayText(
+    val title: String,
+    val subtitle: String?,
+    val subtitleKind: SessionSubtitleKind?,
+)
+
+private val WHITESPACE_RUN_REGEX = Regex("\\s+")
+
+private fun normalizeSessionSnippet(text: String): String =
+    text.trim().replace(WHITESPACE_RUN_REGEX, " ")
+
+private fun stripTrailingEllipsis(text: String): String =
+    text.trim().removeSuffix("...").removeSuffix("…").trimEnd()
+
+internal fun resolveSessionDrawerDisplayText(
+    title: String,
+    preview: String,
+    isRunning: Boolean,
+    unread: Boolean,
+    hasDraft: Boolean,
+): SessionDrawerDisplayText {
+    val cleanTitle = normalizeSessionSnippet(title)
+    val cleanPreview = normalizeSessionSnippet(preview)
+    val titleCore = stripTrailingEllipsis(cleanTitle)
+    val previewCore = stripTrailingEllipsis(cleanPreview)
+    val titleHadEllipsis = cleanTitle.endsWith("...") || cleanTitle.endsWith("…")
+    val previewHadEllipsis = cleanPreview.endsWith("...") || cleanPreview.endsWith("…")
+
+    val previewExtendsTitle = cleanTitle.isNotEmpty() &&
+        cleanPreview.isNotEmpty() &&
+        titleCore.isNotEmpty() &&
+        previewCore.startsWith(titleCore, ignoreCase = true) &&
+        (titleHadEllipsis || titleCore.length >= 16 || previewCore.length <= titleCore.length + 3)
+
+    val titleExtendsPreview = cleanTitle.isNotEmpty() &&
+        cleanPreview.isNotEmpty() &&
+        previewCore.isNotEmpty() &&
+        titleCore.startsWith(previewCore, ignoreCase = true) &&
+        (previewHadEllipsis || previewCore.length >= 16 || titleCore.length <= previewCore.length + 3)
+
+    val isPreviewRedundant = cleanPreview.isEmpty() ||
+        cleanTitle.isEmpty() ||
+        titleCore.equals(previewCore, ignoreCase = true) ||
+        previewExtendsTitle ||
+        titleExtendsPreview
+
+    val displayTitle = when {
+        cleanTitle.isEmpty() -> cleanPreview.ifEmpty { "Untitled Chat" }
+        previewExtendsTitle && cleanPreview.length > cleanTitle.length -> cleanPreview
+        titleCore.equals(previewCore, ignoreCase = true) && titleHadEllipsis && !previewHadEllipsis -> cleanPreview
+        else -> cleanTitle
+    }
+
+    val (subtitle, subtitleKind) = when {
+        isRunning -> "Running" to SessionSubtitleKind.RUNNING
+        unread -> "New reply" to SessionSubtitleKind.UNREAD
+        hasDraft -> "Draft" to SessionSubtitleKind.DRAFT
+        !isPreviewRedundant -> cleanPreview to SessionSubtitleKind.PREVIEW
+        else -> null to null
+    }
+
+    return SessionDrawerDisplayText(
+        title = displayTitle,
+        subtitle = subtitle,
+        subtitleKind = subtitleKind,
+    )
+}
 
 private val BOT_AVATAR_PALETTE = listOf(
     Color(0xFF3B82F6), // Cobalt
@@ -1301,7 +1377,7 @@ private fun SessionDrawerRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = if (hasActions) 6.dp else 12.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 12.dp, end = if (hasActions) 2.dp else 12.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1338,130 +1414,141 @@ private fun SessionDrawerRow(
                         )
                     }
                 }
+                val display = remember(
+                    session.title,
+                    session.preview,
+                    session.isRunning,
+                    session.unread,
+                    hasDraft,
+                ) {
+                    resolveSessionDrawerDisplayText(
+                        title = session.title,
+                        preview = session.preview,
+                        isRunning = session.isRunning,
+                        unread = session.unread,
+                        hasDraft = hasDraft,
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = session.title.ifBlank { "Untitled Chat" },
+                        text = display.title,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = if (selected || activeAttention) FontWeight.SemiBold else FontWeight.Normal,
+                            lineHeight = if (display.subtitle == null) 19.sp else MaterialTheme.typography.bodyMedium.lineHeight,
                         ),
                         color = cs.onSurface,
-                        maxLines = 1,
+                        maxLines = if (display.subtitle == null) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val subtitle = when {
-                        session.isRunning -> "Running"
-                        session.unread -> "New reply"
-                        hasDraft -> "Draft"
-                        session.preview.isNotBlank() -> session.preview
-                        else -> null
-                    }
-                    if (subtitle != null) {
+                    if (display.subtitle != null) {
                         Text(
-                            text = subtitle,
+                            text = display.subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                session.isRunning -> cs.primary
-                                session.unread -> hermesColors.warn
-                                hasDraft -> cs.tertiary
-                                else -> cs.onSurfaceVariant
+                            color = when (display.subtitleKind) {
+                                SessionSubtitleKind.RUNNING -> cs.primary
+                                SessionSubtitleKind.UNREAD -> hermesColors.warn
+                                SessionSubtitleKind.DRAFT -> cs.tertiary
+                                SessionSubtitleKind.PREVIEW, null -> cs.onSurfaceVariant
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Text(
-                    text = formatRelativeAge(session.lastActiveAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant,
-                )
-                if (hasActions) {
-                    Box {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("session_row_menu_${session.sessionId}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "Chat options",
-                                tint = cs.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
-                            if (onPinSession != null) {
-                                DropdownMenuItem(
-                                    text = { Text(if (session.isPinned) "Unpin" else "Pin") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.PushPin,
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onPinSession(session.sessionId, !session.isPinned)
-                                    },
-                                    modifier = Modifier.testTag("session_action_pin_${session.sessionId}"),
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = formatRelativeAge(session.lastActiveAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    if (hasActions) {
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("session_row_menu_${session.sessionId}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Chat options",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
-                            if (onArchiveSession != null) {
-                                DropdownMenuItem(
-                                    text = { Text(if (session.isArchived) "Unarchive" else "Archive") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (session.isArchived) {
-                                                Icons.Outlined.Unarchive
-                                            } else {
-                                                Icons.Outlined.Archive
-                                            },
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onArchiveSession(session.sessionId, !session.isArchived)
-                                    },
-                                    modifier = Modifier.testTag("session_action_archive_${session.sessionId}"),
-                                )
-                            }
-                            if (onRequestMoveSession != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Move to Project…") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DriveFileMove,
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onRequestMoveSession(session)
-                                    },
-                                    modifier = Modifier.testTag("session_action_move_${session.sessionId}"),
-                                )
-                            }
-                            if (onRequestDeleteSession != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Delete", color = cs.error) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = cs.error,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onRequestDeleteSession(session)
-                                    },
-                                    modifier = Modifier.testTag("session_action_delete_${session.sessionId}"),
-                                )
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
+                                if (onPinSession != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (session.isPinned) "Unpin" else "Pin") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.PushPin,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onPinSession(session.sessionId, !session.isPinned)
+                                        },
+                                        modifier = Modifier.testTag("session_action_pin_${session.sessionId}"),
+                                    )
+                                }
+                                if (onArchiveSession != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (session.isArchived) "Unarchive" else "Archive") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (session.isArchived) {
+                                                    Icons.Outlined.Unarchive
+                                                } else {
+                                                    Icons.Outlined.Archive
+                                                },
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onArchiveSession(session.sessionId, !session.isArchived)
+                                        },
+                                        modifier = Modifier.testTag("session_action_archive_${session.sessionId}"),
+                                    )
+                                }
+                                if (onRequestMoveSession != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move to Project…") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DriveFileMove,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRequestMoveSession(session)
+                                        },
+                                        modifier = Modifier.testTag("session_action_move_${session.sessionId}"),
+                                    )
+                                }
+                                if (onRequestDeleteSession != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = cs.error) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = cs.error,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRequestDeleteSession(session)
+                                        },
+                                        modifier = Modifier.testTag("session_action_delete_${session.sessionId}"),
+                                    )
+                                }
                             }
                         }
                     }
