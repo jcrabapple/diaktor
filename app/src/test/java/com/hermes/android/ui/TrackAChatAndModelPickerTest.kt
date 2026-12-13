@@ -586,7 +586,7 @@ class TrackAChatAndModelPickerTest {
         composeRule.onNodeWithTag("top_bar_chat_menu_button").performClick()
         composeRule.onNodeWithTag("chat_menu_usage_cost").performClick()
         composeRule.onNodeWithTag("session_usage_modal").assertIsDisplayed()
-        composeRule.onNodeWithText("$0.025").assertIsDisplayed()
+        composeRule.onNodeWithTag("usage_modal_cost_value").assertIsDisplayed()
         composeRule.onNodeWithTag("usage_modal_compress_button").performClick()
         assertTrue(compressed)
 
@@ -820,5 +820,132 @@ class TrackAChatAndModelPickerTest {
         composeRule.onNodeWithText("Ops Bot").assertIsDisplayed()
         composeRule.onNodeWithText("claude-sonnet-4").assertIsDisplayed()
         composeRule.onNodeWithText("● Working").assertDoesNotExist()
+    }
+
+    @Test
+    fun drawerDisplaysNewTextAndVoiceChatButtonsAndTriggersBoth() {
+        var newTextClicked = false
+        var newVoiceClicked = false
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                SessionAndBotRosterContent(
+                    activeServer = ServerEntity(
+                        serverId = "s1",
+                        serverName = "homelab",
+                        deviceId = "dev-1",
+                    ),
+                    profiles = emptyList(),
+                    activeProfileName = "default",
+                    sessions = emptyList(),
+                    activeSessionId = null,
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    onNewChat = { newTextClicked = true },
+                    onNewVoiceChat = { newVoiceClicked = true },
+                    onSelectSession = {},
+                    onOpenBotChat = {},
+                    onOpenPairing = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("New Text Chat").assertIsDisplayed()
+        composeRule.onNodeWithText("New Voice Chat").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_new_chat_button").performClick()
+        assertTrue(newTextClicked)
+        composeRule.onNodeWithTag("drawer_new_voice_chat_button").performClick()
+        assertTrue(newVoiceClicked)
+    }
+
+    @Test
+    fun topBarShowsTimerAndSessionCostBelowTitlePill() {
+        var usageOpened = false
+        val state = HermesShellUiState(
+            activeServer = ServerEntity(
+                serverId = "s1",
+                serverName = "homelab",
+                deviceId = "dev-1",
+            ),
+            activeProfileName = "default",
+            activeSessionId = "s-chat",
+            sessions = listOf(
+                SessionEntity(
+                    sessionId = "s-chat",
+                    storedSessionId = "s-chat",
+                    serverId = "s1",
+                    profileName = "default",
+                    title = "Research other Hermes clients",
+                    startedAt = 1000L,
+                    lastActiveAt = 2000L,
+                ),
+            ),
+            isGenerating = true,
+            sessionUsage = SessionUsageSnapshot(
+                sessionId = "s-chat",
+                actualCostUsd = 0.042,
+            ),
+        )
+
+        composeRule.setContent {
+            HermesTheme(reducedMotionOverride = true) {
+                InstrumentDeckShell(
+                    state = state,
+                    themeSource = com.hermes.android.ui.theme.ThemeSource.SYNC_WITH_SERVER,
+                    themePolarity = com.hermes.android.ui.theme.ThemePolarity.DARK,
+                    onSelectThemeSource = {},
+                    onSelectThemePolarity = {},
+                    onSelectPreviewSkin = {},
+                    onDraftChange = {},
+                    onSendDraft = {},
+                    onStopGenerating = {},
+                    onNewChat = {},
+                    onSelectSession = {},
+                    onOpenBotChat = {},
+                    onSearchQueryChange = {},
+                    onStartVoice = {},
+                    onExpandVoiceStage = {},
+                    onCollapseVoiceStage = {},
+                    onToggleMute = {},
+                    onEndVoice = {},
+                    onToggleInlineVoiceKeyboard = {},
+                    onSelectAudioRoute = {},
+                    onRespondLaneAApproval = { _, _, _ -> },
+                    onRespondLaneAClarify = { _, _ -> },
+                    onCancelLaneAClarify = {},
+                    onSubmitLaneBSecret = { _, _ -> },
+                    onCancelLaneBSecret = {},
+                    onLaneBCurtainLifecycle = {},
+                    onLaneBFlagSecureChanged = {},
+                    onContinueGoneSession = {},
+                    onDismissGoneSession = {},
+                    onOpenWorkspaceHub = {},
+                    onNavigateWorkspace = {},
+                    onToggleRightContextPane = {},
+                    onSelectContextPaneTab = {},
+                    onPairHost = { _, _, _, _, _ -> error("unused") },
+                    onClosePairing = {},
+                    onRetryConnection = {},
+                    onOpenUsageModal = { usageOpened = true },
+                )
+            }
+        }
+
+        val titleBounds = composeRule.onNodeWithTag("top_bar_title_pill")
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        val timerBounds = composeRule.onNodeWithTag("top_bar_live_timer_pill")
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        val costBounds = composeRule.onNodeWithTag("top_bar_session_cost_pill")
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+
+        assertTrue("Expected timer pill below title pill", timerBounds.top >= titleBounds.bottom)
+        assertTrue("Expected cost pill below title pill", costBounds.top >= titleBounds.bottom)
+        assertTrue("Expected cost pill to the right of timer pill", costBounds.left >= timerBounds.right)
+        composeRule.onNodeWithText("$0.042").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_bar_session_cost_pill").performClick()
+        assertTrue(usageOpened)
     }
 }

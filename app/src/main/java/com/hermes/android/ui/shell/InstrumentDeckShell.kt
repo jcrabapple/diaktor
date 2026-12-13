@@ -561,6 +561,10 @@ fun InstrumentDeckShell(
                     onNewChat()
                     drawerScope.launch { drawerState.close() }
                 },
+                onNewVoiceChat = {
+                    onStartVoice()
+                    drawerScope.launch { drawerState.close() }
+                },
                 onSelectSession = { sid ->
                     onSelectSession(sid)
                     drawerScope.launch { drawerState.close() }
@@ -1978,162 +1982,101 @@ private fun InstrumentDeckTopBar(
                 }
             }
 
-            // Center Slot: Diaktor status on Home, or Session title + active profile subtitle on Chat
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    if (isHomeScreen) {
-                        val srvName = state.activeServer?.serverName?.ifBlank { "Hermes" } ?: "Hermes"
-                        val suppressOffline = !state.serversLoaded || state.suppressInitialConnectBanner
-                        val (statusColor, statusLabel) = when (val conn = state.connectionState) {
-                            is ConnectionState.Connected -> hermesColors.ok to "online"
-                            is ConnectionState.AuthRevoked -> cs.error to "revoked"
-                            is ConnectionState.Reconnecting ->
-                                if (suppressOffline && conn.attempt < 2) cs.onSurfaceVariant to "connecting"
-                                else hermesColors.warn to "reconnecting"
-                            is ConnectionState.Connecting,
-                            is ConnectionState.ProbingEndpoints ->
-                                if (suppressOffline) cs.onSurfaceVariant to "connecting"
-                                else hermesColors.warn to "connecting"
-                            else ->
-                                if (suppressOffline) cs.onSurfaceVariant to "connecting"
-                                else cs.error to "offline"
-                        }
+            // Center Slot: Diaktor status on Home, or full-width Session title + active profile subtitle on Chat
+            Column(modifier = Modifier.weight(1f)) {
+                if (isHomeScreen) {
+                    val srvName = state.activeServer?.serverName?.ifBlank { "Hermes" } ?: "Hermes"
+                    val suppressOffline = !state.serversLoaded || state.suppressInitialConnectBanner
+                    val (statusColor, statusLabel) = when (val conn = state.connectionState) {
+                        is ConnectionState.Connected -> hermesColors.ok to "online"
+                        is ConnectionState.AuthRevoked -> cs.error to "revoked"
+                        is ConnectionState.Reconnecting ->
+                            if (suppressOffline && conn.attempt < 2) cs.onSurfaceVariant to "connecting"
+                            else hermesColors.warn to "reconnecting"
+                        is ConnectionState.Connecting,
+                        is ConnectionState.ProbingEndpoints ->
+                            if (suppressOffline) cs.onSurfaceVariant to "connecting"
+                            else hermesColors.warn to "connecting"
+                        else ->
+                            if (suppressOffline) cs.onSurfaceVariant to "connecting"
+                            else cs.error to "offline"
+                    }
+                    Text(
+                        text = "Diaktor",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
                         Text(
-                            text = "Diaktor",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = cs.onSurface,
+                            text = "$statusLabel · $srvName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                } else {
+                    // Hermes Desktop v1.0 floating pill chat header
+                    val chatTitle = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat"
+                    val profileSubtitle = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
+                        ?: state.activeProfileName
+                    Surface(
+                        color = cs.surfaceContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.85f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .testTag("top_bar_title_pill"),
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(statusColor),
-                            )
-                            Text(
-                                text = "$statusLabel · $srvName",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        // Hermes Desktop v1.0 floating pill chat header
-                        val chatTitle = state.activeSession?.title?.ifBlank { "New Chat" } ?: "New Chat"
-                        val profileSubtitle = state.activeProfile?.displayName?.ifBlank { state.activeProfileName }
-                            ?: state.activeProfileName
-                        Surface(
-                            color = cs.surfaceContainer,
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.85f)),
-                            modifier = Modifier
-                                .heightIn(min = 38.dp)
-                                .testTag("top_bar_title_pill"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                    .background(cs.primaryContainer),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(cs.primaryContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
+                                Text(
+                                    text = profileSubtitle.ifBlank { "H" }.take(1).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onPrimaryContainer,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = chatTitle,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (profileSubtitle.isNotBlank() && screenWidth >= 360.dp) {
                                     Text(
-                                        text = profileSubtitle.ifBlank { "H" }.take(1).uppercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = cs.onPrimaryContainer,
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f, fill = false)) {
-                                    Text(
-                                        text = chatTitle,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = cs.onSurface,
+                                        text = profileSubtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (profileSubtitle.isNotBlank() && screenWidth >= 360.dp) {
-                                        Text(
-                                            text = profileSubtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                             }
                         }
-                    }
-                }
-                if (state.isGenerating && state.activeWorkspaceDestination == null) {
-                    var elapsedSec by remember { mutableLongStateOf(0L) }
-                    LaunchedEffect(state.isGenerating) {
-                        elapsedSec = 0L
-                        while (true) {
-                            delay(1000L)
-                            elapsedSec += 1L
-                        }
-                    }
-                    val mins = elapsedSec / 60L
-                    val secs = elapsedSec % 60L
-                    Surface(
-                        color = cs.primaryContainer,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("top_bar_live_timer_pill"),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(cs.primary),
-                            )
-                            Text(
-                                text = String.format(Locale.US, "%d:%02d", mins, secs),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = com.hermes.android.ui.theme.HermesMono,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = cs.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
-                if (state.contextPaneState.activeSubagentCount > 0) {
-                    Surface(
-                        color = cs.surfaceContainerHigh,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier
-                            .heightIn(min = 30.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onSubagentPillClick),
-                    ) {
-                        Text(
-                            text = "${state.contextPaneState.activeSubagentCount}⚡",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = hermesColors.toolAccent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
                     }
                 }
             }
@@ -2299,6 +2242,96 @@ private fun InstrumentDeckTopBar(
                         contentDescription = if (isTablet) "Toggle context pane" else "Session Workspace",
                         tint = if (state.workspaceHubOpen) cs.primary else cs.onSurfaceVariant,
                     )
+                }
+            }
+        }
+        if (!isHomeScreen && state.activeWorkspaceDestination == null) {
+            val usage = state.sessionUsage
+            val displayCost = if (usage.actualCostUsd > 0.0) usage.actualCostUsd else usage.estimatedCostUsd
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cs.background)
+                    .padding(start = 66.dp, end = 16.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.isGenerating) {
+                    var elapsedSec by remember { mutableLongStateOf(0L) }
+                    LaunchedEffect(state.isGenerating) {
+                        elapsedSec = 0L
+                        while (true) {
+                            delay(1000L)
+                            elapsedSec += 1L
+                        }
+                    }
+                    val mins = elapsedSec / 60L
+                    val secs = elapsedSec % 60L
+                    Surface(
+                        color = cs.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("top_bar_live_timer_pill"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.primary),
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%d:%02d", mins, secs),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = com.hermes.android.ui.theme.HermesMono,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = cs.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .then(
+                            if (onOpenUsageModal != null) Modifier.clickable(onClick = onOpenUsageModal)
+                            else Modifier
+                        )
+                        .testTag("top_bar_session_cost_pill"),
+                ) {
+                    Text(
+                        text = formatUsdCost(displayCost),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = com.hermes.android.ui.theme.HermesMono,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                if (state.contextPaneState.activeSubagentCount > 0) {
+                    Surface(
+                        color = cs.surfaceContainerHigh,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onSubagentPillClick),
+                    ) {
+                        Text(
+                            text = "${state.contextPaneState.activeSubagentCount}⚡",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = hermesColors.toolAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
         }

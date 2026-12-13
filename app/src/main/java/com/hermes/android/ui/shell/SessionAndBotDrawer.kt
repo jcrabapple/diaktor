@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -227,6 +229,7 @@ fun SessionAndBotRosterContent(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onNewChat: () -> Unit,
+    onNewVoiceChat: (() -> Unit)? = null,
     onSelectSession: (String) -> Unit,
     onOpenBotChat: (ProfileEntity) -> Unit,
     onOpenPairing: () -> Unit,
@@ -351,12 +354,18 @@ fun SessionAndBotRosterContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Surface(
-                color = cs.primary,
+                color = Color(0xFF1A1B26),
                 shape = RoundedCornerShape(11.dp),
-                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_background),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_foreground),
                         contentDescription = "Diaktor",
@@ -424,46 +433,76 @@ fun SessionAndBotRosterContent(
 
         Spacer(Modifier.height(10.dp))
 
-        // 2. Hermes Desktop v1.0 Top "New chat" pill button
-        Surface(
-            color = cs.surfaceContainerHigh,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, cs.outlineVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onNewChat)
-                .testTag("drawer_new_chat_button"),
+        // 2. Top "New Text Chat" & "New Voice Chat" buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
+            Surface(
+                color = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onNewChat)
+                    .testTag("drawer_new_chat_button"),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = null,
-                    tint = cs.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "New chat",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = cs.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                Surface(
-                    color = cs.primary.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(6.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "+",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = cs.primary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        text = "New Text Chat",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Surface(
+                color = cs.primary.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = onNewVoiceChat != null) { onNewVoiceChat?.invoke() }
+                    .testTag("drawer_new_voice_chat_button"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "New Voice Chat",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

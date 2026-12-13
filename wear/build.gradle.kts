@@ -13,8 +13,8 @@ android {
         applicationId = "com.hermes.android"
         minSdk = libs.versions.wearMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 30_000_010
-        versionName = "1.4.0"
+        versionCode = 30_000_011
+        versionName = "1.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
