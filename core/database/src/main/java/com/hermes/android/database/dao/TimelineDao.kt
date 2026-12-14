@@ -36,35 +36,51 @@ interface TimelineDao {
     @Transaction
     suspend fun upsertDeduped(item: TimelineItemEntity): TimelineItemEntity {
         DatabaseSecretGuard.validateTimelineItem(item)
-        val existing = when {
-            item.clientTurnId != null -> findByClientTurnId(
+        val byClientTurn = item.clientTurnId?.let {
+            findByClientTurnId(
                 serverId = item.serverId,
                 profileName = item.profileName,
                 sessionId = item.sessionId,
-                clientTurnId = item.clientTurnId,
+                clientTurnId = it,
             )
-            item.serverRowId != null -> findByServerRowId(
+        }
+        val byServerRow = item.serverRowId?.let {
+            findByServerRowId(
                 serverId = item.serverId,
                 profileName = item.profileName,
                 sessionId = item.sessionId,
-                serverRowId = item.serverRowId,
+                serverRowId = it,
             )
-            else -> null
-        } ?: getItem(
+        }
+        val byItemId = getItem(
             serverId = item.serverId,
             profileName = item.profileName,
             sessionId = item.sessionId,
             itemId = item.itemId,
         )
 
-        val resolved = if (existing != null) {
+        val candidates = listOfNotNull(byClientTurn, byServerRow, byItemId)
+            .distinctBy { it.itemId }
+        val primary = byClientTurn ?: byServerRow ?: byItemId
+
+        val resolved = if (primary != null) {
+            for (duplicate in candidates) {
+                if (duplicate.itemId != primary.itemId) {
+                    deleteItem(
+                        serverId = duplicate.serverId,
+                        profileName = duplicate.profileName,
+                        sessionId = duplicate.sessionId,
+                        itemId = duplicate.itemId,
+                    )
+                }
+            }
             item.copy(
-                itemId = existing.itemId,
-                serverRowId = item.serverRowId ?: existing.serverRowId,
-                clientTurnId = item.clientTurnId ?: existing.clientTurnId,
-                submissionId = item.submissionId ?: existing.submissionId,
-                turnId = item.turnId ?: existing.turnId,
-                createdAt = minOf(existing.createdAt, item.createdAt),
+                itemId = primary.itemId,
+                serverRowId = item.serverRowId ?: candidates.firstNotNullOfOrNull { it.serverRowId },
+                clientTurnId = item.clientTurnId ?: candidates.firstNotNullOfOrNull { it.clientTurnId },
+                submissionId = item.submissionId ?: candidates.firstNotNullOfOrNull { it.submissionId },
+                turnId = item.turnId ?: candidates.firstNotNullOfOrNull { it.turnId },
+                createdAt = candidates.fold(item.createdAt) { acc, row -> minOf(acc, row.createdAt) },
             )
         } else {
             item

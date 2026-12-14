@@ -475,21 +475,60 @@ class HermesDatabaseStore(
             }
 
             if (userRowId != null) {
-                val matchedUser = submissionId?.let { sid ->
+                val existingByServerRow = timelineDao.findByServerRowId(
+                    serverId = key.serverId,
+                    profileName = key.profileName,
+                    sessionId = key.sessionId,
+                    serverRowId = userRowId,
+                )
+                val matchedBySubmission = submissionId?.let { sid ->
                     timelineDao.getItem(key.serverId, key.profileName, key.sessionId, "user:$sid")
                         ?: timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
                             .lastOrNull { it.role == "user" && it.submissionId == sid }
-                } ?: timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
-                    .lastOrNull { it.role == "user" && it.serverRowId == null }
-                if (matchedUser != null && matchedUser.serverRowId == null) {
-                    timelineDao.upsertItemRaw(
-                        matchedUser.copy(
-                            serverRowId = userRowId,
-                            submissionId = matchedUser.submissionId ?: submissionId,
-                            status = "committed",
-                            updatedAt = nowMs,
+                }
+                if (existingByServerRow != null) {
+                    if (matchedBySubmission != null && matchedBySubmission.itemId != existingByServerRow.itemId) {
+                        timelineDao.deleteItem(
+                            serverId = key.serverId,
+                            profileName = key.profileName,
+                            sessionId = key.sessionId,
+                            itemId = matchedBySubmission.itemId,
                         )
-                    )
+                    }
+                    val mergedSubmissionId = existingByServerRow.submissionId
+                        ?: matchedBySubmission?.submissionId
+                        ?: submissionId
+                    val mergedCreatedAt = matchedBySubmission?.let {
+                        minOf(existingByServerRow.createdAt, it.createdAt)
+                    } ?: existingByServerRow.createdAt
+                    if (
+                        mergedSubmissionId != existingByServerRow.submissionId ||
+                        existingByServerRow.status != "committed" ||
+                        mergedCreatedAt != existingByServerRow.createdAt
+                    ) {
+                        timelineDao.upsertItemRaw(
+                            existingByServerRow.copy(
+                                submissionId = mergedSubmissionId,
+                                status = "committed",
+                                createdAt = mergedCreatedAt,
+                                updatedAt = nowMs,
+                            )
+                        )
+                    }
+                } else {
+                    val matchedUser = matchedBySubmission
+                        ?: timelineDao.listSessionItems(key.serverId, key.profileName, key.sessionId)
+                            .lastOrNull { it.role == "user" && it.serverRowId == null }
+                    if (matchedUser != null && matchedUser.serverRowId == null) {
+                        timelineDao.upsertDeduped(
+                            matchedUser.copy(
+                                serverRowId = userRowId,
+                                submissionId = matchedUser.submissionId ?: submissionId,
+                                status = "committed",
+                                updatedAt = nowMs,
+                            )
+                        )
+                    }
                 }
             }
 

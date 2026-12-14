@@ -537,12 +537,23 @@ class HermesShellViewModel(
                     sessionId = canonicalEventSessionId,
                     fallbackProfile = _uiState.value.activeProfileName,
                 )
-                coordinator.onGatewayEvent(
-                    serverId = serverId,
-                    defaultProfileName = profileName,
-                    event = event,
-                )
-                handleWorkspaceStreamEvent(event)
+                try {
+                    coordinator.onGatewayEvent(
+                        serverId = serverId,
+                        defaultProfileName = profileName,
+                        event = event,
+                    )
+                    handleWorkspaceStreamEvent(event)
+                } catch (err: Throwable) {
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    runCatching {
+                        android.util.Log.e(
+                            "DiaktorGateway",
+                            "Gateway event handling failed (${event::class.simpleName}, session=$canonicalEventSessionId): ${err.message}",
+                            err,
+                        )
+                    }
+                }
             }
         }
     }

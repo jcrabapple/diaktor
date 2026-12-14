@@ -322,6 +322,137 @@ class HermesDatabaseSchemaAndCrudTest {
         assertEquals(0, db.timelineDao().countSessionItems("srv-nb5", "coder", "stale-old"))
     }
 
+    @Test
+    fun `commitMessageComplete merges duplicate optimistic user row without UNIQUE serverRowId crash`() = runTest {
+        seedServerProfileSession("srv-live", "default", "sess-live-1")
+        val key = SessionKey("srv-live", "default", "sess-live-1")
+
+        // 1. Optimistic local user message inserted on send
+        store.commitUserMessage(
+            key = key,
+            itemId = "user:sub-1",
+            content = "Run both tasks",
+            submissionId = "sub-1",
+            serverRowId = null,
+            status = "pending",
+            nowMs = 1_000L,
+        )
+        // 2. While switching between two live sessions, history hydration also inserts the server user row
+        store.commitUserMessage(
+            key = key,
+            itemId = "row:42",
+            content = "Run both tasks",
+            submissionId = null,
+            serverRowId = 42L,
+            status = "committed",
+            nowMs = 1_050L,
+        )
+        assertEquals(2, db.timelineDao().countSessionItems("srv-live", "default", "sess-live-1"))
+
+        // 3. message.complete arrives with userRowId = 42 and submissionId = "sub-1"
+        store.commitMessageComplete(
+            key = key,
+            text = "All done!",
+            submissionId = "sub-1",
+            serverRowId = 43L,
+            userRowId = 42L,
+            nowMs = 2_000L,
+        )
+
+        val items = db.timelineDao().listSessionItems("srv-live", "default", "sess-live-1")
+        assertEquals(2, items.size) // Deduplicated user row + assistant row
+        val userRow = items.single { it.role == "user" }
+        assertEquals("row:42", userRow.itemId)
+        assertEquals(42L, userRow.serverRowId)
+        assertEquals("sub-1", userRow.submissionId)
+        assertEquals(1_000L, userRow.createdAt)
+    }
+
+    @Test
+    fun `commitMessageComplete ignores unrelated unacked user row when userRowId already exists`() = runTest {
+        seedServerProfileSession("srv-live2", "default", "sess-live-2")
+        val key = SessionKey("srv-live2", "default", "sess-live-2")
+
+        // Earlier user message that never received a serverRowId
+        store.commitUserMessage(
+            key = key,
+            itemId = "user:sub-old",
+            content = "Earlier unacked prompt",
+            submissionId = "sub-old",
+            serverRowId = null,
+            status = "committed",
+            nowMs = 500L,
+        )
+        // Canonical server row for the active turn already hydrated by history sync
+        store.commitUserMessage(
+            key = key,
+            itemId = "row:99",
+            content = "Current prompt",
+            submissionId = null,
+            serverRowId = 99L,
+            status = "committed",
+            nowMs = 1_000L,
+        )
+
+        // message.complete arrives for sub-new with userRowId = 99 (sub-new optimistic row already replaced)
+        store.commitMessageComplete(
+            key = key,
+            text = "Completed reply",
+            submissionId = "sub-new",
+            serverRowId = 100L,
+            userRowId = 99L,
+            nowMs = 2_000L,
+        )
+
+        val items = db.timelineDao().listSessionItems("srv-live2", "default", "sess-live-2")
+        assertEquals(3, items.size)
+        assertNull(items.single { it.itemId == "user:sub-old" }.serverRowId)
+        val hydratedUser = items.single { it.itemId == "row:99" }
+        assertEquals(99L, hydratedUser.serverRowId)
+        assertEquals("sub-new", hydratedUser.submissionId)
+    }
+
+    @Test
+    fun `upsertDeduped merges separate clientTurnId and serverRowId rows without UNIQUE violation`() = runTest {
+        seedServerProfileSession("srv-merge", "default", "sess-merge")
+        val key = SessionKey("srv-merge", "default", "sess-merge")
+
+        store.commitVoiceTranscriptTurn(
+            key = key,
+            clientTurnId = "ct-10",
+            role = "user",
+            text = "Voice prompt",
+            serverRowId = null,
+            status = "pending",
+            nowMs = 1_000L,
+        )
+        store.commitUserMessage(
+            key = key,
+            itemId = "row:77",
+            content = "Voice prompt",
+            serverRowId = 77L,
+            status = "committed",
+            nowMs = 1_050L,
+        )
+        assertEquals(2, db.timelineDao().countSessionItems("srv-merge", "default", "sess-merge"))
+
+        // Ack arrives linking ct-10 and serverRowId 77
+        store.commitVoiceTranscriptTurn(
+            key = key,
+            clientTurnId = "ct-10",
+            role = "user",
+            text = "Voice prompt",
+            serverRowId = 77L,
+            status = "committed",
+            nowMs = 1_100L,
+        )
+
+        val items = db.timelineDao().listSessionItems("srv-merge", "default", "sess-merge")
+        assertEquals(1, items.size)
+        assertEquals("ct-10", items.single().clientTurnId)
+        assertEquals(77L, items.single().serverRowId)
+    }
+
     private suspend fun seedServerProfileSession(
         serverId: String,
         profileName: String,
